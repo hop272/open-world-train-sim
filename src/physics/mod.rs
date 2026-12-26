@@ -318,6 +318,45 @@ fn interpolate_points(points: &[(f32, f32)], x: f32) -> f32 {
 }
 
 /// All physics data for one vehicle in the consist.
+/// One OpenBVE `train.dat` acceleration entry. Speeds stay in km/h and
+/// acceleration in km/h/s, matching the file values.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
+pub struct BveAccelCurve {
+    pub a0: f32,
+    pub a1: f32,
+    pub v1: f32,
+    pub v2: f32,
+    pub exponent: f32,
+    /// True for the BVE 1.22 acceleration formula.
+    pub legacy: bool,
+}
+
+impl BveAccelCurve {
+    /// OpenBVE acceleration at `speed_kmh` in km/h/s.
+    pub fn acceleration_kmh_s(&self, speed_kmh: f32) -> f32 {
+        let x = speed_kmh.max(0.0);
+        let v1 = self.v1.max(0.01);
+        let v2 = self.v2.max(v1);
+        if x <= v1 {
+            self.a0 + (self.a1 - self.a0) * x / v1
+        } else if x <= v2 {
+            v1 * self.a1 / x
+        } else {
+            let mut e = self.exponent;
+            if self.legacy {
+                e = (1.0 - v2 * e.max(0.01).ln() / (9.0_f32 / 4.0_f32).ln()).min(4.0);
+            }
+            let e = e.clamp(0.05, 8.0);
+            v1 * self.a1 * v2.powf(e - 1.0) / x.powf(e)
+        }
+    }
+
+    /// Acceleration in m/s² (the value is the full-train acceleration).
+    pub fn acceleration_mps2(&self, speed_mps: f32) -> f32 {
+        self.acceleration_kmh_s(speed_mps * KPH_PER_MPS) / 3.6
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct VehiclePhysics {
     pub mass_kg: f32,
@@ -368,6 +407,14 @@ pub struct VehiclePhysics {
     pub curtius_kniffler_b: f32,
     pub curtius_kniffler_c: f32,
     pub coupler: CouplerSpec,
+    /// OpenBVE acceleration curves; None for other content.
+    pub bve_accel_curves: Option<Vec<BveAccelCurve>>,
+    /// Total train mass for distributing an OpenBVE curve across motor cars.
+    pub bve_train_mass_kg: f32,
+    /// Number of motor cars sharing the OpenBVE curve.
+    pub bve_motor_cars: usize,
+    /// OpenBVE service brake deceleration, m/s².
+    pub bve_brake_decel_mps2: Option<f32>,
 }
 
 impl VehiclePhysics {
@@ -430,6 +477,10 @@ impl VehiclePhysics {
             curtius_kniffler_b: 44.0,
             curtius_kniffler_c: 0.161,
             coupler: CouplerSpec::default(),
+            bve_accel_curves: None,
+            bve_train_mass_kg: 0.0,
+            bve_motor_cars: 1,
+            bve_brake_decel_mps2: None,
         }
     }
 

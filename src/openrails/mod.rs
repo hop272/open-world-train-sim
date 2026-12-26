@@ -464,10 +464,12 @@ pub fn load_folder(
 
     // Trains: replace the OpenRails trains from a previous scan so a re-scan
     // does not make duplicates.
-    trains
-        .trains
-        .retain(|train| !train.name.ends_with(" (OpenRails)"));
-    let found = load_trains(folder);
+    trains.trains.retain(|train| {
+        !train.name.ends_with(" (OpenRails)") && !train.name.ends_with(" (OpenBVE)")
+    });
+    let mut found = load_trains(folder);
+    // OpenBVE train folders use the same content path as OpenRails trains.
+    found.extend(crate::openbve::load_trains(folder));
     findings.found_trains = found.len();
     for train in &found {
         let shapes: Vec<String> = train
@@ -495,7 +497,7 @@ pub fn load_folder(
 
     findings.message = if findings.found_routes == 0 && findings.found_trains == 0 {
         let message = format!(
-            "Nothing found in {display}: no .trk route file and no .eng train file (also looked in subfolders). Pick the folder that holds ROUTES and TRAINS."
+            "Nothing found in {display}: no .trk route file and no .eng / train.dat / train.xml train file (also looked in subfolders). Pick the folder that holds ROUTES and TRAINS."
         );
         content::problem("Folder", &message);
         message

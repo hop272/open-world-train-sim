@@ -1,0 +1,178 @@
+; Self-made OpenBVE sample train object for Open World Train Sim tests and proof capture.
+; Unit: metres. Origin: car/bogie centre on the rail top, +Z forward.
+[MeshBuilder]
+Load Textures/body.png
+Vertex -1.4,0.35,-10,-1,0,0
+Vertex -1.4,3.45,-10,-1,0,0
+Vertex -1.4,3.45,10,-1,0,0
+Vertex -1.4,0.35,10,-1,0,0
+Coordinates 0,0,1
+Coordinates 1,0,0
+Coordinates 2,1,0
+Coordinates 3,1,1
+Face2 0,1,2,3
+[MeshBuilder]
+Load Textures/body.png
+Vertex 1.4,0.35,10,1,0,0
+Vertex 1.4,3.45,10,1,0,0
+Vertex 1.4,3.45,-10,1,0,0
+Vertex 1.4,0.35,-10,1,0,0
+Coordinates 0,0,1
+Coordinates 1,0,0
+Coordinates 2,1,0
+Coordinates 3,1,1
+Face2 0,1,2,3
+[MeshBuilder]
+Color 186,191,197,255
+Vertex -1.35,3.45,-10,0,0,0
+Vertex -1.35,3.45,10,0,0,0
+Vertex -0.9,3.72,10,0,0,0
+Vertex -0.9,3.72,-10,0,0,0
+Coordinates 0,0,0
+Coordinates 1,1,0
+Coordinates 2,1,1
+Coordinates 3,0,1
+Face2 0,1,2,3
+Vertex -0.9,3.72,-10,0,0,0
+Vertex -0.9,3.72,10,0,0,0
+Vertex 0,3.82,10,0,0,0
+Vertex 0,3.82,-10,0,0,0
+Coordinates 0,0,0
+Coordinates 1,1,0
+Coordinates 2,1,1
+Coordinates 3,0,1
+Face2 0,1,2,3
+Vertex 0,3.82,-10,0,0,0
+Vertex 0,3.82,10,0,0,0
+Vertex 0.9,3.72,10,0,0,0
+Vertex 0.9,3.72,-10,0,0,0
+Coordinates 0,0,0
+Coordinates 1,1,0
+Coordinates 2,1,1
+Coordinates 3,0,1
+Face2 0,1,2,3
+Vertex 0.9,3.72,-10,0,0,0
+Vertex 0.9,3.72,10,0,0,0
+Vertex 1.35,3.45,10,0,0,0
+Vertex 1.35,3.45,-10,0,0,0
+Coordinates 0,0,0
+Coordinates 1,1,0
+Coordinates 2,1,1
+Coordinates 3,0,1
+Face2 0,1,2,3
+[MeshBuilder]
+Color 162,168,174,255
+Cube 0.75,0.12,2.1
+Translate 0,3.94,-5
+[MeshBuilder]
+Color 162,168,174,255
+Cube 0.75,0.12,2.1
+Translate 0,3.94,4
+[MeshBuilder]
+Color 120,126,132,255
+Cube 0.48,0.09,0.55
+Translate 0,3.92,-7.5
+[MeshBuilder]
+Color 120,126,132,255
+Cube 0.48,0.09,0.55
+Translate 0,3.92,7.2
+[MeshBuilder]
+Color 52,55,60,255
+Cube 1.15,0.1,9.6
+Translate 0,0.28,0
+[MeshBuilder]
+Color 52,55,60,255
+Cube 0.82,0.2,0.95
+Translate 0,0.55,-4
+[MeshBuilder]
+Color 52,55,60,255
+Cube 0.82,0.2,0.95
+Translate 0,0.55,-1.3
+[MeshBuilder]
+Color 52,55,60,255
+Cube 0.82,0.2,0.95
+Translate 0,0.55,1.6
+[MeshBuilder]
+Color 52,55,60,255
+Cube 0.82,0.2,0.95
+Translate 0,0.55,4.2
+[MeshBuilder]
+Color 196,200,205,255
+Vertex -1.4,0.35,10.02,0,0,1
+Vertex -1.4,3.45,10.02,0,0,1
+Vertex 1.4,3.45,10.02,0,0,1
+Vertex 1.4,0.35,10.02,0,0,1
+Coordinates 0,0,1
+Coordinates 1,0,0
+Coordinates 2,1,0
+Coordinates 3,1,1
+Face2 0,1,2,3
+[MeshBuilder]
+Color 34,48,62,255
+Vertex -1.12,2.05,10.05,0,0,1
+Vertex -1.12,3.02,10.05,0,0,1
+Vertex 1.12,3.02,10.05,0,0,1
+Vertex 1.12,2.05,10.05,0,0,1
+Coordinates 0,0,1
+Coordinates 1,0,0
+Coordinates 2,1,0
+Coordinates 3,1,1
+Face2 0,1,2,3
+[MeshBuilder]
+Color 232,196,80,255
+EmissiveColor 150,120,35
+Cube 0.16,0.1,0.04
+Translate -0.95,1.32,10.06
+[MeshBuilder]
+Color 232,196,80,255
+EmissiveColor 150,120,35
+Cube 0.16,0.1,0.04
+Translate 0.95,1.32,10.06
+[MeshBuilder]
+Color 120,24,28,255
+Cube 0.84,0.23,0.1
+Translate 0,0.42,10.06
+[MeshBuilder]
+Color 120,24,28,255
+Cube 0.18,0.12,0.04
+Translate -0.45,1.86,10.06
+[MeshBuilder]
+Color 120,24,28,255
+Cube 0.18,0.12,0.04
+Translate 0.45,1.86,10.06
+[MeshBuilder]
+Color 196,200,205,255
+Vertex 1.4,0.35,-10.02,0,0,-1
+Vertex 1.4,3.45,-10.02,0,0,-1
+Vertex -1.4,3.45,-10.02,0,0,-1
+Vertex -1.4,0.35,-10.02,0,0,-1
+Coordinates 0,0,1
+Coordinates 1,0,0
+Coordinates 2,1,0
+Coordinates 3,1,1
+Face2 0,1,2,3
+[MeshBuilder]
+Color 34,48,62,255
+Vertex 1.12,2.05,-10.05,0,0,-1
+Vertex 1.12,3.02,-10.05,0,0,-1
+Vertex -1.12,3.02,-10.05,0,0,-1
+Vertex -1.12,2.05,-10.05,0,0,-1
+Coordinates 0,0,1
+Coordinates 1,0,0
+Coordinates 2,1,0
+Coordinates 3,1,1
+Face2 0,1,2,3
+[MeshBuilder]
+Color 190,32,38,255
+EmissiveColor 90,15,18
+Cube 0.14,0.1,0.04
+Translate -0.9,1.32,-10.06
+[MeshBuilder]
+Color 190,32,38,255
+EmissiveColor 90,15,18
+Cube 0.14,0.1,0.04
+Translate 0.9,1.32,-10.06
+[MeshBuilder]
+Color 40,42,48,255
+Cube 0.65,0.22,0.12
+Translate 0,0.45,-10.08

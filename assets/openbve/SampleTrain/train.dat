@@ -1,0 +1,17 @@
+OPENBVE
+; Self-made OpenBVE sample EMU for Open World Train Sim tests and proof capture.
+; Two cars: one motor car (front, driver) and one trailer car.
+#ACCELERATION
+1.10,0.72,20,55,1.4
+1.55,1.05,28,75,1.25
+1.75,1.18,45,100,1.15
+1.85,1.25,60,120,1.05
+#PERFORMANCE 3.2 0.35 0 0.0025 1.1
+#DELAY 0 0 0 0
+#MOVE 1000 1000 1000 1000 300 200
+#BRAKE 0 0 10
+#PRESSURE 480 480 690 780 490
+#HANDLE 0 4 8 0 0 0 0 0 4 8
+#CAB -850 2800 -900 0
+#CAR 40 1 38 1 20 1 2.8 3.6 1.6 6.5 1.8
+#DEVICE -1 0 0 0 0 2 0 0 0 0

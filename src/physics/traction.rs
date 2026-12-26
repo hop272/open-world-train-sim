@@ -166,7 +166,22 @@ pub fn traction_force_n(phys: &VehiclePhysics, throttle: f32, speed_mps: f32) ->
     let v = speed_mps.abs();
     let mut force_n;
     let mut power_w = f32::INFINITY;
-    if let Some(curve) = &phys.traction_curve {
+    if let Some(curves) = &phys.bve_accel_curves {
+        if curves.is_empty() {
+            return 0.0;
+        }
+        // OpenBVE gives the acceleration of the whole train for each power
+        // notch. Share it across the motor cars so the sum matches the file.
+        let notch = t * curves.len() as f32;
+        let lo = (notch.floor() as usize).min(curves.len() - 1);
+        let hi = (lo + 1).min(curves.len() - 1);
+        let blend = (notch - notch.floor()).clamp(0.0, 1.0);
+        let accel = curves[lo].acceleration_mps2(v) * (1.0 - blend)
+            + curves[hi].acceleration_mps2(v) * blend;
+        let motor_cars = phys.bve_motor_cars.max(1) as f32;
+        force_n = accel * phys.bve_train_mass_kg / motor_cars;
+        power_w = f32::INFINITY;
+    } else if let Some(curve) = &phys.traction_curve {
         force_n = curve.get(t, v).max(0.0);
         // A curve already encodes the speed-dependent force; the power limit
         // does not apply to table-driven locomotives in OpenRails.

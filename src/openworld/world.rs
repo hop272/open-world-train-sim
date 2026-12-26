@@ -24,8 +24,9 @@ use super::builder::{Receiver as RtReceiver, build_photo_chunk};
 use super::clearance;
 use super::corridor::{CorridorData, TreeKind};
 use super::corridor_stream::{
-    CORRIDOR_CACHE_VERSION, CORRIDOR_CHUNK_LEN_M, CORRIDOR_SOURCE_OVERPASS, ChunkFetchOutcome,
-    CorridorChunkSpec, fetch_corridor_reply, load_corridor_chunk_cached, plan_corridor_chunks,
+    CORRIDOR_CACHE_VERSION, CORRIDOR_CHUNK_LEN_M, CORRIDOR_HALF_WIDTH_M, CORRIDOR_SOURCE_OVERPASS,
+    ChunkFetchOutcome, CorridorChunkSpec, fetch_corridor_reply, load_corridor_chunk_cached,
+    plan_corridor_chunks,
 };
 use super::dem::DemCache;
 use super::graph::RoutePlan;
@@ -3522,28 +3523,78 @@ fn proof_corridor_window(
 const OS_STARTUP_CHUNKS: usize = 8;
 /// OSM corridor chunks fetched before the loading screen ends: the chunk at
 /// the train and the look-ahead window. The rest load while driving.
-const STARTUP_OSM_CHUNKS: usize = 3;
 
 /// Fetch and merge a small OSM window at the start of the route. Each chunk
 /// goes through the same cache and mirror failover as the streaming fetch.
 /// Returns the merged data, the chunks fetched, the contiguous ready length
 /// and the first error if any chunk failed.
 fn fetch_startup_osm(specs: &[CorridorChunkSpec]) -> (CorridorData, Vec<i32>, f32, Option<String>) {
+    if specs.is_empty() {
+        return (CorridorData::default(), Vec::new(), 0.0, None);
+    }
+    // Fetch a few chunks at a time so a 4.5 km start stretch arrives in about
+    // the time of one or two chunks. Results stay in route order.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let fetched: Vec<Option<(Result<CorridorData, String>, bool, std::time::Instant)>> =
+        std::thread::scope(|scope| {
+            let workers = specs.len().min(3);
+            let mut handles = Vec::with_capacity(workers);
+            for _ in 0..workers {
+                let next = &next;
+                let specs = specs;
+                handles.push(scope.spawn(move || {
+                    let mut out = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if i >= specs.len() {
+                            break;
+                        }
+                        let spec = &specs[i];
+                        let started = std::time::Instant::now();
+                        let (result, cached) = load_corridor_chunk_cached(
+                            spec,
+                            CORRIDOR_SOURCE_OVERPASS,
+                            CORRIDOR_CACHE_VERSION,
+                            |bbox| fetch_corridor_reply(bbox, &|_d, _t| {}),
+                        );
+                        out.push((i, result, cached, started));
+                    }
+                    out
+                }));
+            }
+            let mut slots: Vec<Option<(Result<CorridorData, String>, bool, std::time::Instant)>> =
+                (0..specs.len()).map(|_| None).collect();
+            for handle in handles {
+                if let Ok(out) = handle.join() {
+                    for (i, result, cached, started) in out {
+                        slots[i] = Some((result, cached, started));
+                    }
+                }
+            }
+            slots
+        });
+
     let mut merged = CorridorData::default();
-    let mut fetched = Vec::new();
+    let mut fetched_ids = Vec::new();
     let mut ready_until = 0.0f32;
     let mut contiguous = true;
     let mut first_error: Option<String> = None;
-    for spec in specs {
-        let started = std::time::Instant::now();
-        let (result, cached) = load_corridor_chunk_cached(
-            spec,
-            CORRIDOR_SOURCE_OVERPASS,
-            CORRIDOR_CACHE_VERSION,
-            |bbox| fetch_corridor_reply(bbox, &|_d, _t| {}),
-        );
+    for (spec, slot) in specs.iter().zip(fetched) {
+        let Some((result, cached, started)) = slot else {
+            contiguous = false;
+            if first_error.is_none() {
+                first_error = Some("OpenStreetMap start chunk worker stopped".to_string());
+            }
+            continue;
+        };
         match result {
             Ok(data) => {
+                let counts = (
+                    data.rail.ways.len(),
+                    data.roads.len(),
+                    data.buildings.len(),
+                    data.water.len(),
+                );
                 super::proof_load(
                     "load.osm_corridor_chunk",
                     &format!(
@@ -3553,16 +3604,19 @@ fn fetch_startup_osm(specs: &[CorridorChunkSpec]) -> (CorridorData, Vec<i32>, f3
                     "",
                     started,
                     Ok(format!(
-                        "chunk={} cache={} ways={} roads={} buildings={}",
-                        spec.index,
-                        cached,
-                        data.rail.ways.len(),
-                        data.roads.len(),
-                        data.buildings.len()
+                        "chunk={} cache={} ways={} roads={} buildings={} water={}",
+                        spec.index, cached, counts.0, counts.1, counts.2, counts.3
                     )),
                 );
+                crate::content::info(
+                    "Open World sources",
+                    format!(
+                        "startup OSM chunk {} supplied {} track way(s), {} road(s), {} building(s), {} water feature(s) from OpenStreetMap",
+                        spec.index, counts.0, counts.1, counts.2, counts.3
+                    ),
+                );
                 merged.merge_from(&data);
-                fetched.push(spec.index);
+                fetched_ids.push(spec.index);
                 if contiguous {
                     ready_until = ready_until.max(spec.s1);
                 }
@@ -3588,9 +3642,8 @@ fn fetch_startup_osm(specs: &[CorridorChunkSpec]) -> (CorridorData, Vec<i32>, f3
             }
         }
     }
-    (merged, fetched, ready_until, first_error)
+    (merged, fetched_ids, ready_until, first_error)
 }
-
 fn startup_os_bbox(points: &[LatLon]) -> Option<Bbox> {
     let first = *points.first()?;
     let target = (f64::from(CORRIDOR_CHUNK_LEN_M) * OS_STARTUP_CHUNKS as f64)
@@ -3864,11 +3917,11 @@ fn prepare_openworld(
     // Build only the start stretch of the alignment now. The rest follows in
     // the background as the train moves; the full NWR graph is never loaded.
     let start_plan = clip_plan_prefix(&plan, START_ALIGN_M);
+    // Load the railway and map data for the whole start stretch, not just
+    // its first part: stations, bridges and tunnels along all of it must be
+    // known before the alignment and profile are built.
     let startup_osm_specs: Vec<CorridorChunkSpec> = if use_osm {
         plan_corridor_chunks(&start_plan.points, CORRIDOR_CHUNK_LEN_M)
-            .into_iter()
-            .take(STARTUP_OSM_CHUNKS)
-            .collect()
     } else {
         Vec::new()
     };
@@ -4274,6 +4327,39 @@ fn prepare_openworld(
     info!(
         "Open World rail profile build: {:.2} s",
         profile_started.elapsed().as_secs_f32()
+    );
+    let track_layer = if nwr_active {
+        "Network Rail Track Model (OSM bridge, tunnel and station tags)"
+    } else if corridor.rail.ways.iter().any(|w| w.tags.way_id >= 0) {
+        "OpenStreetMap railway (railway=rail, crossings, bridges, tunnels, stations)"
+    } else {
+        "none"
+    };
+    let roads_layer = if corridor.roads.is_empty() {
+        "none"
+    } else {
+        "OpenStreetMap roads"
+    };
+    let water_layer = if corridor.water.is_empty() {
+        "none"
+    } else {
+        "OpenStreetMap water"
+    };
+    crate::content::info(
+        "Open World layer sources",
+        format!(
+            "track: {track_layer} ({} live rail way(s)); roads: {roads_layer} ({} way(s)); water: {water_layer} ({} feature(s)); DEM: Copernicus DEM ({} height sample(s), {} failed)",
+            corridor
+                .rail
+                .ways
+                .iter()
+                .filter(|w| w.tags.is_live())
+                .count(),
+            corridor.roads.len(),
+            corridor.water.len(),
+            dem_ok,
+            dem_tries
+        ),
     );
     for st in &alignment.structures {
         info!(
@@ -5898,7 +5984,9 @@ fn project_features_indexed(
         .rail
         .ways
         .iter()
-        .filter(|w| w.tags.is_live())
+        // Underground metro lines are not visible heavy rail track at ground
+        // level; keep them out of the world mesh in every city.
+        .filter(|w| w.tags.is_live() && w.tags.railway != "subway")
         .filter(|w| {
             // No old rail geometry may be built under an NWR bed.
             if !nwr_present || w.tags.way_id <= -2_000_000 || w.points.len() < 2 {
@@ -7445,6 +7533,7 @@ fn apply_corridor_outcome_full(
         outcome.data.rail.ways.len(),
         outcome.data.roads.len(),
         outcome.data.buildings.len(),
+        outcome.data.water.len(),
     );
     let osm_fit_flagged = super::track_align::fit_corridor_osm_rail(&mut outcome.data);
     if osm_fit_flagged > 0 {
@@ -7490,8 +7579,8 @@ fn apply_corridor_outcome_full(
     }
     data.feature_revision = data.feature_revision.wrapping_add(1);
     info!(
-        "Open World source fill: OSM chunk {} supplied {} rail way(s), {} road(s), {} building(s); NWR and OS retain higher priority",
-        outcome.spec.index, osm_counts.0, osm_counts.1, osm_counts.2
+        "Open World source fill: OSM chunk {} supplied {} track way(s), {} road(s), {} building(s), {} water feature(s); NWR and OS retain higher priority",
+        outcome.spec.index, osm_counts.0, osm_counts.1, osm_counts.2, osm_counts.3
     );
     data.corridor_ready_until_s = data.corridor_ready_until_s.max(outcome.spec.s1);
     refresh_corridor_ready_chunks(data);
@@ -7790,13 +7879,62 @@ fn anchor_extension_profile(
     window.samples[last].grade_percent = 0.0;
 }
 
+/// Bounding box around a point list with a margin in metres on every side.
+fn points_bbox_with_margin(points: &[LatLon], margin_m: f64) -> Bbox {
+    let (mut south, mut north, mut west, mut east) = (
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    );
+    for p in points {
+        south = south.min(p.lat);
+        north = north.max(p.lat);
+        west = west.min(p.lon);
+        east = east.max(p.lon);
+    }
+    if !south.is_finite() {
+        return Bbox::default();
+    }
+    let mid_lat = (south + north) * 0.5;
+    let margin_lat = margin_m / 110_574.0;
+    let margin_lon = margin_m / (111_320.0 * mid_lat.to_radians().cos().abs().max(0.01));
+    Bbox::new(
+        south - margin_lat,
+        west - margin_lon,
+        north + margin_lat,
+        east + margin_lon,
+    )
+}
+
 /// Build one alignment window from the overlap points of the built alignment
-/// and the next stretch of plan points. Runs on the background thread.
+/// and the next stretch of plan points. This test wrapper keeps the fitted
+/// link smoothing path. Runs on the background thread.
 fn build_alignment_window(
     overlap_points: &[LatLon],
     stretch_points: &[LatLon],
     dem_root: &std::path::Path,
     fallback_elev_m: f32,
+) -> Result<Alignment, String> {
+    build_alignment_window_with_corridor(
+        overlap_points,
+        stretch_points,
+        dem_root,
+        fallback_elev_m,
+        &CorridorData::default(),
+        true,
+    )
+}
+
+/// Build one alignment window with optional OSM railway data for the new
+/// stretch. `smooth_nwr` keeps the fitted NWR link vertices.
+fn build_alignment_window_with_corridor(
+    overlap_points: &[LatLon],
+    stretch_points: &[LatLon],
+    dem_root: &std::path::Path,
+    fallback_elev_m: f32,
+    corridor: &CorridorData,
+    smooth_nwr: bool,
 ) -> Result<Alignment, String> {
     let mut combined = overlap_points.to_vec();
     for p in stretch_points {
@@ -7840,11 +7978,13 @@ fn build_alignment_window(
         west = west.min(p.lon);
         east = east.max(p.lon);
     }
-    let mut corridor = CorridorData::default();
+    let mut corridor = corridor.clone();
     corridor.bbox = Bbox::new(south - 0.01, west - 0.01, north + 0.01, east + 0.01);
-    // Use the smoothing path for the window: NWR routes smooth their link
-    // geometry, non-NWR routes have no corridor data for the new stretch yet.
-    corridor.nwr_routed_way_ids = vec![-2_000_000];
+    if smooth_nwr {
+        // NWR link geometry is already fitted: smooth every link as one run
+        // and keep its fitted vertices.
+        corridor.nwr_routed_way_ids = vec![-2_000_000];
+    }
     let mut dem = DemCache::with_root(dem_root.to_path_buf());
     let mut last_h = fallback_elev_m;
     route_build::build_alignment_with_os_progress(
@@ -7957,7 +8097,7 @@ struct ExtensionResult {
 }
 
 fn run_extension(job: ExtendJob) -> Result<ExtensionResult, String> {
-    let (stretch_points, way_ids, reached_end) = match job.source {
+    let (stretch_points, way_ids, reached_end, corridor, smooth_nwr) = match job.source {
         ExtendSource::Nwr {
             path,
             from,
@@ -7972,18 +8112,65 @@ fn run_extension(job: ExtendJob) -> Result<ExtensionResult, String> {
                 &route_name,
                 f64::from(EXTEND_M),
             )?;
-            (indexed.plan.points, indexed.way_ids, indexed.reached_end)
+            (
+                indexed.plan.points,
+                indexed.way_ids,
+                indexed.reached_end,
+                CorridorData::default(),
+                true,
+            )
         }
         ExtendSource::Plan {
             points,
             reached_end,
-        } => (points, Vec::new(), reached_end),
+        } => {
+            // OSM-only route: read the railway window for the next stretch so
+            // stations, bridges, tunnels and crossings come from OSM, the
+            // same as on the start stretch and in Britain with NWR data.
+            let mut all = job.overlap_points.clone();
+            all.extend(points.iter().copied());
+            let bbox = points_bbox_with_margin(&all, f64::from(CORRIDOR_HALF_WIDTH_M));
+            match super::corridor::fetch_corridor_rail(bbox) {
+                Ok(mut data) => {
+                    let flagged = super::track_align::fit_corridor_osm_rail(&mut data);
+                    data.osm_live_ways = data
+                        .rail
+                        .ways
+                        .iter()
+                        .filter(|w| w.tags.is_live())
+                        .cloned()
+                        .collect();
+                    info!(
+                        "Open World route extension source: OpenStreetMap rail window supplied {} track way(s), {} station(s), {} platform(s) ({} fit flagged)",
+                        data.rail.ways.len(),
+                        data.rail.stations.len(),
+                        data.platforms.len(),
+                        flagged
+                    );
+                    (points, Vec::new(), reached_end, data, false)
+                }
+                Err(error) => {
+                    warn!(
+                        "Open World route extension: OSM rail window failed ({error}); building the stretch from the planned OSM line only"
+                    );
+                    (
+                        points,
+                        Vec::new(),
+                        reached_end,
+                        CorridorData::default(),
+                        false,
+                    )
+                }
+            }
+        }
     };
-    let window = build_alignment_window(
+    let window = build_alignment_window_with_corridor(
         &job.overlap_points,
         &stretch_points,
         &job.dem_root,
         job.fallback_elev_m,
+        &corridor,
+        smooth_nwr,
     )?;
     Ok(ExtensionResult {
         window,
@@ -12218,5 +12405,84 @@ mod proof_corridor_tests {
             );
             prev = smp;
         }
+    }
+
+    #[test]
+    fn osm_only_extension_window_outside_britain_keeps_station_and_bridge() {
+        use super::super::corridor::CorridorData;
+        use super::super::map_data::{RailTags, RailWay, Station};
+        use super::super::route_build::AlignStructureKind;
+        let start = 48.8500;
+        let lon = 2.3500;
+        let at = |along_m: f64| LatLon::new(start + along_m / 111_320.0, lon);
+        let overlap: Vec<LatLon> = (0..=3).map(|i| at(f64::from(i) * 100.0)).collect();
+        let stretch: Vec<LatLon> = (4..=43).map(|i| at(f64::from(i) * 100.0)).collect();
+        let main_way = RailWay {
+            tags: RailTags {
+                railway: "rail".to_string(),
+                gauge_mm: Some(1435.0),
+                electrified: "contact_line".to_string(),
+                usage: "main".to_string(),
+                way_id: 9101,
+                ..Default::default()
+            },
+            points: (0..=43).map(|i| at(f64::from(i) * 100.0)).collect(),
+        };
+        let bridge_way = RailWay {
+            tags: RailTags {
+                railway: "rail".to_string(),
+                gauge_mm: Some(1435.0),
+                bridge: true,
+                height_m: Some(6.0),
+                layer: 1,
+                way_id: 9102,
+                ..Default::default()
+            },
+            points: (20..=21).map(|i| at(f64::from(i) * 100.0)).collect(),
+        };
+        let mut corridor = CorridorData::default();
+        corridor.rail.ways.push(main_way);
+        corridor.rail.ways.push(bridge_way);
+        corridor.osm_live_ways = corridor.rail.ways.clone();
+        corridor.rail.stations.push(Station {
+            name: "Lyon Test".to_string(),
+            pos: at(2500.0),
+            kind: "station".to_string(),
+        });
+        let dem_root = std::env::temp_dir().join(format!(
+            "lts-france-extension-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        super::stream_tests::write_fake_dem_cache_at(&dem_root, 48, 2);
+        let window = build_alignment_window_with_corridor(
+            &overlap, &stretch, &dem_root, 30.0, &corridor, false,
+        )
+        .expect("OSM-only extension outside Britain");
+        let _ = std::fs::remove_dir_all(&dem_root);
+        assert!(
+            window
+                .stations
+                .iter()
+                .any(|(name, s)| name == "Lyon Test" && *s > 1000.0),
+            "extension station from OSM must be kept: {:?}",
+            window.stations
+        );
+        assert!(
+            window
+                .structures
+                .iter()
+                .any(|st| matches!(st.kind, AlignStructureKind::Bridge)),
+            "extension bridge from OSM must be kept: {:?}",
+            window.structures
+        );
+        assert!(
+            window.samples.len() < 400,
+            "extension must use the normal 20 m alignment step, got {} samples",
+            window.samples.len()
+        );
     }
 }

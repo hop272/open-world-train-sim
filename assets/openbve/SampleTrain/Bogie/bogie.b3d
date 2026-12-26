@@ -1,0 +1,108 @@
+; Self-made OpenBVE sample train object for Open World Train Sim tests and proof capture.
+; Unit: metres. Origin: car/bogie centre on the rail top, +Z forward.
+[MeshBuilder]
+Color 48,50,55,255
+Cube 0.09,0.13,1.5
+Translate -0.95,0.76,0
+[MeshBuilder]
+Color 48,50,55,255
+Cube 0.09,0.13,1.5
+Translate 0.95,0.76,0
+[MeshBuilder]
+Color 48,50,55,255
+Cube 0.9,0.09,0.12
+Translate 0,0.72,-0.9
+[MeshBuilder]
+Color 48,50,55,255
+Cube 0.9,0.09,0.12
+Translate 0,0.72,0.9
+[MeshBuilder]
+Color 48,50,55,255
+Cube 0.5,0.1,0.36
+Translate 0,0.96,0
+[MeshBuilder]
+Color 78,82,88,255
+Cube 0.34,0.18,0.42
+Translate 0.3,0.66,0.35
+[MeshBuilder]
+Color 40,42,46,255
+Cylinder 20,0.46,0.46,0.14
+Rotate 0,0,1,90
+Translate -0.72,0.46,-1.25
+[MeshBuilder]
+Color 40,42,46,255
+Cylinder 20,0.46,0.46,0.14
+Rotate 0,0,1,90
+Translate 0.72,0.46,-1.25
+[MeshBuilder]
+Color 40,42,46,255
+Cylinder 20,0.46,0.46,0.14
+Rotate 0,0,1,90
+Translate -0.72,0.46,1.25
+[MeshBuilder]
+Color 40,42,46,255
+Cylinder 20,0.46,0.46,0.14
+Rotate 0,0,1,90
+Translate 0.72,0.46,1.25
+[MeshBuilder]
+Color 128,133,140,255
+Cylinder 14,0.17,0.17,0.19
+Rotate 0,0,1,90
+Translate -0.755,0.46,-1.25
+[MeshBuilder]
+Color 128,133,140,255
+Cylinder 14,0.17,0.17,0.19
+Rotate 0,0,1,90
+Translate 0.755,0.46,-1.25
+[MeshBuilder]
+Color 128,133,140,255
+Cylinder 10,0.065,0.065,1.4
+Rotate 0,0,1,90
+Translate 0,0.46,-1.25
+[MeshBuilder]
+Color 128,133,140,255
+Cylinder 14,0.17,0.17,0.19
+Rotate 0,0,1,90
+Translate -0.755,0.46,1.25
+[MeshBuilder]
+Color 128,133,140,255
+Cylinder 14,0.17,0.17,0.19
+Rotate 0,0,1,90
+Translate 0.755,0.46,1.25
+[MeshBuilder]
+Color 128,133,140,255
+Cylinder 10,0.065,0.065,1.4
+Rotate 0,0,1,90
+Translate 0,0.46,1.25
+[MeshBuilder]
+Color 108,112,118,255
+Cube 0.08,0.12,0.15
+Translate -1.03,0.46,-1.25
+[MeshBuilder]
+Color 108,112,118,255
+Cube 0.06,0.16,0.12
+Translate -0.927,0.84,-1.25
+[MeshBuilder]
+Color 108,112,118,255
+Cube 0.08,0.12,0.15
+Translate -1.03,0.46,1.25
+[MeshBuilder]
+Color 108,112,118,255
+Cube 0.06,0.16,0.12
+Translate -0.927,0.84,1.25
+[MeshBuilder]
+Color 108,112,118,255
+Cube 0.08,0.12,0.15
+Translate 1.03,0.46,-1.25
+[MeshBuilder]
+Color 108,112,118,255
+Cube 0.06,0.16,0.12
+Translate 0.927,0.84,-1.25
+[MeshBuilder]
+Color 108,112,118,255
+Cube 0.08,0.12,0.15
+Translate 1.03,0.46,1.25
+[MeshBuilder]
+Color 108,112,118,255
+Cube 0.06,0.16,0.12
+Translate 0.927,0.84,1.25

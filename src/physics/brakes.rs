@@ -47,6 +47,14 @@ pub fn brake_retard_force_n(
     speed_mps: f32,
     adhesion_multiplier: f32,
 ) -> f32 {
+    if let Some(decel) = phys.bve_brake_decel_mps2 {
+        // OpenBVE service brake deceleration: the brake cylinder pressure
+        // scales the full-service deceleration instead of a shoe force.
+        let denom = (phys.reference_pressure_psi - phys.cylinder_spring_pressure_psi).max(1.0);
+        let fraction =
+            ((cylinder_psi - phys.cylinder_spring_pressure_psi) / denom).clamp(0.0, 1.25);
+        return phys.mass_kg * decel.max(0.0) * fraction;
+    }
     let shoe_force = brake_shoe_force_n(
         phys.max_braking_force_n,
         cylinder_psi,
