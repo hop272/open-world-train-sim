@@ -1,0 +1,114 @@
+name: Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'release-*'
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows x86_64
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust (MSVC toolchain)
+        shell: pwsh
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+          rustup default stable-x86_64-pc-windows-msvc
+          rustc --version
+
+      - name: Fetch crates for offline build
+        shell: pwsh
+        run: cargo fetch
+
+      - name: Build release
+        shell: pwsh
+        run: cargo build --release --offline
+
+      - name: Read package version
+        id: version
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Package Windows zip
+        shell: pwsh
+        run: |
+          $version = "${{ steps.version.outputs.version }}"
+          $name = "OpenWorldTrainSim-$version-windows-x86_64"
+          $stage = Join-Path $env:RUNNER_TEMP $name
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item -Path "target\release\linux-trainsim.exe" -Destination (Join-Path $stage "OpenWorldTrainSim.exe")
+          Copy-Item -Path "assets" -Destination (Join-Path $stage "assets") -Recurse
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path (Join-Path $stage "*") -DestinationPath "dist\$name.zip" -Force
+          Write-Host "Built dist\$name.zip ($((Get-Item "dist\$name.zip").Length) bytes)"
+
+      - name: Upload Windows zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenWorldTrainSim-${{ steps.version.outputs.version }}-windows-x86_64
+          path: dist/OpenWorldTrainSim-${{ steps.version.outputs.version }}-windows-x86_64.zip
+          if-no-files-found: error
+
+  linux:
+    name: Linux x86_64
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config \
+            libasound2-dev libudev-dev \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-xkb-dev \
+            libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
+
+      - name: Set up Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      - name: Fetch crates for offline build
+        shell: bash
+        run: cargo fetch
+
+      - name: Build release
+        shell: bash
+        run: cargo build --release --offline
+
+      - name: Read package version
+        id: version
+        shell: bash
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Make AppImage
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          OUT_DIR: dist
+        run: tools/make_appimage.sh
+
+      - name: Upload Linux AppImage
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenWorldTrainSim-${{ steps.version.outputs.version }}-linux-x86_64
+          path: dist/OpenWorldTrainSim-${{ steps.version.outputs.version }}-x86_64.AppImage
+          if-no-files-found: error
