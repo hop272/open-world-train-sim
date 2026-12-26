@@ -30,8 +30,13 @@ pub const USER_AGENT: &str =
 /// Russian mirror answers in about four seconds and is steady; the kumi
 /// mirror answers with an HTML page; the French mirror often times out.
 pub const OVERPASS_ENDPOINTS: &[&str] = &[
-    // Fastest answering, checked 24 Dec
+    // Fast answering global mirrors. The Russian mirrors carry the full
+    // planet, so routes in the Americas, Africa, Asia and Australia plan
+    // with real OSM rails even when the European mirrors are down or only
+    // hold a regional extract.
     "https://overpass.osm.lat/api/interpreter",
+    "https://maps.vk.com/osm/tools/overpass/api/interpreter",
+    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
     "https://z.overpass-api.de/api/interpreter",
     "https://overpass-api.de/api/interpreter",
     "https://overpass.openstreetmap.fr/api/interpreter",
@@ -51,8 +56,6 @@ pub const OVERPASS_ENDPOINTS: &[&str] = &[
     "https://overpass.maprva.org/api/interpreter",
     // Down on 24 Dec, kept as last hope
     "https://overpass.private.coffee/api/interpreter",
-    "https://maps.vk.com/osm/tools/overpass/api/interpreter",
-    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
     "https://lz4.overpass-api.de/api/interpreter",
     "https://overpass.osm.ch/api/interpreter",
 ];
@@ -85,6 +88,16 @@ pub const SMALL_OVERPASS_LIMITS: OverpassLimits = OverpassLimits {
     // Small requests try each mirror once; the Retry button starts a fresh
     // pass. A slow or empty mirror drops out after a few seconds so the next
     // mirror is tried at once.
+    retry: false,
+};
+
+/// Rail-only window for a route extension: geometry, tags, stations and
+/// platforms, without buildings or roads, so it stays small and quick.
+pub const RAIL_WINDOW_OVERPASS_LIMITS: OverpassLimits = OverpassLimits {
+    connect: Duration::from_secs(6),
+    read: Duration::from_secs(8),
+    total: Duration::from_secs(30),
+    max_bytes: 64 * 1024 * 1024,
     retry: false,
 };
 
@@ -1184,8 +1197,13 @@ pub fn parse_overpass_rail(json: &str, bbox: Bbox) -> Result<RailData, String> {
                 continue;
             };
             if let Some(railway) = tag(tags, "railway") {
+                let station_kind = tag(tags, "station").unwrap_or("");
+                let non_rail_station =
+                    matches!(station_kind, "subway" | "tram" | "monorail" | "funicular")
+                        || tag(tags, "subway") == Some("yes");
                 if (railway == "station" || railway == "halt")
                     && rail_feature_is_live(|k| tag(tags, k))
+                    && !non_rail_station
                 {
                     data.stations.push(Station {
                         name: tag(tags, "name").unwrap_or("Station").to_string(),

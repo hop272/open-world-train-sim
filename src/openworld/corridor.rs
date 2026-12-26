@@ -16,7 +16,8 @@ use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess,
 
 use super::LatLon;
 use super::fetch::{
-    CORRIDOR_OVERPASS_LIMITS, DownloadProgress, is_yes, overpass_attempts, parse_layer, tag,
+    CORRIDOR_OVERPASS_LIMITS, DownloadProgress, RAIL_WINDOW_OVERPASS_LIMITS, is_yes,
+    overpass_attempts, parse_layer, tag,
 };
 use super::map_data::{
     Bbox, PLATFORM_ON_DEAD_LINE_M, RAIL_NODE_ON_DEAD_LINE_M, RailData, RailTags, RailWay,
@@ -592,6 +593,49 @@ node[\"power\"=\"catenary_mast\"]({b});\
 node[\"amenity\"~\"^(bench|waste_basket|bins|shelter|shelters|bicycle_parking|post_box|fountain|drinking_water)$\"]({b});\
 node[\"shop\"]({b});\
 );out tags geom;"
+    )
+}
+
+/// Overpass QL for the railway-only part of a corridor: rail ways with all
+/// tags, platforms, and station, halt, crossing and other rail nodes. It is
+/// used to build the next stretch of an OSM-only route without fetching the
+/// buildings and roads again.
+pub fn corridor_rail_query(bbox: Bbox) -> String {
+    let b = format!(
+        "{:.5},{:.5},{:.5},{:.5}",
+        bbox.south, bbox.west, bbox.north, bbox.east
+    );
+    format!(
+        "[out:json][timeout:30];(\
+way[\"railway\"~\"^({RAIL_KINDS})$\"]({b});\
+way[\"railway\"=\"platform\"]({b});\
+node[\"railway\"~\"^(station|halt|platform|crossing|level_crossing|switch)$\"]({b});\
+);out tags geom;"
+    )
+}
+
+/// Fetch the railway-only corridor window from Overpass. Used by the
+/// background route extension on routes whose track comes from OSM alone.
+pub fn fetch_corridor_rail(bbox: Bbox) -> Result<CorridorData, String> {
+    if let Ok(file) = std::env::var("OW_PROOF_CORRIDOR_FILE") {
+        if let Ok(text) = std::fs::read_to_string(&file) {
+            if let Ok(parsed) = parse_overpass_corridor(&text, bbox) {
+                return Ok(parsed);
+            }
+        }
+    }
+    let query = corridor_rail_query(bbox);
+    overpass_attempts(
+        &query,
+        RAIL_WINDOW_OVERPASS_LIMITS,
+        &|_, _| {},
+        |reader, _total| {
+            let (parsed, elements) = parse_overpass_corridor_reader(reader, bbox)?;
+            if elements == 0 {
+                return Err("empty Overpass reply".to_string());
+            }
+            Ok(parsed)
+        },
     )
 }
 
@@ -1271,13 +1315,20 @@ impl CorridorParser {
                 match railway {
                     _ if !live => {}
                     "station" | "halt" => {
+                        // A metro or tram stop that shares a mainline station
+                        // name is not a station on the driven line. Keep only
+                        // stations for railway, light rail and heavy rail.
+                        let station_kind = tag(tags, "station").unwrap_or("");
+                        let non_rail_station =
+                            matches!(station_kind, "subway" | "tram" | "monorail" | "funicular")
+                                || tag(tags, "subway") == Some("yes");
                         let name = tag(tags, "name").unwrap_or("Station").to_string();
                         let key = (
                             name.clone(),
                             (lat * 1e5).round() as i64,
                             (lon * 1e5).round() as i64,
                         );
-                        if self.seen_station.insert(key) {
+                        if !non_rail_station && self.seen_station.insert(key) {
                             self.data.rail.stations.push(Station {
                                 name,
                                 pos,
@@ -1676,5 +1727,37 @@ impl CorridorParser {
         }
         self.data.rail.boxes = vec![self.bbox];
         self.data
+    }
+}
+
+#[cfg(test)]
+mod rail_window_tests {
+    use super::*;
+
+    #[test]
+    fn rail_window_query_and_parser_work_outside_britain() {
+        let bbox = Bbox::new(48.84, 2.34, 48.90, 2.42);
+        let query = corridor_rail_query(bbox);
+        assert!(query.contains("48.84000,2.34000,48.90000,2.42000"));
+        assert!(query.contains("railway"));
+        assert!(query.contains("platform"));
+        assert!(query.contains("station"));
+        let reply = r#"{
+            "elements": [
+                {"type":"way","id":7001,"tags":{"railway":"rail","gauge":"1435","usage":"main"},
+                 "geometry":[{"lat":48.8500,"lon":2.3500},{"lat":48.8600,"lon":2.3500},{"lat":48.8700,"lon":2.3500}]},
+                {"type":"node","id":7002,"lat":48.8600,"lon":2.3500,
+                 "tags":{"railway":"station","station":"train","name":"Paris Extension Test"}},
+                {"type":"node","id":7003,"lat":48.8550,"lon":2.3500,
+                 "tags":{"railway":"station","station":"subway","subway":"yes","name":"Metro Test"}}
+            ]
+        }"#;
+        let data = parse_overpass_corridor(reply, bbox).expect("parse rail window");
+        assert_eq!(data.rail.ways.len(), 1);
+        assert_eq!(data.rail.ways[0].tags.way_id, 7001);
+        assert!(data.rail.ways[0].tags.is_live());
+        assert_eq!(data.rail.stations.len(), 1);
+        assert_eq!(data.rail.stations[0].name, "Paris Extension Test");
+        assert!((data.rail.stations[0].pos.lat - 48.86).abs() < 1e-9);
     }
 }
