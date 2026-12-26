@@ -589,9 +589,32 @@ pub fn veg_density(quality: Quality) -> f32 {
 
 // --- Terrain -----------------------------------------------------------------
 
-fn land_weights(features: &OwFeatures, p: Vec2) -> [f32; 4] {
+/// Land cover for one terrain vertex. `seed` and `class` carry seeded field
+/// variation into the ground shader through UV0; `seed` is negative where no
+/// mapped land-use polygon covers the vertex and the shader falls back to
+/// deterministic world-space field patches.
+#[derive(Clone, Copy)]
+struct LandCover {
+    w: [f32; 4],
+    seed: f32,
+    class: f32,
+}
+
+fn area_seed(area: &super::world::OwArea) -> f32 {
+    let c = centroid(&area.outline);
+    let n = area.outline.len() as f32;
+    let mut h = (c.x * 12.9898 + c.y * 78.233 + area.radius * 0.371 + n * 1.13).sin() * 43758.5453;
+    h -= h.floor();
+    h.clamp(0.03, 0.97)
+}
+
+fn land_cover(features: &OwFeatures, p: Vec2) -> LandCover {
     // (grass, meadow, soil, rock); gravel is the remainder.
-    let mut w = [1.0f32, 0.0, 0.0, 0.0];
+    let mut out = LandCover {
+        w: [0.94, 0.06, 0.0, 0.0],
+        seed: -1.0,
+        class: 0.0,
+    };
     for area in &features.areas {
         if p.x < area.bbox.0 || p.x > area.bbox.2 || p.y < area.bbox.1 || p.y > area.bbox.3 {
             continue;
@@ -599,21 +622,36 @@ fn land_weights(features: &OwFeatures, p: Vec2) -> [f32; 4] {
         if !point_in_poly(p, &area.outline) {
             continue;
         }
-        w = match area.kind {
-            AreaKind::Wood => [0.10, 0.0, 0.90, 0.0],
-            AreaKind::Scrub => [0.45, 0.25, 0.30, 0.0],
-            AreaKind::Grass | AreaKind::Park | AreaKind::Cemetery => [0.75, 0.25, 0.0, 0.0],
-            AreaKind::Farmland => [0.08, 0.92, 0.0, 0.0],
-            AreaKind::Residential | AreaKind::Industrial => [0.52, 0.08, 0.36, 0.0],
-            AreaKind::Wetland => [0.45, 0.15, 0.40, 0.0],
-            AreaKind::Heath => [0.20, 0.10, 0.35, 0.35],
-            AreaKind::Orchard => [0.45, 0.10, 0.45, 0.0],
-            AreaKind::Sand => [0.08, 0.30, 0.62, 0.0],
-            AreaKind::Rock => [0.0, 0.0, 0.12, 0.88],
-            AreaKind::Other => w,
+        let seed = area_seed(area);
+        // Field classes read by the shader: 0 none, 1 pasture, 2 arable or
+        // orchard rows, 3 rough scrub, 4 garden or lawn, 5 woodland floor.
+        let (w, class) = match area.kind {
+            AreaKind::Wood => ([0.14, 0.04, 0.82, 0.0], 5.0),
+            AreaKind::Scrub => ([0.34, 0.30, 0.36, 0.0], 3.0),
+            AreaKind::Grass | AreaKind::Park | AreaKind::Cemetery => ([0.72, 0.28, 0.0, 0.0], 1.0),
+            AreaKind::Farmland => {
+                // Seeded split between arable fields (crop rows, straw or
+                // green) and pasture, so mapped farmland is never one green.
+                let class = if seed < 0.28 {
+                    2.0
+                } else if seed < 0.52 {
+                    6.0
+                } else {
+                    1.0
+                };
+                ([0.12, 0.88, 0.0, 0.0], class)
+            }
+            AreaKind::Residential | AreaKind::Industrial => ([0.66, 0.20, 0.14, 0.0], 4.0),
+            AreaKind::Wetland => ([0.52, 0.26, 0.22, 0.0], 3.0),
+            AreaKind::Heath => ([0.16, 0.16, 0.34, 0.34], 3.0),
+            AreaKind::Orchard => ([0.55, 0.18, 0.27, 0.0], 6.0),
+            AreaKind::Sand => ([0.08, 0.30, 0.62, 0.0], 0.0),
+            AreaKind::Rock => ([0.0, 0.0, 0.12, 0.88], 0.0),
+            AreaKind::Other => (out.w, 0.0),
         };
+        out = LandCover { w, seed, class };
     }
-    w
+    out
 }
 
 fn mix_weights(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
@@ -1510,6 +1548,7 @@ fn build_terrain(
     let rows = row_off.len();
     let mut grid: Vec<Vec3> = Vec::with_capacity(cols * rows);
     let mut weights: Vec<[f32; 4]> = Vec::with_capacity(cols * rows);
+    let mut field_uvs: Vec<Vec2> = Vec::with_capacity(cols * rows);
     for c in 0..cols {
         let s = cols_s[c];
         let pshift = frame_shift(alignment, track, s);
@@ -1519,11 +1558,13 @@ fn build_terrain(
                 terrain_grid_point(alignment, features, dem, track, pads, waters, roads, s, off);
             grid.push(p);
             let p2 = Vec2::new(p.x, p.z);
-            let mut w = land_weights(features, p2 - pshift);
+            let lc = land_cover(features, p2 - pshift);
+            let mut w = lc.w;
             // Lineside shoulder: trackbed soil and gravel close to the ballast.
             let shoulder = (1.0 - ((off.abs() - 2.2) / 3.2).clamp(0.0, 1.0)).clamp(0.0, 1.0);
             w = mix_weights(w, [0.12, 0.0, 0.28, 0.0], shoulder * 0.85);
             weights.push(w);
+            field_uvs.push(Vec2::new(lc.seed, lc.class));
         }
     }
     // Slope pushes weight to rock and reduces grass on steep banks.
@@ -1535,8 +1576,12 @@ fn build_terrain(
             let cr = at((c + 1).min(cols - 1), r);
             let cd = at(c, r.saturating_sub(1));
             let cu = at(c, (r + 1).min(rows - 1));
-            let dx = (cr - cl).length() / (2.0 * step);
-            let dz = (cu - cd).length() / (2.0 * step);
+            // Slope is rise over run, not the 3D chord length: a flat grid
+            // must give zero, or every field is wrongly pushed to rock.
+            let run_x = Vec2::new(cr.x - cl.x, cr.z - cl.z).length().max(1e-4);
+            let run_z = Vec2::new(cu.x - cd.x, cu.z - cd.z).length().max(1e-4);
+            let dx = (cr.y - cl.y).abs() / run_x;
+            let dz = (cu.y - cd.y).abs() / run_z;
             let slope = (dx * dx + dz * dz).sqrt();
             // 0.6 ~ 31 degrees, 0.9 ~ 42 degrees.
             let rock = ((slope - 0.55) / 0.45).clamp(0.0, 1.0);
@@ -1614,7 +1659,7 @@ fn build_terrain(
             let w = weights[c * rows + r];
             chunk
                 .ground
-                .vertex(p, n, Vec2::new(p.x, p.z), [w[0], w[1], w[2], w[3]]);
+                .vertex(p, n, field_uvs[c * rows + r], [w[0], w[1], w[2], w[3]]);
         }
     }
     // Half width of the clear opening at a portal: the bore plus the headwall
@@ -1684,7 +1729,7 @@ fn close_terrain_ground(chunk: &mut PhotoChunk, cols: usize, rows: usize) {
         let idx = chunk.ground.vertex(
             Vec3::new(p.x, p.y - SKIRT_DEPTH, p.z),
             Vec3::NEG_Y,
-            Vec2::new(p.x, p.z),
+            Vec2::new(-1.0, 0.0),
             colour,
         );
         bottom.push(idx);
@@ -1703,10 +1748,10 @@ fn close_terrain_ground(chunk: &mut PhotoChunk, cols: usize, rows: usize) {
         let colour = chunk.ground.colors[ka];
         let mut pts = [pa, pb, pbb, pba];
         let mut uvs = [
-            Vec2::new(pa.x, pa.z),
-            Vec2::new(pb.x, pb.z),
-            Vec2::new(pbb.x, pbb.z),
-            Vec2::new(pba.x, pba.z),
+            Vec2::new(-1.0, 0.0),
+            Vec2::new(-1.0, 0.0),
+            Vec2::new(-1.0, 0.0),
+            Vec2::new(-1.0, 0.0),
         ];
         let n = (pts[1] - pts[0]).cross(pts[3] - pts[0]);
         if n.dot(outward) < 0.0 {
@@ -1732,7 +1777,7 @@ fn close_terrain_ground(chunk: &mut PhotoChunk, cols: usize, rows: usize) {
     let under = chunk.ground.vertex(
         Vec3::new(centre.x, under_y, centre.z),
         Vec3::NEG_Y,
-        Vec2::new(centre.x, centre.z),
+        Vec2::new(-1.0, 0.0),
         chunk.ground.colors[ring[0]],
     );
     for k in 0..count {
@@ -2058,7 +2103,7 @@ fn build_rail_ground_ribbons(
                     let p = pos[idx];
                     chunk
                         .ground
-                        .vertex(p, normals[idx], Vec2::new(p.x, p.z), wts[idx]);
+                        .vertex(p, normals[idx], Vec2::new(-1.0, 0.0), wts[idx]);
                 }
             }
             for c in 0..nc - 1 {
@@ -2082,7 +2127,7 @@ fn build_rail_ground_ribbons(
                     chunk.ground.vertex(
                         Vec3::new(p.x, bottoms[idx], p.z),
                         Vec3::NEG_Y,
-                        Vec2::new(p.x, p.z),
+                        Vec2::new(-1.0, 0.0),
                         wts[idx],
                     );
                 }
@@ -8424,6 +8469,80 @@ fn build_vegetation(
         }
     }
 
+    // Seeded hedgerows along mapped farmland boundaries within sight of the
+    // line. Mapped barrier=hedge lines above are kept; fields without mapped
+    // hedges still get a broken, gappy hedge along their edges. Small gaps
+    // are seeded so the line never reads as a fence or a hard stripe.
+    let mut field_hedge_budget = (420.0 * dens) as usize;
+    for area in &features.areas {
+        if area.kind != AreaKind::Farmland || !super::world::os_source_allowed(area.source) {
+            continue;
+        }
+        if !(area.s + area.radius >= s0 - 1.0 && area.s - area.radius <= s1 + 1.0) {
+            continue;
+        }
+        let shift = frame_shift(alignment, track, area.s);
+        let outline: Vec<Vec2> = area.outline.iter().map(|p| *p + shift).collect();
+        let base = area_seed(area);
+        for (ei, pair) in outline.windows(2).enumerate() {
+            if field_hedge_budget == 0 {
+                break;
+            }
+            let len = pair[0].distance(pair[1]);
+            if len < 2.0 {
+                continue;
+            }
+            let n = (len / 1.9).ceil().max(1.0) as usize;
+            for k in 0..n {
+                if field_hedge_budget == 0 {
+                    break;
+                }
+                let f = (k as f32 + 0.5) / n as f32;
+                let p = pair[0].lerp(pair[1], f);
+                let gi = (f * len * 0.37 + base * 97.0) as i32;
+                // Gaps for field gates and broken hedge ends.
+                if hash01(gi, ei as i32 * 13 + 3, 71) < 0.24 {
+                    continue;
+                }
+                let (hs, hd) = nearest_sd(alignment, p - shift);
+                if hs < s0 || hs >= s1 || hd < 4.2 || hd > 82.0 {
+                    continue;
+                }
+                let seed = gi * 19 + ei as i32 * 23 + k as i32 * 7;
+                let jitter = Vec2::new(
+                    (hash01(seed, 4, 72) - 0.5) * 0.8,
+                    (hash01(seed, 5, 73) - 0.5) * 0.8,
+                );
+                let p = p + jitter;
+                if in_still_water(waters, p) || blocked(p, shift) {
+                    continue;
+                }
+                let (_, hd2) = nearest_sd(alignment, p - shift);
+                if hd2 < clearance::clearance_half_width() + 0.4
+                    || clearance::other_track_distance(&features.rails, p - shift)
+                        < clearance::clearance_half_width() + 0.4
+                {
+                    continue;
+                }
+                let ground =
+                    ground_surface(alignment, dem, &features.rails, pads, waters, p, shift);
+                let size = 0.72 + hash01(seed, 6, 74) * 0.75;
+                if !clearance::object_clears_all_tracks(
+                    alignment,
+                    &features.rails,
+                    p - shift,
+                    size,
+                    ground,
+                    ground + size * 1.3,
+                ) {
+                    continue;
+                }
+                add_bush(chunk, Vec3::new(p.x, ground, p.y), size, seed);
+                field_hedge_budget -= 1;
+            }
+        }
+    }
+
     // Scatter in land-cover polygons. Candidates from every area of the
     // chunk are gathered first and then thinned evenly, so one large wood or
     // field cannot use up the whole budget for the rest of the chunk.
@@ -8710,6 +8829,66 @@ fn build_vegetation(
             }
         }
         gs += 3.0;
+    }
+
+    // Seeded low scrub on open lineside where no mapped land-use polygon
+    // covers the ground: irregular clumps within 80 m of the track, so bare
+    // ground is not a flat green carpet even without OSM field data.
+    let mut scrub_budget = (95.0 * dens) as usize;
+    let mut ss = s0;
+    while ss < s1 && scrub_budget > 0 {
+        let smp = track.sample(ss);
+        let right = smp.right();
+        let fwd = Vec2::new(smp.heading.sin(), smp.heading.cos());
+        for side in [-1.0f32, 1.0f32] {
+            if scrub_budget == 0 {
+                break;
+            }
+            let si = (ss / 4.0) as i32 * 11 + if side > 0.0 { 5 } else { 0 };
+            if hash01(si, 7, 81) < 0.70 {
+                continue;
+            }
+            let off = side * (5.5 + hash01(si, 8, 82).powf(1.25) * 70.0);
+            let along = (hash01(si, 9, 84) - 0.5) * 3.0;
+            let p = Vec2::new(
+                smp.position.x + right.x * off + fwd.x * along,
+                smp.position.z + right.z * off + fwd.y * along,
+            );
+            let shift = frame_shift(alignment, track, ss.clamp(0.0, alignment.length_m));
+            let q = p - shift;
+            let covered = features.areas.iter().any(|a| {
+                q.x >= a.bbox.0
+                    && q.x <= a.bbox.2
+                    && q.y >= a.bbox.1
+                    && q.y <= a.bbox.3
+                    && point_in_poly(q, &a.outline)
+            });
+            if covered || off.abs() < clearance::clearance_half_width() + 0.5 {
+                continue;
+            }
+            let ground = ground_surface(alignment, dem, &features.rails, pads, waters, p, shift);
+            if in_still_water(waters, p)
+                || blocked(p, shift)
+                || clearance::other_track_distance(&features.rails, q)
+                    < clearance::clearance_half_width() + 0.5
+            {
+                continue;
+            }
+            let size = 0.42 + hash01(si, 10, 85) * 0.72;
+            if !clearance::object_clears_all_tracks(
+                alignment,
+                &features.rails,
+                q,
+                size,
+                ground,
+                ground + size * 1.3,
+            ) {
+                continue;
+            }
+            add_bush(chunk, Vec3::new(p.x, ground, p.y), size, si);
+            scrub_budget -= 1;
+        }
+        ss += 4.0;
     }
 }
 
