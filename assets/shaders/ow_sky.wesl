@@ -149,6 +149,42 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
         col += vec3<f32>(0.95, 0.38, 0.16) * dens * low_band * 0.38;
     }
 
+    // Fair-weather clouds: when the weather is clear, thin soft bands higher
+    // up and a few low, broken puffs near the horizon. This fades out as cloud
+    // cover rises, so the other weather states keep their existing cloud deck.
+    let fair = (1.0 - smoothstep(0.05, 0.26, sky.cloud.x)) * smoothstep(-0.06, 0.16, sun.y);
+    if (up > 0.008 && fair > 0.004) {
+        let dt = globals.time * (0.35 + sky.cloud.y * 0.6);
+        let bright = max(sky.cloud.z, 0.55);
+        let lit = sky.sun_colour.rgb * (0.55 + 0.45 * pow(sd, 2.0)) * bright;
+        // High thin streaks, stretched across the sky.
+        let hp = vec2<f32>(dir.x / (up + 0.22) * 1.20, dir.z / (up + 0.22) * 2.15)
+            + vec2<f32>(dt * 0.016, dt * 0.006);
+        let hf = cloud_density(hp + vec2<f32>(4.2, 1.3));
+        let hd = smoothstep(0.52, 0.78, hf) * smoothstep(0.03, 0.30, up);
+        let hcol = mix(
+            vec3<f32>(0.72, 0.77, 0.86) * bright,
+            lit * 1.08,
+            smoothstep(0.58, 0.80, hf),
+        );
+        col = mix(col, hcol, hd * 0.46 * fair);
+        // Low broken cumulus puffs, kept near the horizon and never a full deck.
+        let lp = dir.xz / (up + 0.12) * 2.1 + vec2<f32>(dt * 0.011, dt * 0.004) + vec2<f32>(9.0, 3.0);
+        let lf = cloud_density(lp);
+        let lo = smoothstep(0.54, 0.72, lf);
+        let band = smoothstep(0.012, 0.06, up) * (1.0 - smoothstep(0.16, 0.34, up));
+        let pcol = mix(
+            vec3<f32>(0.66, 0.72, 0.82) * bright,
+            lit * 1.14,
+            smoothstep(0.60, 0.80, lf),
+        );
+        col = mix(col, pcol, lo * band * 0.74 * fair);
+        // Warm lift on the sun side at low sun.
+        let low_band = (1.0 - smoothstep(0.0, 0.42, sun.y)) * (0.35 + 0.65 * sun_h) * low_sun;
+        col += vec3<f32>(0.95, 0.52, 0.28) * (hd * 0.55 + lo * band * 0.6) * low_band * fair * 0.35;
+        col += sky.sun_colour.rgb * pow(sd, 8.0) * (hd * 0.22 + lo * band * 0.20) * fair * bright;
+    }
+
     // Lightning: the whole sky and cloud deck flash, and a jagged bolt runs
     // down from the cloud base at the strike azimuth.
     if (sky.flash.x > 0.002) {
