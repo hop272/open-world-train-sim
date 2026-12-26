@@ -706,6 +706,7 @@ fn parse_cab_spec(root: &Node, folder: &Path) -> Option<CabSpec> {
         return None;
     }
     Some(CabSpec {
+        builtin: None,
         cabview,
         shape_3d,
         head_pos,

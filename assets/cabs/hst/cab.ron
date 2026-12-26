@@ -1,0 +1,116 @@
+// Built-in BR InterCity 125 (Class 43) driving cab.
+// Coordinates are metres from the leading power car centre on rail level:
+// +X is the driver's right, +Y is up, +Z is forward. The driver sits on the
+// left, as on the real British HST, looking through the raked windscreen.
+(
+    id: "hst",
+    title: "Class 43 HST driving cab",
+    eye_point: (-0.36, 3.08, 5.48),
+    start_direction: (4.0, 0.0, 0.0),
+    rotation_limit: (35.0, 70.0, 0.0),
+    materials: [
+        (name: "cab_vinyl", color: (0.070, 0.075, 0.085), roughness: 0.92, metallic: 0.0, emissive: 0.0, opacity: 1.0),
+        (name: "dash_top", color: (0.110, 0.120, 0.135), roughness: 0.80, metallic: 0.05, emissive: 0.0, opacity: 1.0),
+        (name: "panel_metal", color: (0.165, 0.175, 0.185), roughness: 0.48, metallic: 0.38, emissive: 0.0, opacity: 1.0),
+        (name: "trim_black", color: (0.025, 0.028, 0.032), roughness: 0.70, metallic: 0.10, emissive: 0.0, opacity: 1.0),
+        (name: "door_card", color: (0.225, 0.225, 0.215), roughness: 0.88, metallic: 0.0, emissive: 0.0, opacity: 1.0),
+        (name: "headliner", color: (0.560, 0.545, 0.505), roughness: 0.94, metallic: 0.0, emissive: 0.0, opacity: 1.0),
+        (name: "seat", color: (0.085, 0.080, 0.075), roughness: 0.96, metallic: 0.0, emissive: 0.0, opacity: 1.0),
+        (name: "glass", color: (0.48, 0.60, 0.64), roughness: 0.08, metallic: 0.0, emissive: 0.0, opacity: 0.075),
+        (name: "gauge_rim", color: (0.020, 0.022, 0.025), roughness: 0.34, metallic: 0.65, emissive: 0.0, opacity: 1.0),
+        (name: "needle_red", color: (0.92, 0.075, 0.050), roughness: 0.42, metallic: 0.0, emissive: 1.2, opacity: 1.0),
+        (name: "lever_red", color: (0.64, 0.085, 0.055), roughness: 0.46, metallic: 0.05, emissive: 0.0, opacity: 1.0),
+        (name: "lever_black", color: (0.030, 0.030, 0.032), roughness: 0.42, metallic: 0.05, emissive: 0.0, opacity: 1.0),
+        (name: "brass", color: (0.34, 0.26, 0.12), roughness: 0.40, metallic: 0.60, emissive: 0.0, opacity: 1.0),
+        (name: "switch_red", color: (0.72, 0.10, 0.07), roughness: 0.40, metallic: 0.0, emissive: 0.35, opacity: 1.0),
+        (name: "switch_white", color: (0.86, 0.84, 0.76), roughness: 0.44, metallic: 0.0, emissive: 0.15, opacity: 1.0),
+    ],
+    parts: [
+        // Cab shell: floor, ceiling, rear bulkhead and lower side walls.
+        (mesh: "box", pos: (0.0, 1.82, 5.62), size: (2.42, 0.05, 2.05), material: "trim_black"),
+        (mesh: "box", pos: (0.0, 3.56, 5.62), size: (2.42, 0.06, 2.05), material: "headliner"),
+        (mesh: "box", pos: (0.0, 2.69, 4.62), size: (2.42, 1.68, 0.06), material: "door_card"),
+        (mesh: "box", pos: (-1.19, 2.26, 5.62), size: (0.07, 0.86, 2.00), material: "door_card"),
+        (mesh: "box", pos: (1.19, 2.26, 5.62), size: (0.07, 0.86, 2.00), material: "door_card"),
+        (mesh: "box", pos: (-1.19, 2.74, 5.62), size: (0.10, 0.08, 2.04), material: "trim_black"),
+        (mesh: "box", pos: (1.19, 2.74, 5.62), size: (0.10, 0.08, 2.04), material: "trim_black"),
+        (mesh: "box", pos: (-1.19, 3.48, 5.62), size: (0.10, 0.08, 2.04), material: "trim_black"),
+        (mesh: "box", pos: (1.19, 3.48, 5.62), size: (0.10, 0.08, 2.04), material: "trim_black"),
+        // Side windows and their pillars.
+        (mesh: "box", pos: (-1.205, 3.11, 5.57), size: (0.015, 0.66, 1.62), material: "glass"),
+        (mesh: "box", pos: (1.205, 3.11, 5.57), size: (0.015, 0.66, 1.62), material: "glass"),
+        (mesh: "box", pos: (-1.19, 3.11, 4.68), size: (0.10, 0.72, 0.10), material: "trim_black"),
+        (mesh: "box", pos: (1.19, 3.11, 4.68), size: (0.10, 0.72, 0.10), material: "trim_black"),
+        (mesh: "box", pos: (-1.19, 3.11, 6.46), size: (0.10, 0.72, 0.10), material: "trim_black"),
+        (mesh: "box", pos: (1.19, 3.11, 6.46), size: (0.10, 0.72, 0.10), material: "trim_black"),
+        (mesh: "box", pos: (-1.19, 3.11, 5.57), size: (0.035, 0.68, 0.045), material: "trim_black"),
+        (mesh: "box", pos: (1.19, 3.11, 5.57), size: (0.035, 0.68, 0.045), material: "trim_black"),
+
+        // Raked windscreen with its frame, centre divider, top visor and glass.
+        (mesh: "box", pos: (0.0, 3.40, 6.38), size: (2.42, 0.12, 0.22), material: "trim_black"),
+        (mesh: "box", pos: (0.0, 3.335, 6.17), size: (2.16, 0.035, 0.28), material: "cab_vinyl"),
+        (mesh: "box", pos: (-1.12, 3.12, 6.66), size: (0.12, 0.84, 0.12), rotation_deg: (-35.5, 0.0, 0.0), material: "trim_black"),
+        (mesh: "box", pos: (1.12, 3.12, 6.66), size: (0.12, 0.84, 0.12), rotation_deg: (-35.5, 0.0, 0.0), material: "trim_black"),
+        (mesh: "box", pos: (0.0, 3.12, 6.72), size: (0.075, 0.82, 0.10), rotation_deg: (-35.5, 0.0, 0.0), material: "trim_black"),
+        (mesh: "box", pos: (0.0, 2.735, 7.015), size: (2.34, 0.09, 0.12), rotation_deg: (-35.5, 0.0, 0.0), material: "trim_black"),
+        (mesh: "box", pos: (0.0, 3.10, 6.73), size: (2.10, 0.62, 0.012), rotation_deg: (-35.5, 0.0, 0.0), material: "glass"),
+        // Interior windscreen wiper arms resting at the base of the glass.
+        (mesh: "box", pos: (-0.55, 2.83, 6.99), size: (0.018, 0.42, 0.018), rotation_deg: (-35.5, 0.0, 70.0), material: "trim_black"),
+        (mesh: "box", pos: (0.55, 2.83, 6.99), size: (0.018, 0.42, 0.018), rotation_deg: (-35.5, 0.0, 70.0), material: "trim_black"),
+
+        // Full-width driver desk, padded lip and instrument binnacle.
+        (mesh: "box", pos: (0.0, 2.59, 6.16), size: (2.36, 0.08, 0.74), material: "dash_top"),
+        (mesh: "box", pos: (0.0, 2.645, 5.80), size: (2.34, 0.045, 0.075), material: "cab_vinyl"),
+        (mesh: "box", pos: (0.0, 2.38, 6.46), size: (2.30, 0.38, 0.10), material: "panel_metal"),
+        (mesh: "box", pos: (-0.42, 3.035, 6.43), size: (1.30, 0.040, 0.16), material: "cab_vinyl"),
+        (mesh: "box", pos: (-0.42, 2.84, 6.40), size: (1.26, 0.44, 0.20), material: "trim_black"),
+        (mesh: "box", pos: (-0.42, 2.84, 6.292), size: (1.17, 0.40, 0.018), material: "panel_metal"),
+        (mesh: "box", pos: (-1.04, 2.59, 6.03), size: (0.22, 0.24, 0.54), material: "panel_metal"),
+        (mesh: "box", pos: (-1.04, 2.69, 5.98), size: (0.16, 0.050, 0.68), material: "cab_vinyl"),
+        // Right-hand desk console and a small row of switches.
+        (mesh: "box", pos: (0.30, 2.82, 6.33), size: (0.36, 0.34, 0.22), material: "panel_metal"),
+        (mesh: "box", pos: (0.30, 2.82, 6.215), size: (0.32, 0.30, 0.012), material: "dash_top"),
+        (mesh: "box", pos: (0.215, 2.70, 6.203), size: (0.045, 0.024, 0.012), material: "switch_white"),
+        (mesh: "box", pos: (0.285, 2.70, 6.203), size: (0.045, 0.024, 0.012), material: "switch_white"),
+        (mesh: "box", pos: (0.355, 2.70, 6.203), size: (0.045, 0.024, 0.012), material: "switch_red"),
+        (mesh: "box", pos: (0.425, 2.70, 6.203), size: (0.045, 0.024, 0.012), material: "switch_white"),
+        // Switch row under the left side of the binnacle.
+        (mesh: "box", pos: (-0.88, 2.675, 6.278), size: (0.045, 0.022, 0.014), material: "switch_white"),
+        (mesh: "box", pos: (-0.80, 2.675, 6.278), size: (0.045, 0.022, 0.014), material: "switch_red"),
+        (mesh: "box", pos: (-0.72, 2.675, 6.278), size: (0.045, 0.022, 0.014), material: "switch_white"),
+        (mesh: "box", pos: (-0.64, 2.675, 6.278), size: (0.045, 0.022, 0.014), material: "switch_white"),
+
+        // Driver's seat behind the eye point.
+        (mesh: "box", pos: (-0.36, 2.42, 5.30), size: (0.56, 0.86, 0.15), material: "seat"),
+        (mesh: "box", pos: (-0.36, 2.96, 5.29), size: (0.27, 0.22, 0.11), material: "seat"),
+        (mesh: "box", pos: (-0.36, 2.13, 5.55), size: (0.56, 0.13, 0.52), material: "seat"),
+    ],
+    lights: [
+        (pos: (-0.36, 3.27, 5.94), color: (1.0, 0.86, 0.70), intensity: 150.0, range: 6.0, radius: 0.12),
+    ],
+    dials: [
+        (key: "speed", label: "SPEED", value: SpeedKmh, pos: (-0.82, 2.92, 6.285), radius: 0.115, min: 0.0, max: 200.0, minor_step: 20.0, major_step: 40.0, from_deg: 225.0, to_deg: 135.0, unit: "km/h", decimals: 0),
+        (key: "brake_pipe", label: "BRAKE PIPE", value: BrakePipePsi, pos: (-0.54, 2.92, 6.285), radius: 0.086, min: 0.0, max: 160.0, minor_step: 20.0, major_step: 40.0, from_deg: 225.0, to_deg: 135.0, unit: "psi", decimals: 0),
+        (key: "power", label: "POWER", value: ThrottleNotch, pos: (-0.31, 2.92, 6.285), radius: 0.086, min: 0.0, max: 8.0, minor_step: 1.0, major_step: 2.0, from_deg: 225.0, to_deg: 135.0, unit: "notch", decimals: 0),
+        (key: "main_res", label: "MAIN RES", value: MainResPsi, pos: (-0.10, 2.92, 6.285), radius: 0.076, min: 0.0, max: 160.0, minor_step: 20.0, major_step: 40.0, from_deg: 225.0, to_deg: 135.0, unit: "psi", decimals: 0),
+        (key: "fuel", label: "FUEL", value: Fuel, pos: (0.24, 2.88, 6.213), radius: 0.064, min: 0.0, max: 100.0, minor_step: 25.0, major_step: 50.0, from_deg: 225.0, to_deg: 135.0, unit: "%", decimals: 0),
+    ],
+    levers: [
+        (key: "throttle", pivot: (-0.88, 2.55, 6.08), handle_size: (0.045, 0.26, 0.045), knob_radius: 0.034, base_radius: 0.052, base_height: 0.040, material: "lever_red", knob_material: "lever_black", sweep_deg: 50.0),
+        (key: "brake", pivot: (0.14, 2.55, 6.18), handle_size: (0.045, 0.24, 0.045), knob_radius: 0.034, base_radius: 0.052, base_height: 0.040, material: "lever_black", knob_material: "brass", sweep_deg: 45.0),
+    ],
+    lamps: [
+        (kind: Green, pos: (-0.88, 2.685, 6.273), radius: 0.014),
+        (kind: Caution, pos: (-0.82, 2.685, 6.273), radius: 0.014),
+        (kind: Danger, pos: (-0.76, 2.685, 6.273), radius: 0.014),
+        (kind: Aws, pos: (-0.68, 2.685, 6.273), radius: 0.017),
+    ],
+    readouts: [
+        (label: "SPEED", value: SpeedKmh, unit: "km/h", x: 2.0, y: 89.0, width: 14.5, font_size: 15.0, color: (0.95, 0.93, 0.86)),
+        (label: "POWER", value: ThrottleNotch, unit: "notch", x: 17.5, y: 89.0, width: 14.5, font_size: 15.0, color: (1.0, 0.80, 0.35)),
+        (label: "BRAKE PIPE", value: BrakePipePsi, unit: "psi", x: 33.0, y: 89.0, width: 17.0, font_size: 15.0, color: (1.0, 0.55, 0.45)),
+        (label: "BRAKE CYL", value: BrakeCylPsi, unit: "psi", x: 51.0, y: 89.0, width: 15.5, font_size: 15.0, color: (1.0, 0.72, 0.55)),
+        (label: "MAIN RES", value: MainResPsi, unit: "psi", x: 67.0, y: 89.0, width: 14.5, font_size: 15.0, color: (0.82, 0.90, 1.0)),
+        (label: "REVERSER", value: Reverser, unit: "", x: 82.5, y: 89.0, width: 14.5, font_size: 15.0, color: (0.88, 0.95, 0.82)),
+    ],
+)

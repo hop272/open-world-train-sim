@@ -150,6 +150,10 @@ pub struct VehicleSpec {
 /// Cab view description read from a locomotive `.eng` file.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct CabSpec {
+    /// Built-in cab asset id, for code-built trains that ship their own cab.
+    /// Looked up in `assets/cabs/<id>/cab.ron`.
+    #[serde(default)]
+    pub builtin: Option<String>,
     /// `.cvf` file name, normally relative to the train's `CABVIEW` folder.
     #[serde(default)]
     pub cabview: Option<String>,

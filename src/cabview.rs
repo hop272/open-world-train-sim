@@ -249,7 +249,7 @@ fn color_srgba(c: [u8; 4]) -> Color {
     )
 }
 
-fn traction_fraction(state: &TrainState) -> f32 {
+pub(crate) fn traction_fraction(state: &TrainState) -> f32 {
     if state.reverser == Reverser::Neutral {
         return 0.0;
     }
@@ -536,85 +536,122 @@ pub fn setup_cab_view(
             cab_roots.push(parent.to_path_buf());
         }
 
-        // Try the 3D cab first when the content names one.
-        if let (Some(shape_rel), Some(head_pos)) = (spec.shape_3d.as_deref(), spec.head_pos) {
-            match load_3d_cab(
+        // Built-in trains with their own cab asset load it as a real 3D cab.
+        if spec.builtin.as_deref() == Some(crate::hst_cab::ASSET_ID) {
+            match crate::hst_cab::spawn_hst_cab(
                 &mut commands,
                 &mut meshes,
                 &mut materials,
                 &mut images,
-                &folder,
-                shape_rel,
+                root_ui,
+                &state,
             ) {
-                Ok((root3d, shape_dir, shape_path)) => {
-                    cab3d_entity = Some(root3d);
+                Ok(spawned) => {
+                    cab3d_entity = Some(spawned.root);
                     is_3d = true;
-                    eye_local = Vec3::from_array(head_pos);
-                    if let Some(start) = spec.start_direction {
-                        base_pitch = -start[0].to_radians();
-                        base_yaw = start[1].to_radians();
-                    }
-                    if let Some(limit) = spec.rotation_limit {
-                        pitch_limit = limit[0].to_radians().abs().max(0.30);
-                        yaw_limit = limit[1].to_radians().abs().max(0.30);
-                    }
-                    // Same-stem CVF beside the shape, or the engine CabView.
-                    let stem = shape_path
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("");
-                    let same_stem = format!("{stem}.cvf");
-                    let cvf_path = find_file_ci(&shape_dir, &same_stem)
-                        .or_else(|| {
-                            spec.cabview
-                                .as_deref()
-                                .and_then(|rel| resolve_cab_file(&folder, "CABVIEW", rel))
-                        })
-                        .or_else(|| resolve_cab_file(&shape_dir, "CABVIEW", &same_stem));
-                    if let Some(cvf_path) = cvf_path {
-                        match cvf::load(&cvf_path) {
-                            Ok(loaded) => {
-                                title = format!(
-                                    "{train_title} 3D cab ({})",
-                                    cvf_path
-                                        .file_name()
-                                        .and_then(|s| s.to_str())
-                                        .unwrap_or("cvf")
-                                );
-                                def = loaded;
-                            }
-                            Err(e) => {
-                                warn!("CABVIEW 3D cab CVF {} failed: {e}", cvf_path.display());
-                            }
-                        }
-                    }
+                    eye_local = spawned.eye_local;
+                    base_pitch = spawned.base_pitch;
+                    base_yaw = spawned.base_yaw;
+                    yaw_limit = spawned.yaw_limit;
+                    pitch_limit = spawned.pitch_limit;
+                    title = format!("{train_title} cab ({})", spawned.title);
                     status = CabStatus::Loaded3D;
                     reason.clear();
-                    spawn_controls(
-                        &mut commands,
-                        &mut images,
-                        root_ui,
-                        &def,
-                        &cab_roots,
-                        &mut HashMap::new(),
-                        &mut tex_dims,
-                        (win_h / 480.0).max(0.4),
-                    );
                     info!(
-                        "CABVIEW loaded 3D cab: shape {} eye {:?}, {} CVF controls",
-                        shape_path.display(),
+                        "CABVIEW loaded built-in HST 3D cab: {} eye {:?}, rotation limits [{:.1}, {:.1}] deg",
+                        spawned.title,
                         eye_local,
-                        def.controls.len()
+                        pitch_limit.to_degrees(),
+                        yaw_limit.to_degrees()
                     );
                 }
                 Err(e) => {
-                    crate::content::missing_resource(
-                        "Trains",
-                        &cab_warning_path,
-                        &format!(
-                            "3D cab for {train_title} unavailable ({e}); using the 2D cab view or the built-in fallback cab"
-                        ),
-                    );
+                    reason = format!("Built-in HST cab asset could not be loaded: {e}");
+                }
+            }
+        }
+
+        // Try the OpenRails 3D cab when the content names one.
+        if status != CabStatus::Loaded3D {
+            if let (Some(shape_rel), Some(head_pos)) = (spec.shape_3d.as_deref(), spec.head_pos) {
+                match load_3d_cab(
+                    &mut commands,
+                    &mut meshes,
+                    &mut materials,
+                    &mut images,
+                    &folder,
+                    shape_rel,
+                ) {
+                    Ok((root3d, shape_dir, shape_path)) => {
+                        cab3d_entity = Some(root3d);
+                        is_3d = true;
+                        eye_local = Vec3::from_array(head_pos);
+                        if let Some(start) = spec.start_direction {
+                            base_pitch = -start[0].to_radians();
+                            base_yaw = start[1].to_radians();
+                        }
+                        if let Some(limit) = spec.rotation_limit {
+                            pitch_limit = limit[0].to_radians().abs().max(0.30);
+                            yaw_limit = limit[1].to_radians().abs().max(0.30);
+                        }
+                        // Same-stem CVF beside the shape, or the engine CabView.
+                        let stem = shape_path
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("");
+                        let same_stem = format!("{stem}.cvf");
+                        let cvf_path = find_file_ci(&shape_dir, &same_stem)
+                            .or_else(|| {
+                                spec.cabview
+                                    .as_deref()
+                                    .and_then(|rel| resolve_cab_file(&folder, "CABVIEW", rel))
+                            })
+                            .or_else(|| resolve_cab_file(&shape_dir, "CABVIEW", &same_stem));
+                        if let Some(cvf_path) = cvf_path {
+                            match cvf::load(&cvf_path) {
+                                Ok(loaded) => {
+                                    title = format!(
+                                        "{train_title} 3D cab ({})",
+                                        cvf_path
+                                            .file_name()
+                                            .and_then(|s| s.to_str())
+                                            .unwrap_or("cvf")
+                                    );
+                                    def = loaded;
+                                }
+                                Err(e) => {
+                                    warn!("CABVIEW 3D cab CVF {} failed: {e}", cvf_path.display());
+                                }
+                            }
+                        }
+                        status = CabStatus::Loaded3D;
+                        reason.clear();
+                        spawn_controls(
+                            &mut commands,
+                            &mut images,
+                            root_ui,
+                            &def,
+                            &cab_roots,
+                            &mut HashMap::new(),
+                            &mut tex_dims,
+                            (win_h / 480.0).max(0.4),
+                        );
+                        info!(
+                            "CABVIEW loaded 3D cab: shape {} eye {:?}, {} CVF controls",
+                            shape_path.display(),
+                            eye_local,
+                            def.controls.len()
+                        );
+                    }
+                    Err(e) => {
+                        crate::content::missing_resource(
+                            "Trains",
+                            &cab_warning_path,
+                            &format!(
+                                "3D cab for {train_title} unavailable ({e}); using the 2D cab view or the built-in fallback cab"
+                            ),
+                        );
+                    }
                 }
             }
         }
