@@ -144,7 +144,8 @@ it also works without a display.
 
 ## Get in touch
 
-Use the GitHub issues for bugs and ideas.
+Use the GitHub issues for bugs and ideas. For security problems, see
+[SECURITY.md](SECURITY.md).
 
 ## Licence
 
