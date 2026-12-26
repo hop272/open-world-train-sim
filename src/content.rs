@@ -7,6 +7,7 @@
 
 use bevy::prelude::Resource;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 /// Most lines kept in the report. Older lines are dropped and counted.
@@ -73,6 +74,15 @@ impl ReportState {
     }
 }
 
+static LOGGER_READY: AtomicBool = AtomicBool::new(false);
+
+/// Tell the content report that Bevy's log plugin is now active. Lines added
+/// before this point (during startup catalog building) are also written to
+/// stderr so they stay visible in the log.
+pub fn mark_logger_ready() {
+    LOGGER_READY.store(true, Ordering::Relaxed);
+}
+
 fn state() -> &'static Mutex<ReportState> {
     static STATE: OnceLock<Mutex<ReportState>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new(ReportState::default()))
@@ -113,6 +123,9 @@ pub fn clear(section: &str) {
 /// Add an information line to `section` and to the log.
 pub fn info(section: &str, text: impl AsRef<str>) {
     let text = text.as_ref();
+    if !LOGGER_READY.load(Ordering::Relaxed) {
+        eprintln!("{section}: {text}");
+    }
     bevy::log::info!("{section}: {text}");
     if let Ok(mut state) = state().lock() {
         state.add(section, text);
@@ -122,6 +135,9 @@ pub fn info(section: &str, text: impl AsRef<str>) {
 /// Add a problem line to `section` and to the log as a warning.
 pub fn problem(section: &str, text: impl AsRef<str>) {
     let text = text.as_ref();
+    if !LOGGER_READY.load(Ordering::Relaxed) {
+        eprintln!("{section}: {text}");
+    }
     bevy::log::warn!("{section}: {text}");
     if let Ok(mut state) = state().lock() {
         state.add(section, text);

@@ -1,0 +1,4 @@
+; OpenBVE 3D cab container referencing the B3D cab object.
+[Include]
+Position = 0, 0, 0
+Cab/cab.b3d

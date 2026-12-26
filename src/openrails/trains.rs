@@ -656,6 +656,10 @@ pub fn physics_to_spec(p: &VehiclePhysics) -> VehiclePhysicsSpec {
         break2_n: Some(p.coupler.break2_n),
         rigid_coupler: Some(p.coupler.rigid),
         advanced_coupler: Some(p.coupler.advanced),
+        bve_accel_curves: p.bve_accel_curves.clone(),
+        bve_train_mass_kg: Some(p.bve_train_mass_kg),
+        bve_motor_cars: Some(p.bve_motor_cars),
+        bve_brake_decel_mps2: p.bve_brake_decel_mps2,
     }
 }
 
@@ -714,6 +718,8 @@ fn parse_cab_spec(root: &Node, folder: &Path) -> Option<CabSpec> {
         start_direction,
         head_out,
         folder: Some(folder.to_path_buf()),
+        b3d: false,
+        b3d_car_offset_m: 0.0,
     })
 }
 
@@ -783,6 +789,7 @@ fn parse_engine_spec(path: &Path, wagons: &[WagonSpec]) -> Result<TrainInfo, Str
         physics: physics_to_spec(&loco_physics),
         sound_sms: vehicle_sounds(&root),
         cab,
+        openbve: None,
     }];
     let mut mass_kg = loco_mass_t * 1000.0;
     let mut brake_kn = brake_loco_kn * 1000.0;
@@ -797,6 +804,7 @@ fn parse_engine_spec(path: &Path, wagons: &[WagonSpec]) -> Result<TrainInfo, Str
             physics: wagon.physics.clone(),
             sound_sms: wagon.sound_sms.clone(),
             cab: None,
+            openbve: None,
         });
         mass_kg += wagon.mass_t * 1000.0;
         brake_kn += wagon.brake_kn * 1000.0;
@@ -939,6 +947,7 @@ fn read_vehicle_file(
         physics: physics_to_spec(&phys),
         sound_sms: vehicle_sounds(&root),
         cab,
+        openbve: None,
     };
     Some((spec, mass_t, brake_kn, power_kw, traction_kn, max_speed_kmh))
 }

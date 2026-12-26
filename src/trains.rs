@@ -117,6 +117,15 @@ pub struct VehiclePhysicsSpec {
     pub break2_n: Option<f32>,
     pub rigid_coupler: Option<bool>,
     pub advanced_coupler: Option<bool>,
+    /// OpenBVE train.dat acceleration curves (full train acceleration per
+    /// power notch). Only set on motor cars.
+    pub bve_accel_curves: Option<Vec<crate::physics::BveAccelCurve>>,
+    /// Total consist mass used by an OpenBVE acceleration curve, kg.
+    pub bve_train_mass_kg: Option<f32>,
+    /// Number of motor cars sharing the OpenBVE acceleration curve.
+    pub bve_motor_cars: Option<usize>,
+    /// OpenBVE service brake deceleration, m/s².
+    pub bve_brake_decel_mps2: Option<f32>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -145,6 +154,38 @@ pub struct VehicleSpec {
     /// `ORTS3DCab` block when the content provides a 3D cab.
     #[serde(default)]
     pub cab: Option<CabSpec>,
+    /// Mesh parts and cab files from an OpenBVE train folder.
+    #[serde(default)]
+    pub openbve: Option<OpenBveVehicleSpec>,
+}
+
+/// OpenBVE vehicle geometry and part mapping, loaded from `train.dat`,
+/// `extensions.cfg` / `train.xml` and `.b3d` files.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct OpenBveVehicleSpec {
+    /// Train folder that holds train.dat / extensions.cfg and objects.
+    pub folder: PathBuf,
+    /// Body `.b3d` object, relative to the train folder.
+    pub body: Option<String>,
+    /// Two bogies with their `.b3d` object and axle offsets.
+    pub bogies: Vec<OpenBveBogieSpec>,
+    /// True when the car body object is reversed in OpenBVE.
+    pub reversed: bool,
+    /// True for a motor car.
+    pub motor: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct OpenBveBogieSpec {
+    /// Bogie `.b3d` object, relative to the train folder.
+    pub object: Option<String>,
+    /// Axle offsets relative to the bogie centre, m (rear, front).
+    pub rear_axle_m: f32,
+    pub front_axle_m: f32,
+    /// Bogie centre offset from car centre, m (+ towards the front).
+    pub centre_z_m: f32,
+    pub reversed: bool,
+    pub has_object: bool,
 }
 
 /// Cab view description read from a locomotive `.eng` file.
@@ -175,6 +216,12 @@ pub struct CabSpec {
     /// Folder of the `.eng` file, used to find `CABVIEW` and `CABVIEW3D`.
     #[serde(default)]
     pub folder: Option<PathBuf>,
+    /// True when `shape_3d` is an OpenBVE `.b3d` / `panel.animated` cab.
+    #[serde(default)]
+    pub b3d: bool,
+    /// Offset of the driver car centre from the leading car centre, m.
+    #[serde(default)]
+    pub b3d_car_offset_m: f32,
 }
 
 /// Real-world performance figures for the whole consist.
@@ -478,6 +525,10 @@ impl TrainSpec {
             coupler.break2_n = v;
         }
         p.coupler = coupler;
+        p.bve_accel_curves = o.bve_accel_curves.clone();
+        p.bve_train_mass_kg = o.bve_train_mass_kg.unwrap_or(self.mass_kg);
+        p.bve_motor_cars = o.bve_motor_cars.unwrap_or(powered_vehicles as usize).max(1);
+        p.bve_brake_decel_mps2 = o.bve_brake_decel_mps2;
         p
     }
 
