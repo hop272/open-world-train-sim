@@ -5,6 +5,7 @@
 //! timetable.
 
 #![allow(dead_code)]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod audio;
 mod cab;
@@ -20,6 +21,7 @@ mod menu;
 mod openbve;
 mod openrails;
 mod openworld;
+mod paths;
 mod physics;
 mod route;
 mod save;
@@ -327,7 +329,7 @@ fn start_loading(
         ))
         .with_children(|root| {
             root.spawn((
-                Text::new("linux-trainsim"),
+                Text::new("Open World Train Sim"),
                 ui_theme::text_font(13.0),
                 TextColor(Color::srgb(0.62, 0.62, 0.62)),
             ));
@@ -471,10 +473,15 @@ fn main() {
     );
     let mut routes = RouteCatalog::builtin();
     let mut trains = TrainCatalog::builtin();
-    // The self-made OpenRails sample route, when run from the repository.
-    openrails::add_openrails(&mut routes, Path::new("assets/openrails/SampleLine"));
-    // The self-made OpenBVE sample train, when run from the repository.
-    openbve::add_bundled(&mut trains, Path::new("assets/openbve/SampleTrain"));
+    // The self-made OpenRails sample route, when run from the repository or
+    // from the assets folder beside the executable.
+    if let Some(dir) = openworld::asset_file("openrails/SampleLine") {
+        openrails::add_openrails(&mut routes, &dir);
+    }
+    // The self-made OpenBVE sample train, from the same asset locations.
+    if let Some(dir) = openworld::asset_file("openbve/SampleTrain") {
+        openbve::add_bundled(&mut trains, &dir);
+    }
     let openrails_folder = settings.openrails_folder.trim().to_string();
     if !openrails_folder.is_empty() {
         let path = Path::new(&openrails_folder);
@@ -484,13 +491,17 @@ fn main() {
     }
     let state = TrainState::new(track.length, trains.trains[0].spec.clone());
 
-    // Bevy looks for `assets/` beside the executable by default; the game is
-    // run from the repository (target/debug or target/release), where the
-    // assets folder is two levels up. Fall back to a local assets folder.
+    // Shipped builds put `assets/` beside the executable. Repository runs
+    // (target/debug or target/release) have it two levels up. Fall back to a
+    // local assets folder.
     let asset_dir = std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("../../assets")))
-        .filter(|dir| dir.is_dir())
+        .and_then(|exe| {
+            let dir = exe.parent()?;
+            [dir.join("assets"), dir.join("../../assets")]
+                .into_iter()
+                .find(|candidate| candidate.is_dir())
+        })
         .unwrap_or_else(|| PathBuf::from("assets"));
     App::new()
         .add_plugins(
@@ -501,7 +512,7 @@ fn main() {
                 })
                 .set(WindowPlugin {
                     primary_window: Some(Window {
-                        title: "linux-trainsim".to_string(),
+                        title: "Open World Train Sim".to_string(),
                         resolution: window_resolution_from_env(),
                         ..default()
                     }),
@@ -748,6 +759,7 @@ fn main() {
                     audio::update_audio,
                     sound_engine::update_sms_audio,
                     update_vehicle_transforms,
+                    openbve::spawn::update_bve_wheel_spins,
                     graphics::update_effects,
                     environment::environment_input,
                 )

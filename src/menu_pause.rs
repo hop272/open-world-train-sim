@@ -330,7 +330,11 @@ fn pause_action_rows(panel: &mut ChildSpawnerCommands) {
     pause_row(panel, "Content report (F10)", MenuAction::ToggleReport);
     pause_row(panel, "Restart (Backspace)", MenuAction::Restart);
     pause_row(panel, "Main menu", MenuAction::BackToMenu);
-    pause_row(panel, "Quit linux-trainsim (Alt + F4)", MenuAction::Quit);
+    pause_row(
+        panel,
+        "Quit Open World Train Sim (Alt + F4)",
+        MenuAction::Quit,
+    );
     panel.spawn((
         Text::new(""),
         text_font(11.0),

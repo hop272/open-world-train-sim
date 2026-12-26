@@ -156,6 +156,36 @@ pub fn animated_bogie_roots(names: &[Option<String>], parents: &[i32]) -> Vec<Op
     out
 }
 
+/// For every matrix, find the nearest `WHEELS` matrix in its hierarchy.
+/// That matrix supplies the wheel pivot and rest rotation; its child geometry
+/// inherits the same wheelset binding.
+pub fn animated_wheel_roots(names: &[Option<String>], parents: &[i32]) -> Vec<Option<usize>> {
+    let mut out = vec![None; names.len()];
+    for i in 0..names.len() {
+        let mut at = i as i32;
+        let mut guard = 0;
+        while at >= 0 && (at as usize) < names.len() && guard < names.len() + 1 {
+            let idx = at as usize;
+            if let Some(name) = names.get(idx).and_then(|n| n.as_deref()) {
+                if matches!(
+                    classify_matrix_name(name),
+                    Some(ShapePartBinding::Wheel { .. })
+                ) {
+                    out[i] = Some(idx);
+                    break;
+                }
+            }
+            let next = parents.get(idx).copied().unwrap_or(-1);
+            if next == at {
+                break;
+            }
+            at = next;
+            guard += 1;
+        }
+    }
+    out
+}
+
 /// Split a flat list of triangle vertex indices into body / bogie / wheel
 /// groups for rendering. `triangle_binding` has one entry per triangle.
 pub fn group_triangles(
@@ -330,6 +360,24 @@ mod tests {
             + bogies.iter().map(|(_, t)| t.len()).sum::<usize>()
             + wheels.iter().map(|(_, _, t)| t.len()).sum::<usize>();
         assert_eq!(total, indices.len());
+    }
+
+    #[test]
+    fn wheel_roots_bind_wheelset_children() {
+        let names = vec![
+            Some("BODY".to_string()),
+            Some("BOGIE1".to_string()),
+            Some("WHEELS11".to_string()),
+            None,
+            Some("WHEELS12".to_string()),
+        ];
+        let parents = vec![-1, -1, 1, 2, 1];
+        let roots = animated_wheel_roots(&names, &parents);
+        assert_eq!(roots[0], None);
+        assert_eq!(roots[1], None);
+        assert_eq!(roots[2], Some(2));
+        assert_eq!(roots[3], Some(2));
+        assert_eq!(roots[4], Some(4));
     }
 
     #[test]

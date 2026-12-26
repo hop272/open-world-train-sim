@@ -153,8 +153,13 @@ pub fn data_dir() -> PathBuf {
     let base = std::env::var("XDG_DATA_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|_| {
-            let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-            PathBuf::from(home).join(".local/share")
+            if let Ok(home) = std::env::var("HOME") {
+                PathBuf::from(home).join(".local/share")
+            } else if let Some(dir) = crate::paths::roaming_appdata_dir() {
+                dir
+            } else {
+                PathBuf::from(".").join(".local/share")
+            }
         });
     base.join("linux-trainsim").join("openworld")
 }
@@ -195,16 +200,19 @@ pub fn load_last_area() -> Option<map::View> {
     ))
 }
 
-/// Find a shipped asset file by relative path, working from the repository
-/// root and from `target/debug` or `target/release`.
+/// Find a shipped asset by relative path, working from the working folder,
+/// beside the executable, and from `target/debug` or `target/release`.
 pub fn asset_file(rel: &str) -> Option<PathBuf> {
     let direct = PathBuf::from("assets").join(rel);
     if direct.exists() {
         return Some(direct);
     }
     let exe = std::env::current_exe().ok()?;
-    let candidate = exe.parent()?.join("../../assets").join(rel);
-    candidate.is_file().then_some(candidate)
+    let dir = exe.parent()?;
+    [dir.join("assets"), dir.join("../../assets")]
+        .into_iter()
+        .map(|root| root.join(rel))
+        .find(|candidate| candidate.exists())
 }
 
 /// A latitude/longitude pair in degrees (WGS84).

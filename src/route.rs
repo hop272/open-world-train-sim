@@ -96,8 +96,10 @@ impl RouteCatalog {
         }
         let mut catalog = Self { routes };
         // Ship a small self-made OpenRails sample route when the game is run
-        // from the repository (or next to its assets folder).
-        catalog.add_openrails(std::path::Path::new("assets/openrails/SampleLine"));
+        // from the repository or from the assets folder beside the exe.
+        if let Some(folder) = crate::openworld::asset_file("openrails/SampleLine") {
+            catalog.add_openrails(&folder);
+        }
         catalog
     }
 

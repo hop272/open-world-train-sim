@@ -19,7 +19,8 @@ use crate::openworld::graph::RoutePlan;
 use crate::openworld::map_data::{
     Bbox, Place, RailData, RailTags, RailWay, STATION_ON_DEAD_LINE_M, SearchResult, Station,
     StationIndex, TILE_DEG, hangs_only_on_dead_line, is_bridge_tag, is_rail_line_kind,
-    is_tunnel_tag, parse_gauge_mm, parse_height_m, parse_maxspeed_kmh, rail_feature_is_live,
+    is_rail_station_tags, is_tunnel_tag, parse_gauge_mm, parse_height_m, parse_maxspeed_kmh,
+    rail_feature_is_live,
 };
 
 pub const USER_AGENT: &str =
@@ -401,8 +402,13 @@ pub(crate) fn cache_root() -> PathBuf {
     let base = std::env::var("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|_| {
-            let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-            PathBuf::from(home).join(".cache")
+            if let Ok(home) = std::env::var("HOME") {
+                PathBuf::from(home).join(".cache")
+            } else if let Some(dir) = crate::paths::local_appdata_dir() {
+                dir
+            } else {
+                PathBuf::from(".").join(".cache")
+            }
         });
     base.join("linux-trainsim").join("openworld").join("map")
 }
@@ -526,26 +532,18 @@ fn prune_cache_at(root: &Path, cap_bytes: u64, max_files: usize) {
 /// all tags and geometry, stations and halts, and towns and villages for
 /// the map labels.
 pub fn rail_query(bbox: Bbox) -> String {
+    let b = format!(
+        "{:.5},{:.5},{:.5},{:.5}",
+        bbox.south, bbox.west, bbox.north, bbox.east
+    );
     format!(
-        "[out:json][timeout:12];(way[\"railway\"~\"^(rail|light_rail|narrow_gauge|tram|subway|disused|abandoned|dismantled|razed|preserved|construction)$\"]({:.5},{:.5},{:.5},{:.5});node[\"railway\"~\"^(station|halt)$\"]({:.5},{:.5},{:.5},{:.5});node[\"place\"~\"^(city|town|village|suburb|hamlet)$\"]({:.5},{:.5},{:.5},{:.5}););out tags geom;",
-        bbox.south,
-        bbox.west,
-        bbox.north,
-        bbox.east,
-        bbox.south,
-        bbox.west,
-        bbox.north,
-        bbox.east,
-        bbox.south,
-        bbox.west,
-        bbox.north,
-        bbox.east
+        "[out:json][timeout:12];(way[\"railway\"~\"^(rail|light_rail|narrow_gauge|tram|subway|disused|abandoned|dismantled|razed|preserved|construction)$\"]({b});way[\"railway\"~\"^(station|halt)$\"]({b});way[\"public_transport\"=\"station\"]({b});node[\"railway\"~\"^(station|halt)$\"]({b});node[\"public_transport\"=\"station\"]({b});node[\"place\"~\"^(city|town|village|suburb|hamlet)$\"]({b}););out tags geom;"
     )
 }
 
 fn rail_cache_key(bbox: Bbox) -> String {
     format!(
-        "rail:{:.4},{:.4},{:.4},{:.4}",
+        "rail2:{:.4},{:.4},{:.4},{:.4}",
         bbox.south, bbox.west, bbox.north, bbox.east
     )
 }
@@ -1109,10 +1107,9 @@ pub fn parse_overpass_rail(json: &str, bbox: Bbox) -> Result<RailData, String> {
             continue;
         };
         if kind == "way" {
-            let Some(railway) = tag(tags, "railway") else {
-                continue;
-            };
-            let rail_line = is_rail_line_kind(railway);
+            let station_way = is_rail_station_tags(|k| tag(tags, k));
+            let railway = tag(tags, "railway");
+            let rail_line = railway.is_some_and(is_rail_line_kind);
             let Some(geometry) = el.get("geometry").and_then(|g| g.as_array()) else {
                 if rail_line {
                     bevy::log::warn!(
@@ -1145,6 +1142,35 @@ pub fn parse_overpass_rail(json: &str, bbox: Bbox) -> Result<RailData, String> {
                 }
                 continue;
             }
+            if station_way {
+                let station_kind = tag(tags, "station").unwrap_or("");
+                let non_rail_station =
+                    matches!(station_kind, "subway" | "tram" | "monorail" | "funicular")
+                        || tag(tags, "subway") == Some("yes");
+                if !non_rail_station {
+                    let pos = LatLon::new(
+                        points.iter().map(|p| p.lat).sum::<f64>() / points.len() as f64,
+                        points.iter().map(|p| p.lon).sum::<f64>() / points.len() as f64,
+                    );
+                    let name = tag(tags, "name").unwrap_or("Station").to_string();
+                    let dup = data.stations.iter().any(|s| {
+                        s.name == name
+                            && (s.pos.lat - pos.lat).abs() < 2e-4
+                            && (s.pos.lon - pos.lon).abs() < 2e-4
+                    });
+                    if !dup {
+                        data.stations.push(Station {
+                            name,
+                            pos,
+                            kind: tag(tags, "railway").unwrap_or("station").to_string(),
+                        });
+                    }
+                }
+                continue;
+            }
+            let Some(railway) = railway else {
+                continue;
+            };
             // Shared filter: a line that is not in use never loads. Keep
             // its geometry so the station labels that belong only to it are
             // dropped as well.
@@ -1196,21 +1222,33 @@ pub fn parse_overpass_rail(json: &str, bbox: Bbox) -> Result<RailData, String> {
             ) else {
                 continue;
             };
-            if let Some(railway) = tag(tags, "railway") {
+            if is_rail_station_tags(|k| tag(tags, k)) {
+                // A metro or tram stop that shares a mainline station name is
+                // not a station on the driven line. Keep only stations for
+                // railway, light rail and heavy rail.
                 let station_kind = tag(tags, "station").unwrap_or("");
                 let non_rail_station =
                     matches!(station_kind, "subway" | "tram" | "monorail" | "funicular")
                         || tag(tags, "subway") == Some("yes");
-                if (railway == "station" || railway == "halt")
-                    && rail_feature_is_live(|k| tag(tags, k))
-                    && !non_rail_station
-                {
-                    data.stations.push(Station {
-                        name: tag(tags, "name").unwrap_or("Station").to_string(),
-                        pos: LatLon::new(lat, lon),
-                        kind: railway.to_string(),
+                if !non_rail_station {
+                    let name = tag(tags, "name").unwrap_or("Station").to_string();
+                    let dup = data.stations.iter().any(|s| {
+                        s.name == name
+                            && (s.pos.lat - lat).abs() < 2e-4
+                            && (s.pos.lon - lon).abs() < 2e-4
                     });
+                    if !dup {
+                        data.stations.push(Station {
+                            name,
+                            pos: LatLon::new(lat, lon),
+                            kind: tag(tags, "railway").unwrap_or("station").to_string(),
+                        });
+                    }
                 }
+                continue;
+            }
+            if let Some(railway) = tag(tags, "railway") {
+                let _ = railway;
                 continue;
             }
             if let Some(place) = tag(tags, "place") {

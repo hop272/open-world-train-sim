@@ -21,8 +21,9 @@ use super::fetch::{
 };
 use super::map_data::{
     Bbox, PLATFORM_ON_DEAD_LINE_M, RAIL_NODE_ON_DEAD_LINE_M, RailData, RailTags, RailWay,
-    STATION_ON_DEAD_LINE_M, Station, hangs_only_on_dead_line, has_dead_rail_key, near_lines_m,
-    near_rail_ways_m, parse_gauge_mm, parse_maxspeed_kmh, rail_feature_is_live,
+    STATION_ON_DEAD_LINE_M, Station, hangs_only_on_dead_line, has_dead_rail_key,
+    is_rail_platform_tags, is_rail_station_tags, near_lines_m, near_rail_ways_m, parse_gauge_mm,
+    parse_maxspeed_kmh, rail_feature_is_live,
 };
 use super::map_data::{is_bridge_tag, is_tunnel_tag, parse_height_m};
 
@@ -573,7 +574,10 @@ pub fn corridor_query(bbox: Bbox) -> String {
         "[out:json][timeout:90];(\
 way[\"railway\"~\"^({RAIL_KINDS})$\"]({b});\
 way[\"railway\"=\"platform\"]({b});\
+way[\"railway\"~\"^(station|halt)$\"]({b});\
+way[\"public_transport\"~\"^(station|platform)$\"]({b});\
 node[\"railway\"~\"^(station|halt|platform|signal|catenary_mast|buffer_stop|crossing|level_crossing|switch|derail|milestone|signal_box|trainee_signal)$\"]({b});\
+node[\"public_transport\"~\"^(station|platform)$\"]({b});\
 way[\"building\"]({b});\
 way[\"building:part\"]({b});\
 relation[\"building\"]({b});\
@@ -1310,48 +1314,47 @@ impl CorridorParser {
                 return;
             };
             let pos = LatLon::new(lat, lon);
-            if let Some(railway) = tag(tags, "railway") {
-                let live = rail_feature_is_live(|k| tag(tags, k));
-                match railway {
-                    _ if !live => {}
-                    "station" | "halt" => {
-                        // A metro or tram stop that shares a mainline station
-                        // name is not a station on the driven line. Keep only
-                        // stations for railway, light rail and heavy rail.
-                        let station_kind = tag(tags, "station").unwrap_or("");
-                        let non_rail_station =
-                            matches!(station_kind, "subway" | "tram" | "monorail" | "funicular")
-                                || tag(tags, "subway") == Some("yes");
-                        let name = tag(tags, "name").unwrap_or("Station").to_string();
-                        let key = (
-                            name.clone(),
-                            (lat * 1e5).round() as i64,
-                            (lon * 1e5).round() as i64,
-                        );
-                        if !non_rail_station && self.seen_station.insert(key) {
-                            self.data.rail.stations.push(Station {
-                                name,
-                                pos,
-                                kind: railway.to_string(),
-                            });
-                        }
-                    }
-                    "platform" => self.data.platforms.push(Platform {
-                        id,
-                        name: tag(tags, "name").unwrap_or("").to_string(),
-                        reference: tag(tags, "ref").unwrap_or("").to_string(),
-                        points: vec![pos],
-                        area: false,
-                    }),
-                    other => self.data.rail_nodes.push(RailNode {
+            if is_rail_station_tags(|k| tag(tags, k)) {
+                // A metro or tram stop that shares a mainline station name is
+                // not a station on the driven line. Keep only stations for
+                // railway, light rail and heavy rail.
+                let station_kind = tag(tags, "station").unwrap_or("");
+                let non_rail_station =
+                    matches!(station_kind, "subway" | "tram" | "monorail" | "funicular")
+                        || tag(tags, "subway") == Some("yes");
+                let name = tag(tags, "name").unwrap_or("Station").to_string();
+                let key = (
+                    name.clone(),
+                    (lat * 1e5).round() as i64,
+                    (lon * 1e5).round() as i64,
+                );
+                if !non_rail_station && self.seen_station.insert(key) {
+                    self.data.rail.stations.push(Station {
+                        name,
                         pos,
-                        kind: other.to_string(),
+                        kind: tag(tags, "railway").unwrap_or("station").to_string(),
+                    });
+                }
+            } else if is_rail_platform_tags(|k| tag(tags, k)) {
+                self.data.platforms.push(Platform {
+                    id,
+                    name: tag(tags, "name").unwrap_or("").to_string(),
+                    reference: tag(tags, "ref").unwrap_or("").to_string(),
+                    points: vec![pos],
+                    area: false,
+                });
+            } else if let Some(railway) = tag(tags, "railway") {
+                let live = rail_feature_is_live(|k| tag(tags, k));
+                if live && !matches!(railway, "station" | "halt" | "platform") {
+                    self.data.rail_nodes.push(RailNode {
+                        pos,
+                        kind: railway.to_string(),
                         name: tag(tags, "name").unwrap_or("").to_string(),
                         direction: tag(tags, "railway:signal:direction")
                             .or_else(|| tag(tags, "direction"))
                             .unwrap_or("")
                             .to_string(),
-                    }),
+                    });
                 }
             }
             if tag(tags, "natural") == Some("tree") {
@@ -1468,27 +1471,66 @@ impl CorridorParser {
             return;
         }
 
-        // Railway lines.
-        if let Some(railway) = tag(tags, "railway") {
-            if railway == "platform" {
-                if !rail_feature_is_live(|k| tag(tags, k)) {
-                    self.dead_lines.push(points);
-                    return;
-                }
+        // Station areas and platforms. British stations use either
+        // `railway=station` or `public_transport=station`, and platforms use
+        // `railway=platform` or `public_transport=platform` alone.
+        if is_rail_station_tags(|k| tag(tags, k)) {
+            let station_kind = tag(tags, "station").unwrap_or("");
+            let non_rail_station =
+                matches!(station_kind, "subway" | "tram" | "monorail" | "funicular")
+                    || tag(tags, "subway") == Some("yes");
+            if !non_rail_station {
                 let closed = points.len() >= 4
                     && (points[0].lat - points[points.len() - 1].lat).abs() < 1e-9
                     && (points[0].lon - points[points.len() - 1].lon).abs() < 1e-9;
-                self.data.platforms.push(Platform {
-                    id,
-                    name: tag(tags, "name").unwrap_or("").to_string(),
-                    reference: tag(tags, "ref").unwrap_or("").to_string(),
-                    points: if closed {
-                        open_outline(&points)
-                    } else {
-                        points
-                    },
-                    area: closed,
-                });
+                let pts = if closed {
+                    open_outline(&points)
+                } else {
+                    points
+                };
+                let pos = LatLon::new(
+                    pts.iter().map(|p| p.lat).sum::<f64>() / pts.len() as f64,
+                    pts.iter().map(|p| p.lon).sum::<f64>() / pts.len() as f64,
+                );
+                let name = tag(tags, "name").unwrap_or("Station").to_string();
+                let key = (
+                    name.clone(),
+                    (pos.lat * 1e5).round() as i64,
+                    (pos.lon * 1e5).round() as i64,
+                );
+                if self.seen_station.insert(key) {
+                    self.data.rail.stations.push(Station {
+                        name,
+                        pos,
+                        kind: tag(tags, "railway").unwrap_or("station").to_string(),
+                    });
+                }
+            }
+            return;
+        }
+        if is_rail_platform_tags(|k| tag(tags, k)) {
+            let closed = points.len() >= 4
+                && (points[0].lat - points[points.len() - 1].lat).abs() < 1e-9
+                && (points[0].lon - points[points.len() - 1].lon).abs() < 1e-9;
+            self.data.platforms.push(Platform {
+                id,
+                name: tag(tags, "name").unwrap_or("").to_string(),
+                reference: tag(tags, "ref").unwrap_or("").to_string(),
+                points: if closed {
+                    open_outline(&points)
+                } else {
+                    points
+                },
+                area: closed,
+            });
+            return;
+        }
+
+        // Railway lines.
+        if let Some(railway) = tag(tags, "railway") {
+            if railway == "platform" {
+                // Dead platform: remember its line so dead stations drop too.
+                self.dead_lines.push(points);
                 return;
             }
             if RAIL_KINDS.split('|').any(|k| k == railway) {

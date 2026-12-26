@@ -13,7 +13,7 @@ use crate::physics::REFERENCE_HEIGHT_M;
 use crate::physics::VehiclePhysics;
 use crate::settings::SessionEntity;
 use crate::texture_util::mip_image;
-use crate::train::RollingPart;
+use crate::train::{RollingPart, TrainState};
 use crate::trains::VehicleSpec;
 use bevy::{
     asset::RenderAssetUsages,
@@ -28,6 +28,78 @@ pub struct SpawnStats {
     pub parts_spawned: usize,
     pub textures_loaded: usize,
     pub textures_missing: usize,
+}
+
+/// A wheel mesh inside an OpenBVE body or bogie object. Its local transform
+/// is re-centred on the wheel and spun from the vehicle's own travel distance.
+#[derive(Component, Debug, Clone)]
+pub struct BveWheelSpin {
+    pub car_index: usize,
+    pub radius_m: f32,
+    /// +1 for normal orientation, -1 when a parent is rotated 180 degrees.
+    pub sign: f32,
+}
+
+/// Rotate OpenBVE wheel meshes about their axle from each car's travel.
+pub fn update_bve_wheel_spins(
+    state: Res<TrainState>,
+    mut wheels: Query<(&BveWheelSpin, &mut Transform)>,
+) {
+    for (wheel, mut transform) in &mut wheels {
+        let Some(car) = state.runtime.cars.get(wheel.car_index) else {
+            continue;
+        };
+        let angle =
+            crate::physics::sim::wheel_spin_rad(car.wheel_distance_m, wheel.radius_m) * wheel.sign;
+        transform.rotation = Quat::from_rotation_x(angle);
+    }
+}
+
+/// Find a wheel-like cylinder in one B3D section: thin across the car (X),
+/// round in the vertical/longitudinal plane, sitting near the rail.
+fn detect_wheel(part: &B3dPart) -> Option<(Vec3, f32)> {
+    if part.positions.is_empty() {
+        return None;
+    }
+    let mut min = Vec3::splat(f32::INFINITY);
+    let mut max = Vec3::splat(f32::NEG_INFINITY);
+    for p in &part.positions {
+        let v = Vec3::from_array(*p);
+        min = min.min(v);
+        max = max.max(v);
+    }
+    let ext = max - min;
+    let centre = (min + max) * 0.5;
+    if !(ext.is_finite() && centre.is_finite()) {
+        return None;
+    }
+    // Wheel axis is the car's lateral X axis. The rim is round in Y/Z.
+    if ext.x > 0.40 || ext.y < 0.50 || ext.z < 0.50 {
+        return None;
+    }
+    let ry = ext.y * 0.5;
+    let rz = ext.z * 0.5;
+    if (ry - rz).abs() > ry.max(rz) * 0.18 {
+        return None;
+    }
+    let radius = (ry + rz) * 0.5;
+    if !(0.25..=0.90).contains(&radius) {
+        return None;
+    }
+    if (centre.y - radius).abs() > 0.20 || centre.y < 0.10 || centre.y > 1.0 {
+        return None;
+    }
+    // Reject boxes that merely have wheel-like bounds: rim vertices must sit
+    // on one circle in the Y/Z plane (cap centre vertices are allowed).
+    for p in &part.positions {
+        let dy = p[1] - centre.y;
+        let dz = p[2] - centre.z;
+        let rho = (dy * dy + dz * dz).sqrt();
+        if rho > radius * 0.2 && (rho - radius).abs() > radius * 0.22 {
+            return None;
+        }
+    }
+    Some((centre, radius))
 }
 
 fn keyed_texture(
@@ -122,12 +194,17 @@ fn material_for(
     materials.add(material)
 }
 
-fn build_part_mesh(part: &B3dPart) -> Mesh {
+fn build_part_mesh(part: &B3dPart, centre: Vec3) -> Mesh {
+    let positions: Vec<[f32; 3]> = part
+        .positions
+        .iter()
+        .map(|p| [p[0] - centre.x, p[1] - centre.y, p[2] - centre.z])
+        .collect();
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
     );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, part.positions.clone());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, part.normals.clone());
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, part.uvs.clone());
     mesh.insert_indices(Indices::U32(part.indices.clone()));
@@ -146,6 +223,7 @@ pub fn spawn_b3d_model(
     parent: Option<Entity>,
     transform: Transform,
     rolling: Option<RollingPart>,
+    wheel_context: Option<(usize, f32)>,
     stats: &mut SpawnStats,
 ) -> Result<Entity, String> {
     let path = resolve_file_ci(folder, rel)
@@ -167,16 +245,45 @@ pub fn spawn_b3d_model(
     } else {
         commands.spawn((transform, Visibility::default())).id()
     };
-    let mut children: Vec<(Handle<Mesh>, Handle<StandardMaterial>)> = Vec::new();
+    struct Child {
+        mesh: Handle<Mesh>,
+        material: Handle<StandardMaterial>,
+        wheel: Option<(Vec3, f32)>,
+    }
+    let mut children: Vec<Child> = Vec::new();
     for part in &model.parts {
         let material = material_for(part, &roots, images, materials, &mut cache, stats);
-        let mesh = meshes.add(build_part_mesh(part));
-        children.push((mesh, material));
+        let wheel = wheel_context.and_then(|_| detect_wheel(part));
+        let centre = wheel.map(|(c, _)| c).unwrap_or(Vec3::ZERO);
+        let mesh = meshes.add(build_part_mesh(part, centre));
+        children.push(Child {
+            mesh,
+            material,
+            wheel,
+        });
         stats.parts_spawned += 1;
     }
     commands.entity(root).with_children(|parent| {
-        for (mesh, material) in children {
-            parent.spawn((Mesh3d(mesh), MeshMaterial3d(material), Transform::default()));
+        for child in children {
+            if let (Some((centre, radius)), Some((car_index, sign))) = (child.wheel, wheel_context)
+            {
+                parent.spawn((
+                    Mesh3d(child.mesh),
+                    MeshMaterial3d(child.material),
+                    Transform::from_translation(centre),
+                    BveWheelSpin {
+                        car_index,
+                        radius_m: radius,
+                        sign,
+                    },
+                ));
+            } else {
+                parent.spawn((
+                    Mesh3d(child.mesh),
+                    MeshMaterial3d(child.material),
+                    Transform::default(),
+                ));
+            }
         }
     });
     if let Some(parent) = parent {
@@ -209,6 +316,7 @@ pub fn spawn_openbve_vehicle(
         } else {
             Transform::default()
         };
+        let wheel_sign = if openbve.reversed { -1.0 } else { 1.0 };
         if let Err(e) = spawn_b3d_model(
             commands,
             meshes,
@@ -219,6 +327,7 @@ pub fn spawn_openbve_vehicle(
             Some(parent),
             transform,
             None,
+            Some((car_index, wheel_sign)),
             &mut stats,
         ) {
             content::problem(
@@ -261,7 +370,9 @@ pub fn spawn_openbve_vehicle(
             root_pivot: None,
             rest_rot: Quat::IDENTITY,
             group_rot: Quat::IDENTITY,
+            wheel_radius_m: None,
         };
+        let wheel_sign = if base_rot == reversed_rot { -1.0 } else { 1.0 };
         if let Err(e) = spawn_b3d_model(
             commands,
             meshes,
@@ -272,6 +383,7 @@ pub fn spawn_openbve_vehicle(
             Some(parent),
             Transform::default(),
             Some(rolling),
+            Some((car_index, wheel_sign)),
             &mut stats,
         ) {
             content::problem(
@@ -473,6 +585,7 @@ pub fn spawn_openbve_cab(
             &object.rel,
             Some(root),
             transform,
+            None,
             None,
             &mut stats,
         ) {

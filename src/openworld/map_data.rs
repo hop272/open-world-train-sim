@@ -222,6 +222,54 @@ pub fn rail_feature_is_live<'a>(get: impl Fn(&str) -> Option<&'a str>) -> bool {
     }
 }
 
+/// True for a live railway station mapped with either the British
+/// `railway=station` / `railway=halt` tag or `public_transport=station` on
+/// its own. A bus station is never a railway station.
+///
+/// No OSM key here is a railway line; `get` returns raw tag values.
+pub fn is_rail_station_tags<'a>(get: impl Fn(&str) -> Option<&'a str>) -> bool {
+    if has_dead_rail_key(&get) {
+        return false;
+    }
+    if get("railway").is_some_and(is_dead_rail_kind) {
+        return false;
+    }
+    if matches!(get("railway"), Some("station" | "halt")) {
+        return true;
+    }
+    if get("public_transport") != Some("station") {
+        return false;
+    }
+    !matches!(get("amenity"), Some("bus_station"))
+        && !matches!(get("bus"), Some("yes" | "designated"))
+}
+
+/// True for a live railway platform mapped with `railway=platform`, or with
+/// `public_transport=platform` alone. Bus stops and bus platforms also use
+/// `public_transport=platform` in Britain, so they are excluded.
+pub fn is_rail_platform_tags<'a>(get: impl Fn(&str) -> Option<&'a str>) -> bool {
+    if has_dead_rail_key(&get) {
+        return false;
+    }
+    if get("railway").is_some_and(is_dead_rail_kind) {
+        return false;
+    }
+    if get("railway") == Some("platform") {
+        return true;
+    }
+    if get("public_transport") != Some("platform") {
+        return false;
+    }
+    if matches!(get("railway"), Some("bus_stop"))
+        || matches!(get("amenity"), Some("bus_station"))
+        || matches!(get("bus"), Some("yes" | "designated"))
+        || matches!(get("highway"), Some("bus_stop"))
+    {
+        return false;
+    }
+    matches!(get("highway"), None | Some("platform"))
+}
+
 /// All fetched rail data (for one box or several merged boxes).
 #[derive(Debug, Clone, Default)]
 pub struct RailData {

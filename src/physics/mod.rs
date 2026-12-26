@@ -379,6 +379,12 @@ pub struct VehiclePhysics {
     /// True for electric locomotives (quadratic throttle response).
     pub electric: bool,
     pub wheel_radius_m: f32,
+    /// Wheel radius for each axle, in `axle_offsets_m` order. Empty means
+    /// every axle uses `wheel_radius_m`.
+    pub wheel_radii_m: Vec<f32>,
+    /// Named wheel tags from the train file (`WHEELS11`, ...) with their
+    /// own radii, used to match shape wheel parts.
+    pub wheel_tag_radii: Vec<(String, f32)>,
     pub rigid_wheelbase_m: f32,
     pub davis_a_n: f32,
     pub davis_b_n_per_ms: f32,
@@ -451,6 +457,8 @@ impl VehiclePhysics {
             powered_axles: 0,
             electric: false,
             wheel_radius_m: WHEEL_RADIUS_M,
+            wheel_radii_m: Vec::new(),
+            wheel_tag_radii: Vec::new(),
             rigid_wheelbase_m: rigid_wheelbase,
             davis_a_n,
             davis_b_n_per_ms,
@@ -486,6 +494,15 @@ impl VehiclePhysics {
 
     pub fn axle_count(&self) -> usize {
         self.axle_offsets_m.len()
+    }
+
+    /// Radius of axle `axle`, or the vehicle's nominal radius.
+    pub fn wheel_radius_for_axle(&self, axle: usize) -> f32 {
+        self.wheel_radii_m
+            .get(axle)
+            .copied()
+            .filter(|r| r.is_finite() && *r > 0.01)
+            .unwrap_or(self.wheel_radius_m)
     }
 
     pub fn axle_load_kg(&self) -> f32 {

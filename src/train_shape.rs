@@ -1,6 +1,8 @@
 use super::mesh::VehicleColors;
 use super::*;
-use crate::shape_parts::animated_bogie_roots;
+use crate::shape_parts::{
+    ShapePartBinding, animated_bogie_roots, animated_wheel_roots, resolve_bindings,
+};
 use crate::texture_util::mip_image;
 use std::path::PathBuf;
 
@@ -166,6 +168,7 @@ pub fn spawn_train(
                 let bogie_offsets = physics.bogie_offsets_m();
                 let mut roots: Vec<(usize, f32)> = parts
                     .iter()
+                    .filter(|p| p.wheel.is_none())
                     .filter_map(|p| p.bogie_root.map(|r| (r, p.anchor.z)))
                     .collect();
                 roots.sort_by(|a, b| a.1.total_cmp(&b.1));
@@ -186,9 +189,71 @@ pub fn spawn_train(
                         bogie_map.insert(*root_matrix, best);
                     }
                 }
+                let axles_per_bogie = if physics.bogie_count > 0 {
+                    (physics.axle_offsets_m.len() / physics.bogie_count.max(1)).max(1)
+                } else {
+                    physics.axle_offsets_m.len().max(1)
+                };
                 commands.entity(root).with_children(|p| {
                     for part in parts {
-                        if let Some(root_matrix) = part.bogie_root {
+                        if let Some((shape_bogie, shape_axle)) = part.wheel {
+                            let root_matrix = part.bogie_root;
+                            let bogie = root_matrix
+                                .and_then(|r| bogie_map.get(&r).copied())
+                                .unwrap_or_else(|| {
+                                    let best = physics
+                                        .bogie_offsets_m()
+                                        .iter()
+                                        .enumerate()
+                                        .min_by(|(_, a), (_, b)| {
+                                            (*a - part.anchor.z)
+                                                .abs()
+                                                .total_cmp(&(*b - part.anchor.z).abs())
+                                        })
+                                        .map(|(i, _)| i)
+                                        .unwrap_or(0);
+                                    best
+                                });
+                            // Match the wheelset to its nearest fitted axle so
+                            // several axles per bogie each get the right one.
+                            let axle = physics
+                                .axle_offsets_m
+                                .iter()
+                                .enumerate()
+                                .min_by(|(_, a), (_, b)| {
+                                    (*a - part.anchor.z)
+                                        .abs()
+                                        .total_cmp(&(*b - part.anchor.z).abs())
+                                })
+                                .map(|(i, _)| i)
+                                .unwrap_or_else(|| {
+                                    (bogie * axles_per_bogie + shape_axle)
+                                        .min(physics.axle_offsets_m.len().saturating_sub(1))
+                                });
+                            let tag = format!("WHEELS{}{}", shape_bogie + 1, shape_axle + 1);
+                            let radius = physics
+                                .wheel_tag_radii
+                                .iter()
+                                .find(|(name, _)| name.eq_ignore_ascii_case(&tag))
+                                .map(|(_, radius)| *radius)
+                                .unwrap_or_else(|| physics.wheel_radius_for_axle(axle));
+                            p.spawn((
+                                Mesh3d(part.mesh.clone()),
+                                MeshMaterial3d(part.material.clone()),
+                                Transform::default(),
+                                RollingPart {
+                                    car_index: index,
+                                    bogie,
+                                    axle: Some(axle),
+                                    local_offset: Vec3::ZERO,
+                                    base_rot: Quat::IDENTITY,
+                                    root_pivot: Some(part.anchor),
+                                    rest_rot: part.rest_rot,
+                                    group_rot: Quat::IDENTITY,
+                                    wheel_radius_m: Some(radius),
+                                },
+                            ));
+                        } else if let Some(root_matrix) = part.bogie_root {
                             let bogie = bogie_map.get(&root_matrix).copied().unwrap_or(0);
                             p.spawn((
                                 Mesh3d(part.mesh.clone()),
@@ -203,6 +268,7 @@ pub fn spawn_train(
                                     root_pivot: Some(part.anchor),
                                     rest_rot: part.rest_rot,
                                     group_rot: Quat::IDENTITY,
+                                    wheel_radius_m: None,
                                 },
                             ));
                         } else {
@@ -380,15 +446,19 @@ pub(super) struct ShapeMeshPart {
     pub material: Handle<StandardMaterial>,
     /// Bogie root matrix index when this part moves with a bogie.
     pub bogie_root: Option<usize>,
-    /// Bogie pivot in the fitted shape frame (relative to the vehicle root).
+    /// Raw shape wheelset binding `(bogie, axle)` when this part is a wheel.
+    pub wheel: Option<(usize, usize)>,
+    /// Bogie or wheel pivot in the fitted shape frame (relative to the root).
     pub anchor: Vec3,
-    /// Rest orientation of the bogie matrix in the shape frame.
+    /// Rest orientation of the part matrix in the shape frame.
     pub rest_rot: Quat,
 }
 
 /// Matrix bindings, fitted anchor points and rest rotations for one shape.
 struct PartMap {
     bogie_roots: Vec<Option<usize>>,
+    wheel_roots: Vec<Option<usize>>,
+    bindings: Vec<ShapePartBinding>,
     anchors: Vec<[f32; 3]>,
     rest_rots: Vec<Quat>,
 }
@@ -410,7 +480,15 @@ fn push_shape_parts(
     part_map: Option<&PartMap>,
 ) -> Result<(), String> {
     let image_count = shape.images.len().max(1);
-    let mut groups: Vec<(usize, Option<usize>, Vec<u32>, Vec3, Quat)> = Vec::new();
+    type Group = (
+        usize,
+        Option<usize>,
+        Option<(usize, usize)>,
+        Vec<u32>,
+        Vec3,
+        Quat,
+    );
+    let mut groups: Vec<Group> = Vec::new();
     for (tri_index, tri) in shape.indices.chunks_exact(3).enumerate() {
         let material = shape
             .tri_material
@@ -420,27 +498,40 @@ fn push_shape_parts(
         let material = if material < image_count { material } else { 0 };
         let matrix = shape.tri_matrix.get(tri_index).copied().unwrap_or(0);
         let bogie_root = part_map.and_then(|pm| pm.bogie_roots.get(matrix).copied().flatten());
-        let anchor = bogie_root
+        let binding = part_map
+            .and_then(|pm| pm.bindings.get(matrix).copied())
+            .unwrap_or(ShapePartBinding::Body);
+        let wheel = match binding {
+            ShapePartBinding::Wheel { bogie, axle } => Some((bogie, axle)),
+            _ => None,
+        };
+        let wheel_root = if wheel.is_some() {
+            part_map.and_then(|pm| pm.wheel_roots.get(matrix).copied().flatten())
+        } else {
+            None
+        };
+        let pivot_matrix = wheel_root.or(bogie_root);
+        let anchor = pivot_matrix
             .and_then(|root| part_map.and_then(|pm| pm.anchors.get(root)))
             .map(|a| Vec3::from_array(*a))
             .unwrap_or(Vec3::ZERO);
-        let rest_rot = bogie_root
+        let rest_rot = pivot_matrix
             .and_then(|root| part_map.and_then(|pm| pm.rest_rots.get(root)))
             .copied()
             .unwrap_or(Quat::IDENTITY);
-        if let Some((_, _, list, _, _)) = groups
+        if let Some((_, _, _, list, _, _)) = groups
             .iter_mut()
-            .find(|(m, b, _, _, _)| *m == material && *b == bogie_root)
+            .find(|(m, b, w, _, _, _)| *m == material && *b == bogie_root && *w == wheel)
         {
             list.extend_from_slice(tri);
         } else {
-            groups.push((material, bogie_root, tri.to_vec(), anchor, rest_rot));
+            groups.push((material, bogie_root, wheel, tri.to_vec(), anchor, rest_rot));
         }
     }
     if groups.is_empty() {
         return Err("shape has no material groups".to_string());
     }
-    for (material_index, bogie_root, indices, anchor, rest_rot) in groups {
+    for (material_index, bogie_root, wheel, indices, anchor, rest_rot) in groups {
         let mesh = shape_group_mesh(shape, positions, normals, &indices, container_fix);
         let mesh_handle = meshes.add(mesh);
         let material = if let Some(texture) = shape.images.get(material_index) {
@@ -541,6 +632,7 @@ fn push_shape_parts(
             mesh: mesh_handle,
             material,
             bogie_root,
+            wheel,
             anchor,
             rest_rot,
         });
@@ -737,6 +829,8 @@ pub(super) fn build_vehicle_shape(
         }
     }
     let bogie_roots = animated_bogie_roots(&shape.matrix_names, &shape.matrix_parents);
+    let wheel_roots = animated_wheel_roots(&shape.matrix_names, &shape.matrix_parents);
+    let bindings = resolve_bindings(&shape.matrix_names, &shape.matrix_parents);
     let anchors: Vec<[f32; 3]> = shape
         .matrix_translations
         .iter()
@@ -755,6 +849,8 @@ pub(super) fn build_vehicle_shape(
         .collect();
     let part_map = PartMap {
         bogie_roots,
+        wheel_roots,
+        bindings,
         anchors,
         rest_rots,
     };
