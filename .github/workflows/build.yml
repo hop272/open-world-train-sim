@@ -62,27 +62,29 @@ jobs:
   linux:
     name: Linux x86_64
     runs-on: ubuntu-latest
+    container: ubuntu:24.04
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Install build libraries
+      - name: Install Git and build libraries
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config \
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            git curl ca-certificates build-essential pkg-config \
             libasound2-dev libudev-dev \
             libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libx11-dev libx11-xcb-dev libxcb1-dev libxcb-xkb-dev \
             libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev \
             libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
 
+      - name: Check out repository
+        uses: actions/checkout@v4
+
       - name: Set up Rust
         shell: bash
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-          rustc --version
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/rustc" --version
 
       - name: Fetch crates for offline build
         shell: bash
