@@ -183,8 +183,8 @@ pub enum OwWeatherMode {
 pub const OW_CLOCK_SPEEDS: [f32; 11] = [
     1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0, 3600.0,
 ];
-/// Default running clock speed: 60x (one minute per second).
-pub const OW_CLOCK_SPEED_DEFAULT: f32 = 60.0;
+/// Default running clock speed: 1x (real time).
+pub const OW_CLOCK_SPEED_DEFAULT: f32 = 1.0;
 /// Minimum and maximum running clock speed.
 pub const OW_CLOCK_SPEED_MIN: f32 = 0.01;
 pub const OW_CLOCK_SPEED_MAX: f32 = 7200.0;
@@ -936,6 +936,27 @@ mod tests {
         assert_eq!(parsed.ow_time_mode, OwTimeMode::Live);
         assert_eq!(parsed.ow_weather_mode, OwWeatherMode::Live);
         assert_eq!(parsed.ow_weather_preset, "clear");
-        assert_eq!(parsed.ow_time_speed, OW_CLOCK_SPEED_DEFAULT);
+        assert_eq!(parsed.ow_time_speed, 1.0);
+    }
+
+    #[test]
+    fn fresh_start_uses_real_time_and_saved_speed_still_loads() {
+        let fresh = Settings::default();
+        assert_eq!(fresh.ow_time_speed, 1.0);
+        assert_eq!(format_clock_speed(fresh.ow_time_speed), "1x (real time)");
+
+        // A settings file without a saved speed uses real time.
+        let old: Settings = ron::from_str("(quality: High, fsr: false)").unwrap();
+        assert_eq!(old.ow_time_speed, 1.0);
+
+        // A saved faster speed from an earlier run is kept.
+        let mut saved = Settings::default();
+        saved.ow_time_mode = OwTimeMode::Running;
+        saved.ow_time_speed = 60.0;
+        let text = ron::ser::to_string_pretty(&saved, ron::ser::PrettyConfig::default()).unwrap();
+        let back: Settings = ron::from_str(&text).unwrap();
+        assert_eq!(back.ow_time_mode, OwTimeMode::Running);
+        assert_eq!(back.ow_time_speed, 60.0);
+        assert_eq!(format_clock_speed(back.ow_time_speed), "60x (1 min/s)");
     }
 }
