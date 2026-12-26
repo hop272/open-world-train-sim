@@ -77,6 +77,11 @@ pub struct VehiclePhysicsSpec {
     pub axle_offsets_m: Option<Vec<f32>>,
     pub powered_axles: Option<usize>,
     pub wheel_radius_m: Option<f32>,
+    /// Per-axle wheel radii, in `axle_offsets_m` order. Empty uses the
+    /// vehicle's single `wheel_radius_m`.
+    pub wheel_radii_m: Option<Vec<f32>>,
+    /// Named wheel tags from OpenRails files, e.g. `WHEELS11` with radius.
+    pub wheel_tag_radii: Option<Vec<(String, f32)>>,
     pub rigid_wheelbase_m: Option<f32>,
     pub tilting: Option<bool>,
     pub electric: Option<bool>,
@@ -434,6 +439,26 @@ impl TrainSpec {
             .unwrap_or(if powered { p.axle_offsets_m.len() } else { 0 })
             .min(p.axle_offsets_m.len());
         p.wheel_radius_m = o.wheel_radius_m.unwrap_or(WHEEL_RADIUS_M);
+        p.wheel_radii_m = o
+            .wheel_radii_m
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| {
+                if r.is_finite() && r > 0.01 {
+                    r
+                } else {
+                    p.wheel_radius_m
+                }
+            })
+            .collect();
+        p.wheel_tag_radii = o
+            .wheel_tag_radii
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(_, r)| r.is_finite() && *r > 0.01)
+            .collect();
         p.frontal_area_m2 = o.frontal_area_m2.unwrap_or(p.frontal_area_m2);
         p.drag_constant = o.drag_constant.unwrap_or(p.drag_constant);
         // Davis coefficients: explicit values, or the OpenRails formula from

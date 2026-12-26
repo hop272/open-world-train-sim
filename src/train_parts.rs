@@ -31,6 +31,7 @@ fn rolling_part_at(
         root_pivot: None,
         rest_rot: Quat::IDENTITY,
         group_rot,
+        wheel_radius_m: None,
     }
 }
 
@@ -463,7 +464,8 @@ pub(super) fn bogie(
                 side_rot(),
                 axle_part(pos, side_rot()),
             );
-            wheel(p, meshes, c, side, 0.77, wheel_r, z, &axle_part);
+            let wheel_part = |pos: [f32; 3], rot: Quat| axle_part(pos, rot).as_wheel(wheel_r);
+            wheel(p, meshes, c, side, 0.77, wheel_r, z, &wheel_part);
             // Axle box and its cover.
             let pos = [side * 1.03, wheel_r, z];
             rcub(

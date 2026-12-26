@@ -597,6 +597,10 @@ pub fn parse(text: &str) -> B3dModel {
     let mut parts: Vec<B3dPart> = Vec::new();
     let mut group_index: HashMap<MaterialKey, usize> = HashMap::new();
     for sec in &sections {
+        // Keep each MeshBuilder section separate so a wheel cylinder can be
+        // identified and spun on its own axle instead of merging with the
+        // rest of the bogie or body that shares its material.
+        group_index.clear();
         for face in &sec.faces {
             if face.indices.len() < 3 {
                 continue;

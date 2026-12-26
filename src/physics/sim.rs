@@ -14,6 +14,8 @@ pub struct CarRuntime {
     pub s_m: f32,
     /// Signed speed along the track direction, m/s (negative = backwards).
     pub speed_mps: f32,
+    /// Signed distance this vehicle has travelled, m. Reversing reduces it.
+    pub wheel_distance_m: f32,
     pub acceleration_mps2: f32,
     /// Smoothed tilting angle, radians.
     pub tilt_state: f32,
@@ -42,6 +44,7 @@ impl CarRuntime {
             physics,
             s_m: 0.0,
             speed_mps: 0.0,
+            wheel_distance_m: 0.0,
             acceleration_mps2: 0.0,
             tilt_state: 0.0,
             wheel_slip_mps: 0.0,
@@ -57,6 +60,16 @@ impl CarRuntime {
             total_force_n: 0.0,
             frame: None,
         }
+    }
+}
+
+/// Wheel spin angle for a signed travel distance and a wheel radius: one
+/// full turn per wheel circumference. A non-positive radius gives no spin.
+pub fn wheel_spin_rad(distance_m: f32, radius_m: f32) -> f32 {
+    if distance_m.is_finite() && radius_m.is_finite() && radius_m > 1e-4 {
+        distance_m / radius_m
+    } else {
+        0.0
     }
 }
 
@@ -470,9 +483,13 @@ impl TrainRuntime {
             }
         }
 
-        // Advance positions with the final coupled velocities.
+        // Advance positions with the final coupled velocities. Track each
+        // vehicle's own signed displacement so pushed cars and reverse
+        // moves turn their wheels by the right amount and direction.
         for car in self.cars.iter_mut() {
+            let before = car.s_m;
             car.s_m += car.speed_mps * dt;
+            car.wheel_distance_m += car.s_m - before;
         }
 
         // Update coupler slacks from the new velocities and clamp to the
@@ -493,6 +510,15 @@ impl TrainRuntime {
         // frame see the updated track positions (tilt advance uses dt = 0).
         let speeds: Vec<f32> = self.cars.iter().map(|c| c.speed_mps).collect();
         self.place_all(track, 0.0, direction, &speeds);
+    }
+
+    /// Spin angle of one wheel on `car_index` from that vehicle's own
+    /// travelled distance and the wheel's radius, radians.
+    pub fn wheel_spin_rad(&self, car_index: usize, radius_m: f32) -> f32 {
+        self.cars
+            .get(car_index)
+            .map(|car| wheel_spin_rad(car.wheel_distance_m, radius_m))
+            .unwrap_or(0.0)
     }
 
     /// Brake the whole train to a stop (convenience for tests).
@@ -846,6 +872,82 @@ mod tests {
             rt_full.cars[0].speed_mps > 1.0,
             "full throttle must still pull at grip"
         );
+    }
+
+    #[test]
+    fn wheel_spin_uses_distance_and_radius() {
+        // Known distance and radius: 12 m on a 0.5 m wheel is 24 radians.
+        assert!((wheel_spin_rad(12.0, 0.5) - 24.0).abs() < 1e-6);
+        assert!(
+            (wheel_spin_rad(2.0 * std::f32::consts::PI * 0.46, 0.46) - std::f32::consts::TAU).abs()
+                < 1e-5
+        );
+        assert_eq!(wheel_spin_rad(10.0, 0.0), 0.0);
+
+        // A fake train moving on the track advances its own distance and
+        // gives the expected spin angle for its wheel radius.
+        let track = flat_track();
+        let mut fake = wagon(50.0);
+        fake.wheel_radius_m = 0.5;
+        fake.wheel_radii_m = vec![0.4, 0.45, 0.5, 0.55];
+        let mut rt = TrainRuntime::new(vec![fake]);
+        rt.cars[0].s_m = 500.0;
+        rt.cars[0].speed_mps = 10.0;
+        let before = rt.cars[0].s_m;
+        rt.step(0.02, &track, 0.0, 1.0, 0.0);
+        let moved = rt.cars[0].s_m - before;
+        assert!(moved > 0.15, "moved {moved}");
+        assert!((rt.cars[0].wheel_distance_m - moved).abs() < 1e-5);
+        assert!((rt.wheel_spin_rad(0, 0.5) - moved / 0.5).abs() < 1e-5);
+        assert!((rt.cars[0].physics.wheel_radius_for_axle(0) - 0.4).abs() < 1e-6);
+        assert!((rt.cars[0].physics.wheel_radius_for_axle(3) - 0.55).abs() < 1e-6);
+    }
+
+    #[test]
+    fn wheel_spin_reverses_sign_and_stops() {
+        let track = flat_track();
+        let mut fake = wagon(50.0);
+        fake.wheel_radius_m = 0.5;
+        let mut rt = TrainRuntime::new(vec![fake]);
+        rt.cars[0].s_m = 500.0;
+        rt.cars[0].speed_mps = 8.0;
+        rt.step(0.05, &track, 0.0, 1.0, 0.0);
+        let forward_distance = rt.cars[0].wheel_distance_m - 0.0;
+        assert!(forward_distance > 0.0);
+        let forward_spin = rt.wheel_spin_rad(0, 0.5);
+
+        // Drive backwards: the distance and spin go the other way.
+        rt.cars[0].speed_mps = -8.0;
+        let before_reverse = rt.cars[0].wheel_distance_m;
+        let before_reverse_spin = rt.wheel_spin_rad(0, 0.5);
+        rt.step(0.05, &track, 0.0, -1.0, 0.0);
+        let reverse_step = rt.cars[0].wheel_distance_m - before_reverse;
+        assert!(reverse_step < 0.0, "reverse step {reverse_step}");
+        let reverse_delta_spin = rt.wheel_spin_rad(0, 0.5) - before_reverse_spin;
+        assert!(
+            reverse_delta_spin < 0.0,
+            "reverse spin {reverse_delta_spin}"
+        );
+        assert!(reverse_delta_spin * forward_spin < 0.0);
+        assert!((reverse_delta_spin - reverse_step / 0.5).abs() < 1e-5);
+        assert!((rt.wheel_spin_rad(0, 0.5) - rt.cars[0].wheel_distance_m / 0.5).abs() < 1e-5);
+
+        // Brake to a stop: the wheel angle then stays put.
+        rt.cars[0].speed_mps = 5.0;
+        for _ in 0..400 {
+            rt.step(0.05, &track, 0.0, 1.0, 1.0);
+            if rt.cars[0].speed_mps.abs() < 1e-4 {
+                break;
+            }
+        }
+        assert!(rt.cars[0].speed_mps.abs() < 1e-3);
+        let stopped_distance = rt.cars[0].wheel_distance_m;
+        let stopped_spin = rt.wheel_spin_rad(0, 0.5);
+        for _ in 0..40 {
+            rt.step(0.05, &track, 0.0, 1.0, 1.0);
+        }
+        assert!((rt.cars[0].wheel_distance_m - stopped_distance).abs() < 1e-6);
+        assert!((rt.wheel_spin_rad(0, 0.5) - stopped_spin).abs() < 1e-6);
     }
 
     #[test]
