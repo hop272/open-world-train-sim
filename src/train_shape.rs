@@ -81,6 +81,9 @@ pub fn spawn_train(
     // Real OpenRails shapes are loaded once per shape and length, then shared
     // by every vehicle that uses the same shape.
     let mut shape_cache: HashMap<String, Result<Vec<ShapeMeshPart>, String>> = HashMap::new();
+    // Share the code-built materials between vehicles of the same livery;
+    // the HST power cars each get their own number decal.
+    let mut colors_cache: HashMap<(Livery, String), VehicleColors> = HashMap::new();
     for (index, vehicle) in spec.vehicles.iter().enumerate() {
         let center_offset = spec.vehicle_center_offset(index);
         let physics = spec.vehicle_physics(index);
@@ -202,7 +205,27 @@ pub fn spawn_train(
         let l = vehicle.length_m;
         let dir = if cab_at_front { 1.0_f32 } else { -1.0 };
 
-        let colors = VehicleColors::new(&mut materials, &mut images, vehicle.livery);
+        let colors_key = (
+            vehicle.livery,
+            if vehicle.kind == VehicleKind::PowerCar {
+                vehicle.label.clone()
+            } else {
+                String::new()
+            },
+        );
+        let colors = if let Some(cached) = colors_cache.get(&colors_key) {
+            cached.clone()
+        } else {
+            let built = VehicleColors::new(
+                &mut materials,
+                &mut images,
+                vehicle.livery,
+                &vehicle.label,
+                vehicle.kind,
+            );
+            colors_cache.insert(colors_key, built.clone());
+            built
+        };
 
         commands.entity(root).with_children(|p| {
             mesh::build_vehicle_body(p, meshes.as_mut(), &colors, vehicle, l, dir, index);

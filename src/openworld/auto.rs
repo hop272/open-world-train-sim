@@ -63,6 +63,8 @@ struct Shot {
     s: f32,
     /// Start position as a fraction of the route length (works on any line).
     frac: f32,
+    /// Optional chase pose override: `(yaw_deg, distance_m, pitch_deg)`.
+    chase: Option<(f32, f32, f32)>,
 }
 
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -77,6 +79,8 @@ pub struct SiteView {
 enum ShotMode {
     /// Driver's eye view just behind the windscreen.
     Driver,
+    /// Built-in 3D cab view from the driver's seat.
+    Cab,
     Chase,
     /// Free camera at the lineside, looking along the track at `s`.
     Lineside,
@@ -116,6 +120,10 @@ pub struct AutoShots {
     time_last_log_frames: u64,
     /// Frames to wait after a pose change before the grab (OW_AUTO_SETTLE).
     settle: u32,
+    /// Optional train selector (OW_AUTO_TRAIN): catalog index or name text.
+    train: Option<String>,
+    /// Add a built-in 3D cab view shot (OW_AUTO_CAB=1).
+    cab_shot: bool,
     /// Folder for a choose-route map screenshot (OW_MAP_SHOT). Empty = off.
     map_dir: String,
     map_frames: u32,
@@ -233,33 +241,84 @@ impl AutoShots {
         };
         let chase_list = env_list("OW_AUTO_CHASE_S");
         let lineside_list = env_list("OW_AUTO_LINESIDE_S");
+        let chase_yaw = env_s("OW_AUTO_CHASE_YAW").unwrap_or(20.0);
+        let chase_dist = env_s("OW_AUTO_CHASE_DIST").unwrap_or(22.0);
+        let chase_pitch = env_s("OW_AUTO_CHASE_PITCH").unwrap_or(6.9);
+        // `OW_AUTO_CHASE_VIEWS=front:150:20:5,side:90:22:4` adds chase views
+        // with their own yaw (degrees), distance (m) and pitch (degrees).
+        let chase_views: Vec<(String, f32, f32, f32)> = std::env::var("OW_AUTO_CHASE_VIEWS")
+            .ok()
+            .map(|v| {
+                v.split(',')
+                    .filter_map(|part| {
+                        let mut it = part.split(':');
+                        let name = it.next()?.trim().to_string();
+                        let yaw = it.next()?.trim().parse::<f32>().ok()?;
+                        let dist = it.next()?.trim().parse::<f32>().ok()?;
+                        let pitch = it
+                            .next()
+                            .and_then(|x| x.trim().parse::<f32>().ok())
+                            .unwrap_or(chase_pitch);
+                        if name.is_empty() {
+                            None
+                        } else {
+                            Some((name, yaw, dist, pitch))
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let train = std::env::var("OW_AUTO_TRAIN")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        let cab_shot = std::env::var("OW_AUTO_CAB")
+            .map(|v| {
+                let v = v.trim().to_ascii_lowercase();
+                !v.is_empty() && v != "0" && v != "false" && v != "off"
+            })
+            .unwrap_or(false);
         let mut shots = vec![
             Shot {
                 name: "01_chase".into(),
                 mode: ShotMode::Chase,
                 s: chase_list.first().copied().unwrap_or(40.0),
                 frac: 0.0,
+                chase: Some((chase_yaw, chase_dist, chase_pitch)),
             },
             Shot {
                 name: "02_driver_eye".into(),
                 mode: ShotMode::Driver,
                 s: env_s("OW_AUTO_DRIVER_S").unwrap_or(20.0),
                 frac: 0.0,
+                chase: None,
             },
             Shot {
                 name: "03_tree_line".into(),
                 mode: ShotMode::TreeLine,
                 s: tree.unwrap_or(0.0),
                 frac: if tree.is_some() { 0.0 } else { 0.25 },
+                chase: None,
             },
             Shot {
                 name: "04_water".into(),
                 mode: ShotMode::Water,
                 s: water.unwrap_or(0.0),
                 frac: if water.is_some() { 0.0 } else { 0.62 },
+                chase: None,
             },
         ];
         let mut extra_no = 5;
+        if cab_shot {
+            shots.push(Shot {
+                name: format!("{:02}_cab", extra_no),
+                mode: ShotMode::Cab,
+                s: env_s("OW_AUTO_CAB_S").unwrap_or(20.0),
+                frac: 0.0,
+                chase: None,
+            });
+            extra_no += 1;
+        }
         for (i, s) in lineside_list.iter().enumerate() {
             let name = if lineside_list.len() > 1 {
                 format!("{:02}_lineside_{}", extra_no, i + 1)
@@ -271,6 +330,7 @@ impl AutoShots {
                 mode: ShotMode::Lineside,
                 s: *s,
                 frac: 0.0,
+                chase: None,
             });
             extra_no += 1;
         }
@@ -280,6 +340,18 @@ impl AutoShots {
                 mode: ShotMode::Site(i),
                 s: v.s,
                 frac: 0.0,
+                chase: None,
+            });
+            extra_no += 1;
+        }
+        let chase_s = chase_list.first().copied().unwrap_or(40.0);
+        for (name, yaw, dist, pitch) in &chase_views {
+            shots.push(Shot {
+                name: format!("{:02}_chase_{}", extra_no, name),
+                mode: ShotMode::Chase,
+                s: chase_s,
+                frac: 0.0,
+                chase: Some((*yaw, *dist, *pitch)),
             });
             extra_no += 1;
         }
@@ -289,6 +361,7 @@ impl AutoShots {
                 mode: ShotMode::Chase,
                 s: *s,
                 frac: 0.0,
+                chase: Some((chase_yaw, chase_dist, chase_pitch)),
             });
             extra_no += 1;
         }
@@ -337,6 +410,8 @@ impl AutoShots {
             from_name,
             to_name,
             settle,
+            train,
+            cab_shot,
             perf_frames,
             perf_seconds,
             perf_kmh,
@@ -949,6 +1024,7 @@ pub fn auto_start(
     mut auto: ResMut<AutoShots>,
     mut ui: ResMut<OpenWorldUi>,
     mut kind: ResMut<SessionKind>,
+    mut settings: ResMut<Settings>,
     mut next: ResMut<NextState<crate::AppState>>,
     state: Res<State<crate::AppState>>,
 ) {
@@ -957,6 +1033,36 @@ pub fn auto_start(
     }
     if !auto.started {
         auto.started = true;
+        if let Some(wanted) = auto.train.clone() {
+            let catalog = TrainCatalog::builtin();
+            let lower = wanted.to_ascii_lowercase();
+            let picked = wanted
+                .parse::<usize>()
+                .ok()
+                .filter(|i| *i < catalog.trains.len())
+                .or_else(|| {
+                    catalog
+                        .trains
+                        .iter()
+                        .position(|t| t.name.to_ascii_lowercase().contains(&lower))
+                })
+                .or_else(|| {
+                    catalog
+                        .trains
+                        .iter()
+                        .position(|t| t.spec.number.to_ascii_lowercase().contains(&lower))
+                });
+            match picked {
+                Some(index) => {
+                    settings.selected_train = index;
+                    info!(
+                        "Open World auto: train {} ({})",
+                        index, catalog.trains[index].name
+                    );
+                }
+                None => warn!("Open World auto: no train matches OW_AUTO_TRAIN={wanted:?}"),
+            }
+        }
         let from = auto.from;
         let to = auto.to;
         let from_name = auto.from_name.clone();
@@ -1442,10 +1548,10 @@ pub fn auto_shoot(
     // settle counter) keeps a hide-layer proof run from grabbing the sky
     // before the ground and track exist.
     match shot.mode {
-        ShotMode::Driver | ShotMode::Chase | ShotMode::Lineside => {
+        ShotMode::Driver | ShotMode::Cab | ShotMode::Chase | ShotMode::Lineside => {
             state.s_front = s;
             let (from, to) = match shot.mode {
-                ShotMode::Driver => (s, s + 150.0),
+                ShotMode::Driver | ShotMode::Cab => (s, s + 150.0),
                 ShotMode::Chase => (s - 60.0, s + 90.0),
                 _ => (s - 30.0, s + 120.0),
             };
@@ -1472,12 +1578,23 @@ pub fn auto_shoot(
             );
             aim_free(&mut rig, eye, look);
         }
+        ShotMode::Cab => {
+            state.s_front = s;
+            rig.mode = CameraMode::Cab;
+            rig.cab_yaw = 0.0;
+            rig.cab_pitch = -5.0_f32.to_radians();
+            state.throttle = 5;
+            state.brake = 0;
+            state.reverser = crate::train::Reverser::Forward;
+            state.speed_mps = 30.0;
+        }
         ShotMode::Chase => {
             state.s_front = s;
             rig.mode = CameraMode::Chase;
-            rig.chase_yaw = 0.35;
-            rig.chase_pitch = 0.12;
-            rig.chase_distance = 22.0;
+            let (yaw, dist, pitch) = shot.chase.unwrap_or((20.0, 22.0, 6.9));
+            rig.chase_yaw = yaw.to_radians();
+            rig.chase_pitch = pitch.to_radians();
+            rig.chase_distance = dist;
         }
         ShotMode::Lineside => {
             // Lineside view: stand beside the line, a little to the side and

@@ -44,7 +44,7 @@ impl VehicleKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 pub enum Livery {
     Gbrf,
     Intercity,

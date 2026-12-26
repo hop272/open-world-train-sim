@@ -22,6 +22,22 @@ pub(super) struct VehicleColors {
     pub lamp: Handle<StandardMaterial>,
     pub tail: Handle<StandardMaterial>,
     pub white: Handle<StandardMaterial>,
+    /// Warm cream paint for the HST guard's compartment lower body.
+    pub cream: Handle<StandardMaterial>,
+    /// Unlit lamp lens for the trailing power car headlights.
+    pub lamp_off: Handle<StandardMaterial>,
+    /// Textured BR InterCity Swallow body shell for the Class 43 power car.
+    pub hst_body: Option<Handle<StandardMaterial>>,
+    /// Textured BR InterCity Swallow body shell for the Mk3 coach.
+    pub mk3_body: Option<Handle<StandardMaterial>>,
+    /// INTERCITY lettering and swallow emblem decal (left side).
+    pub hst_lettering: Option<Handle<StandardMaterial>>,
+    /// INTERCITY lettering and swallow emblem decal (right side).
+    pub hst_lettering_right: Option<Handle<StandardMaterial>>,
+    /// Power car number decal (43159 or 43160).
+    pub hst_number: Option<Handle<StandardMaterial>>,
+    /// Small "Guard" text decal for the rear compartment.
+    pub hst_guard: Option<Handle<StandardMaterial>>,
 }
 
 fn paint(
@@ -94,11 +110,47 @@ fn grime_image() -> Image {
     mip_image(n as u32, n as u32, pixels, true, 8, true)
 }
 
+fn decal_material(
+    materials: &mut Assets<StandardMaterial>,
+    image: Handle<Image>,
+) -> Handle<StandardMaterial> {
+    materials.add(StandardMaterial {
+        base_color: Color::WHITE,
+        base_color_texture: Some(image.clone()),
+        emissive: LinearRgba::rgb(0.10, 0.10, 0.10),
+        emissive_texture: Some(image),
+        metallic: 0.05,
+        perceptual_roughness: 0.42,
+        alpha_mode: AlphaMode::Blend,
+        cull_mode: None,
+        ..default()
+    })
+}
+
+fn textured_paint(
+    materials: &mut Assets<StandardMaterial>,
+    image: Handle<Image>,
+) -> Handle<StandardMaterial> {
+    materials.add(StandardMaterial {
+        base_color: Color::WHITE,
+        base_color_texture: Some(image),
+        metallic: 0.12,
+        perceptual_roughness: 0.28,
+        reflectance: 0.55,
+        clearcoat: 1.0,
+        clearcoat_perceptual_roughness: 0.06,
+        cull_mode: None,
+        ..default()
+    })
+}
+
 impl VehicleColors {
     pub(super) fn new(
         materials: &mut Assets<StandardMaterial>,
         images: &mut Assets<Image>,
         livery: Livery,
+        label: &str,
+        kind: VehicleKind,
     ) -> Self {
         let (body_c, stripe_c, accent_c, band_c) = livery_colors(livery);
         // Painted metal with a glossy clear coat.
@@ -146,6 +198,42 @@ impl VehicleColors {
             ..default()
         });
         let white = paint(materials, Color::srgb(0.90, 0.90, 0.87), 0.05, 0.38);
+        let cream = paint(materials, Color::srgb(0.84, 0.80, 0.70), 0.05, 0.36);
+        let lamp_off = materials.add(StandardMaterial {
+            base_color: Color::srgb(0.72, 0.74, 0.76),
+            metallic: 0.25,
+            perceptual_roughness: 0.12,
+            reflectance: 0.7,
+            cull_mode: None,
+            ..default()
+        });
+        let mut hst_body = None;
+        let mut mk3_body = None;
+        let mut hst_lettering = None;
+        let mut hst_lettering_right = None;
+        let mut hst_number = None;
+        let mut hst_guard = None;
+        if livery == Livery::Intercity {
+            let lettering = images.add(super::hst_livery::hst_lettering_image(false));
+            hst_lettering = Some(decal_material(materials, lettering));
+            let lettering_right = images.add(super::hst_livery::hst_lettering_image(true));
+            hst_lettering_right = Some(decal_material(materials, lettering_right));
+            let guard = images.add(super::hst_livery::hst_text_image("Guard", [226, 226, 220]));
+            hst_guard = Some(decal_material(materials, guard));
+            match kind {
+                VehicleKind::PowerCar => {
+                    let body = images.add(super::hst_livery::hst_livery_image());
+                    hst_body = Some(textured_paint(materials, body));
+                    let number = images.add(super::hst_livery::hst_number_image(label));
+                    hst_number = Some(decal_material(materials, number));
+                }
+                VehicleKind::Coach => {
+                    let body = images.add(super::hst_livery::mk3_livery_image());
+                    mk3_body = Some(textured_paint(materials, body));
+                }
+                _ => {}
+            }
+        }
         Self {
             body,
             stripe,
@@ -162,6 +250,14 @@ impl VehicleColors {
             lamp,
             tail,
             white,
+            cream,
+            lamp_off,
+            hst_body,
+            mk3_body,
+            hst_lettering,
+            hst_lettering_right,
+            hst_number,
+            hst_guard,
         }
     }
 }

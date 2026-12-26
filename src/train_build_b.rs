@@ -576,53 +576,34 @@ pub(super) fn build_mk3(
 ) {
     let half = l * 0.5;
     let half_w = 1.36;
-    let wheel_r = 0.45;
-    let bogie_z = half - 3.45;
+    let wheel_r = 0.457;
+    let bogie_z = 8.0;
     let body_end = half - 0.30;
+    let axles = [-1.295, 1.295];
 
     bogie(
-        p,
-        meshes,
-        c,
-        bogie_z,
-        &[-1.22, 1.22],
-        wheel_r,
-        false,
-        true,
-        car_index,
-        1,
-        dir,
+        p, meshes, c, bogie_z, &axles, wheel_r, false, true, car_index, 1, dir,
     );
     bogie(
-        p,
-        meshes,
-        c,
-        -bogie_z,
-        &[-1.22, 1.22],
-        wheel_r,
-        false,
-        true,
-        car_index,
-        0,
-        dir,
+        p, meshes, c, -bogie_z, &axles, wheel_r, false, true, car_index, 0, dir,
     );
-    // Underframe equipment.
+    // Underframe equipment: battery boxes, air reservoirs and equipment cases.
     cub(
         p,
         meshes,
         &c.underframe,
-        [2.50, 0.34, l - 1.1],
-        [0.0, 1.12, 0.0],
+        [2.50, 0.30, l - 1.1],
+        [0.0, 1.10, 0.0],
     );
     cub(
         p,
         meshes,
         &c.underframe,
-        [1.95, 0.62, 2.5],
+        [1.95, 0.58, 2.5],
         [0.0, 0.82, 0.0],
     );
     for z in [-4.4_f32, 4.2] {
-        cub(p, meshes, &c.underframe, [1.80, 0.54, 1.65], [0.0, 0.84, z]);
+        cub(p, meshes, &c.underframe, [1.80, 0.52, 1.65], [0.0, 0.84, z]);
         cub(
             p,
             meshes,
@@ -641,91 +622,115 @@ pub(super) fn build_mk3(
             [side * 0.92, 0.74, -2.7],
             front_rot(),
         );
+        cub(
+            p,
+            meshes,
+            &c.underframe,
+            [0.58, 0.46, 1.10],
+            [side * 0.95, 0.82, 2.9],
+        );
+        cub(
+            p,
+            meshes,
+            &c.underframe,
+            [0.58, 0.46, 1.10],
+            [side * 0.95, 0.82, -5.6],
+        );
     }
 
-    // Body, roof and underfloor skirts.
-    body_loft(
-        p,
-        meshes,
-        &c.body,
-        &[
-            (-body_end, half_w, 1.12, 3.55, 0.50, 0.20),
-            (body_end, half_w, 1.12, 3.55, 0.50, 0.20),
-        ],
-    );
+    // Body shell with the InterCity Swallow livery texture.
+    let body_mat = c.mk3_body.as_ref().unwrap_or(&c.body);
+    p.spawn((
+        Mesh3d(meshes.add(mk3_body_mesh(body_end, half_w))),
+        MeshMaterial3d(body_mat.clone()),
+        Transform::default(),
+    ));
     roof_cap(
         p,
         meshes,
         &c.roof,
         &[
-            (-body_end, half_w, 3.36, 3.55, 0.49, 0.20),
-            (body_end, half_w, 3.36, 3.55, 0.49, 0.20),
+            (-body_end, half_w, 3.25, 3.55, 0.30, 0.20),
+            (body_end, half_w, 3.25, 3.55, 0.30, 0.20),
         ],
     );
 
     for side in [-1.0_f32, 1.0] {
-        // Continuous light grey window band and red below it.
-        cub(
-            p,
-            meshes,
-            &c.band,
-            [0.035, 0.60, l - 2.2],
-            [side * (half_w + 0.016), 3.03, 0.0],
-        );
-        cub(
-            p,
-            meshes,
-            &c.stripe,
-            [0.036, 0.115, l - 1.1],
-            [side * (half_w + 0.018), 2.62, 0.0],
-        );
-        cub(
-            p,
-            meshes,
-            &c.white,
-            [0.032, 0.045, l - 1.2],
-            [side * (half_w + 0.014), 2.74, 0.0],
-        );
-        // Large Mk3 windows between the doors.
+        // Large Mk3 windows in the dark grey upper body.
         for i in 0..8 {
             let z = -7.35 + i as f32 * 2.10;
             cub(
                 p,
                 meshes,
                 &c.dark,
-                [0.045, 0.70, 1.60],
-                [side * (half_w + 0.036), 3.03, z],
+                [0.045, 0.68, 1.56],
+                [side * (half_w + 0.012), 3.03, z],
             );
             cub(
                 p,
                 meshes,
                 &c.glass,
-                [0.052, 0.60, 1.48],
-                [side * (half_w + 0.043), 3.03, z],
+                [0.052, 0.58, 1.44],
+                [side * (half_w + 0.018), 3.03, z],
             );
-            // Thin body-colour pillar in each window bay.
+            // Sliding vent bar near the top of each window.
             cub(
                 p,
                 meshes,
-                &c.body,
-                [0.058, 0.68, 0.08],
-                [side * (half_w + 0.047), 3.03, z],
+                &c.dark,
+                [0.056, 0.035, 1.40],
+                [side * (half_w + 0.022), 3.25, z],
             );
         }
-        // End doors with drop lights and steps.
+        // End doors with the livery bands, drop light and steps.
         for end in [-1.0_f32, 1.0] {
             let z = end * (half - 1.85);
-            side_door(
+            let dx = side * (half_w + 0.012);
+            cub(p, meshes, &c.body, [0.030, 0.86, 0.86], [dx, 3.01, z]);
+            cub(
                 p,
                 meshes,
-                c,
-                side,
-                half_w,
-                z,
-                1.25,
-                3.40,
-                &c.body,
-                Some(3.02),
+                &c.white,
+                [0.032, 0.12, 0.86],
+                [dx + side * 0.001, 2.51, z],
+            );
+            cub(
+                p,
+                meshes,
+                &c.stripe,
+                [0.032, 0.16, 0.86],
+                [dx + side * 0.001, 2.37, z],
+            );
+            cub(p, meshes, &c.band, [0.030, 1.10, 0.86], [dx, 1.72, z]);
+            for dz in [-0.44_f32, 0.44] {
+                cub(
+                    p,
+                    meshes,
+                    &c.dark,
+                    [0.038, 2.24, 0.022],
+                    [dx + side * 0.002, 2.30, z + dz],
+                );
+            }
+            cub(
+                p,
+                meshes,
+                &c.dark,
+                [0.045, 0.62, 0.46],
+                [side * (half_w + 0.024), 3.02, z],
+            );
+            cub(
+                p,
+                meshes,
+                &c.glass,
+                [0.052, 0.52, 0.37],
+                [side * (half_w + 0.030), 3.02, z],
+            );
+            cub(
+                p,
+                meshes,
+                &c.steel,
+                [0.04, 0.035, 0.14],
+                [side * (half_w + 0.045), 2.30, z - 0.32],
             );
             handrail(
                 p,
@@ -747,6 +752,13 @@ pub(super) fn build_mk3(
                 z + 0.56,
                 0.045,
             );
+            cub(
+                p,
+                meshes,
+                &c.steel,
+                [0.34, 0.05, 0.86],
+                [side * 1.18, 0.62, z],
+            );
         }
         // Bottom skirt line.
         cub(
@@ -758,17 +770,53 @@ pub(super) fn build_mk3(
         );
     }
 
-    // Coach ends: gangways and buffers, no exposed centre coupling.
+    // Coach ends: deep gangways to meet the next vehicle, no buffers.
     for end in [-1.0_f32, 1.0] {
-        buffer_beam(p, meshes, c, l, end, true, false, false, false);
-        gangway(p, meshes, c, l, end);
+        let face = end * body_end;
+        cub(
+            p,
+            meshes,
+            &c.dark,
+            [2.50, 2.30, 0.06],
+            [0.0, 2.35, face - end * 0.02],
+        );
+        cub(
+            p,
+            meshes,
+            &c.rubber,
+            [1.28, 1.86, 0.62],
+            [0.0, 2.46, face + end * 0.33],
+        );
+        for k in 0..7 {
+            cub(
+                p,
+                meshes,
+                &c.dark,
+                [1.34, 1.92, 0.035],
+                [0.0, 2.46, face + end * (0.06 + k as f32 * 0.085)],
+            );
+        }
+        cub(
+            p,
+            meshes,
+            &c.body,
+            [1.46, 0.17, 0.58],
+            [0.0, 3.44, face + end * 0.30],
+        );
+        cub(
+            p,
+            meshes,
+            &c.underframe,
+            [1.44, 0.12, 0.56],
+            [0.0, 1.46, face + end * 0.30],
+        );
         // Jumper cable box under the gangway.
         cub(
             p,
             meshes,
             &c.dark,
             [0.36, 0.30, 0.24],
-            [0.0, 1.05, end * (half + 0.11)],
+            [0.0, 1.05, face + end * 0.16],
         );
     }
 
@@ -799,6 +847,67 @@ pub(super) fn build_mk3(
             Quat::IDENTITY,
         );
     }
+}
+
+/// Mk3 coach body shell with UVs for the livery texture: u runs along the
+/// coach, v runs from the bottom of the body to the roof.
+fn mk3_body_mesh(body_end: f32, half_w: f32) -> Mesh {
+    let y0 = 1.12f32;
+    let y1 = 3.55f32;
+    let shoulder = 0.30f32;
+    let arch = 0.20f32;
+    let stations = [-body_end, body_end];
+    let n = body_section(1.0, 0.0, 1.0, 0.1, 0.0).len();
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut uvs: Vec<[f32; 2]> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+    for (row, &z) in stations.iter().enumerate() {
+        let pts = body_section(half_w, y0, y1, shoulder, arch);
+        let u = row as f32;
+        for &(x, y) in &pts {
+            positions.push([x, y, z]);
+            let v = ((y - y0) / (3.78 - y0)).clamp(0.0, 1.0);
+            uvs.push([u, v]);
+        }
+    }
+    for i in 0..n - 1 {
+        let a = i as u32;
+        let b = (i + 1) as u32;
+        let c = (n + i) as u32;
+        let d = (n + i + 1) as u32;
+        indices.extend_from_slice(&[a, c, b, b, c, d]);
+    }
+    // Bottom strip.
+    let a = 0u32;
+    let b = (n - 1) as u32;
+    let c = n as u32;
+    let d = (2 * n - 1) as u32;
+    indices.extend_from_slice(&[a, b, c, b, d, c]);
+    // End caps.
+    let (fz, fy0, fy1) = (body_end, y0, y1);
+    let f_centre = positions.len() as u32;
+    positions.push([0.0, (fy0 + fy1) * 0.5, fz]);
+    uvs.push([1.0, 0.5]);
+    for i in 0..n {
+        let j = (i + 1) % n;
+        indices.extend_from_slice(&[f_centre, (n + j) as u32, (n + i) as u32]);
+    }
+    let r_centre = positions.len() as u32;
+    positions.push([0.0, (fy0 + fy1) * 0.5, -body_end]);
+    uvs.push([0.0, 0.5]);
+    for i in 0..n {
+        let j = (i + 1) % n;
+        indices.extend_from_slice(&[r_centre, i as u32, j as u32]);
+    }
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh.compute_normals();
+    mesh
 }
 
 /// Northern Class 158 two-car Sprinter. Each car has a cab at its outer end
