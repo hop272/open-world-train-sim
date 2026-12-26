@@ -459,13 +459,13 @@ fn livery_colors(livery: Livery) -> (Color, Color, Color, Color) {
             Color::srgb(0.97, 0.78, 0.055),
             Color::srgb(0.90, 0.90, 0.87),
         ),
-        // BR InterCity: graphite body, light grey window band, red stripe,
-        // yellow warning nose.
+        // BR InterCity Swallow: falcon grey upper body, rail red waist
+        // stripe, warning panel yellow nose and silver white lower body.
         Livery::Intercity => (
-            Color::srgb(0.11, 0.12, 0.135),
-            Color::srgb(0.76, 0.085, 0.065),
-            Color::srgb(0.96, 0.80, 0.055),
-            Color::srgb(0.80, 0.81, 0.78),
+            Color::srgb(0.21, 0.225, 0.24),
+            Color::srgb(0.79, 0.10, 0.125),
+            Color::srgb(0.94, 0.67, 0.086),
+            Color::srgb(0.78, 0.78, 0.75),
         ),
         // Northern: purple body, white band, teal accents.
         Livery::Northern => (
@@ -733,6 +733,10 @@ fn window_band(
 mod build_a;
 #[path = "train_build_b.rs"]
 mod build_b;
+#[path = "hst_livery.rs"]
+pub(crate) mod hst_livery;
+#[path = "hst_power_car.rs"]
+mod hst_power_car;
 #[path = "train_mesh.rs"]
 mod mesh;
 #[path = "train_parts.rs"]
