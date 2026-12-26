@@ -3087,6 +3087,19 @@ fn refresh_corridor_ready_chunks(data: &mut OwData) {
     let Some(alignment) = data.alignment.as_ref() else {
         return;
     };
+    data.corridor_ready_chunks.clear();
+    if data.use_osm && !data.corridor_specs.is_empty() {
+        // Each loaded chunk needs its own OSM reply: stations and platforms
+        // live in that reply, so a chunk must not build early without them.
+        // The fetched marks are cleared when a chunk unloads, so a chunk
+        // loaded again in either direction waits for its OSM reply again.
+        for spec in &data.corridor_specs {
+            if data.corridor_fetched.contains(&spec.index) {
+                data.corridor_ready_chunks.insert(spec.index);
+            }
+        }
+        return;
+    }
     let ready_until = if data.corridor_data_complete {
         alignment.length_m
     } else {
@@ -3139,6 +3152,9 @@ fn corridor_chunk_ready(data: &OwData, idx: i32) -> bool {
     if data.os_specs.iter().any(|spec| spec.index == idx) && !data.os_fetched.contains(&idx) {
         return false;
     }
+    if data.use_osm && !data.corridor_specs.is_empty() {
+        return data.corridor_ready_chunks.contains(&idx);
+    }
     let authoritative = !data.nwr_specs.is_empty() || !data.os_specs.is_empty();
     if !authoritative && !data.corridor_specs.is_empty() && !data.corridor_fetched.contains(&idx) {
         return false;
@@ -3185,6 +3201,7 @@ fn retain_features_for_window(data: &mut OwData, lo: i32, hi: i32) {
         data.os_fetched.remove(&idx);
         data.corridor_fetched.remove(&idx);
     }
+    refresh_corridor_ready_chunks(data);
 }
 
 fn invalidate_chunk(data: &mut OwData, idx: i32) {
@@ -7399,6 +7416,25 @@ fn apply_corridor_outcome(data: &mut OwData, outcome: ChunkFetchOutcome) {
     apply_corridor_outcome_full(data, outcome, None);
 }
 
+/// Add stations that arrived with a streamed OSM chunk to the route plan's
+/// station list, so the plan lists every station on the driven corridor and
+/// not only the stations in the first start chunks.
+fn add_alignment_stations(alignment: &mut route_build::Alignment, stations: &[OwStation]) {
+    for st in stations {
+        if st.name.trim().is_empty() {
+            continue;
+        }
+        let dup = alignment
+            .stations
+            .iter()
+            .any(|(name, s)| name == &st.name && (s - st.s).abs() < 400.0);
+        if !dup {
+            alignment.stations.push((st.name.clone(), st.s));
+        }
+    }
+    alignment.stations.sort_by(|a, b| a.1.total_cmp(&b.1));
+}
+
 fn apply_corridor_outcome_full(
     data: &mut OwData,
     mut outcome: ChunkFetchOutcome,
@@ -7426,12 +7462,14 @@ fn apply_corridor_outcome_full(
     let Some(alignment) = data.alignment.as_mut() else {
         return;
     };
+    let added_stations: Vec<OwStation>;
     if let Some((features, crossings)) = precomputed {
         let ids: HashSet<i64> = outcome.data.roads.iter().map(|r| r.id).collect();
         alignment
             .road_crossings
             .retain(|c| !ids.contains(&c.road_id));
         alignment.road_crossings.extend(crossings);
+        added_stations = features.stations.clone();
         Arc::make_mut(&mut data.features).merge_from(features);
     } else {
         let Some(dem) = data.dem.as_mut() else {
@@ -7443,8 +7481,10 @@ fn apply_corridor_outcome_full(
         } else {
             project_features(alignment, &outcome.data, dem)
         };
+        added_stations = new_features.stations.clone();
         Arc::make_mut(&mut data.features).merge_from(new_features);
     }
+    add_alignment_stations(alignment, &added_stations);
     if let Some(corridor) = data.corridors.as_mut() {
         corridor.merge_from(&outcome.data);
     }
@@ -9330,6 +9370,188 @@ mod stream_tests {
             "returning chunk must rebuild its building"
         );
         let _ = std::fs::remove_dir_all(&dem_root);
+    }
+
+    #[test]
+    fn station_chunk_waits_for_osm_and_returns_on_reverse() {
+        use super::super::corridor::{CorridorData, Platform};
+        use super::super::graph::RoutePlan;
+        use super::super::map_data::{Bbox, RailData, Station};
+        use super::super::route_build::{
+            build_alignment_with_os, from_local, track_from_alignment,
+        };
+
+        let start = LatLon::new(56.001, -4.0);
+        let end = LatLon::new(start.lat + 1550.0 / 111_320.0, start.lon);
+        let plan = RoutePlan {
+            start,
+            end,
+            points: vec![start, end],
+            length_m: haversine_m(start, end),
+            stations: Vec::new(),
+            start_snap_m: 0.0,
+            end_snap_m: 0.0,
+            electrified: false,
+            electrified_fraction: 0.0,
+            gauge_assumed: false,
+            maxspeed_kmh: None,
+            tracks_max: 1,
+            warnings: Vec::new(),
+            way_count: 0,
+        };
+        let empty = CorridorData::default();
+        let alignment =
+            build_alignment_with_os(&plan, &empty, None, |_| Ok(30.0)).expect("alignment");
+        let track = track_from_alignment(&alignment, "Station reload", "test").expect("track");
+        let dem_root = std::env::temp_dir().join(format!(
+            "lts-station-reload-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        write_fake_dem_cache_at(&dem_root, 56, -4);
+        let to_latlon = |p: Vec2| from_local(alignment.origin, p);
+        let sample_at = |s: f32| {
+            let smp = track.sample(s);
+            let centre = Vec2::new(smp.position.x, smp.position.z);
+            let right3 = smp.right();
+            (centre, Vec2::new(right3.x, right3.z))
+        };
+        let (centre, right) = sample_at(700.0);
+        let station_pos = to_latlon(centre);
+        let (c0, _) = sample_at(660.0);
+        let (c1, _) = sample_at(740.0);
+        let platform_pos = tx_latlon(c0, c1, right, &to_latlon);
+        let bbox = Bbox::new(56.0, -4.1, 56.1, -3.9);
+        let corridor_data = CorridorData {
+            bbox,
+            rail: RailData {
+                stations: vec![Station {
+                    name: "Bridge of Allan".into(),
+                    pos: station_pos,
+                    kind: "station".into(),
+                }],
+                ..Default::default()
+            },
+            platforms: vec![Platform {
+                id: 7,
+                name: String::new(),
+                reference: "1".into(),
+                points: platform_pos,
+                area: true,
+            }],
+            ..Default::default()
+        };
+        let spec = CorridorChunkSpec {
+            index: 1,
+            s0: 500.0,
+            s1: 1000.0,
+            bbox,
+        };
+        let mut data = OwData::default();
+        data.alignment = Some(alignment.clone());
+        data.route_index = Some(Arc::new(LocalSegmentIndex::from_alignment(&alignment)));
+        let mut dem = DemCache::with_root(dem_root.clone());
+        data.features = Arc::new(project_features(&alignment, &empty, &mut dem));
+        data.dem = Some(dem);
+        data.corridor_specs = vec![spec.clone()];
+        data.nwr_specs = vec![spec.clone()];
+        refresh_corridor_ready_chunks(&mut data);
+
+        // NWR track alone must not make the chunk ready: its station and
+        // platform come with the OSM reply for that chunk.
+        data.nwr_fetched.insert(1);
+        refresh_corridor_ready_chunks(&mut data);
+        assert!(can_request_osm_chunk(&data, &spec));
+        assert!(!corridor_chunk_ready(&data, 1));
+
+        apply_corridor_outcome(
+            &mut data,
+            ChunkFetchOutcome {
+                spec: spec.clone(),
+                data: corridor_data.clone(),
+                cached: true,
+            },
+        );
+        assert!(corridor_chunk_ready(&data, 1));
+        assert!(
+            data.features
+                .stations
+                .iter()
+                .any(|s| s.name == "Bridge of Allan")
+        );
+        assert!(
+            data.alignment
+                .as_ref()
+                .unwrap()
+                .stations
+                .iter()
+                .any(|(n, _)| n == "Bridge of Allan"),
+            "streamed station joins the route plan"
+        );
+
+        // Drive past: the station unloads and the chunk is not ready.
+        retain_features_for_window(&mut data, 2, 3);
+        assert!(data.features.stations.is_empty(), "station unloads");
+        assert!(!can_request_osm_chunk(&data, &spec));
+        assert!(!corridor_chunk_ready(&data, 1));
+        data.nwr_fetched.insert(1);
+        refresh_corridor_ready_chunks(&mut data);
+        assert!(can_request_osm_chunk(&data, &spec));
+        assert!(!corridor_chunk_ready(&data, 1));
+        assert!(
+            data.alignment
+                .as_ref()
+                .unwrap()
+                .stations
+                .iter()
+                .any(|(n, _)| n == "Bridge of Allan"),
+            "the route plan keeps the station while its scenery unloads"
+        );
+
+        // Reverse into the area: the cached OSM reply rebuilds the station.
+        apply_corridor_outcome(
+            &mut data,
+            ChunkFetchOutcome {
+                spec,
+                data: corridor_data,
+                cached: true,
+            },
+        );
+        retain_features_for_window(&mut data, 0, 1);
+        assert!(corridor_chunk_ready(&data, 1));
+        assert!(
+            data.features
+                .stations
+                .iter()
+                .any(|s| s.name == "Bridge of Allan" && s.has_platform),
+            "station and platform data return on reverse"
+        );
+        let plan_stations = data.alignment.as_ref().unwrap().stations.clone();
+        assert_eq!(
+            plan_stations
+                .iter()
+                .filter(|(n, _)| n == "Bridge of Allan")
+                .count(),
+            1,
+            "the returning station is not listed twice"
+        );
+        let _ = std::fs::remove_dir_all(&dem_root);
+    }
+
+    fn tx_latlon(
+        c0: Vec2,
+        c1: Vec2,
+        right: Vec2,
+        to_latlon: &impl Fn(Vec2) -> LatLon,
+    ) -> Vec<LatLon> {
+        let a = to_latlon(c0 + right * 5.0);
+        let b = to_latlon(c1 + right * 5.0);
+        let c = to_latlon(c1 + right * 8.0);
+        let d = to_latlon(c0 + right * 8.0);
+        vec![a, b, c, d, a]
     }
 
     #[test]
