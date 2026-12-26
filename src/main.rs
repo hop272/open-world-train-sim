@@ -14,6 +14,7 @@ mod content;
 mod drive;
 mod environment;
 mod graphics;
+mod hst_cab;
 mod hud;
 mod menu;
 mod openrails;
@@ -621,6 +622,7 @@ fn main() {
         // Menu and pause menus.
         .add_systems(OnEnter(AppState::Menu), menu::enter_menu)
         .add_systems(Update, openworld::auto::auto_start)
+        .add_systems(Update, hst_cab::hst_cab_proof)
         .add_systems(Update, poll_os_download)
         .add_systems(
             Update,
@@ -734,6 +736,7 @@ fn main() {
                     signals::update_signal_lamps,
                     signals::update_signal_glow,
                     cabview::update_cab_view,
+                    hst_cab::update_hst_cab,
                     cab::update_cab,
                     cab::update_cab_controls,
                     cab::update_cab_light,
