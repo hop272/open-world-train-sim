@@ -279,6 +279,7 @@ fn coupler_face_length_spaces_cars_from_vehicle_data() {
         },
         sound_sms: Vec::new(),
         cab: None,
+        openbve: None,
     };
     let spec = TrainSpec {
         name: "Test".to_string(),

@@ -110,6 +110,22 @@ pub fn spawn_train(
             ))
             .id();
 
+        // OpenBVE content: body and bogie B3D objects are already in the
+        // vehicle frame, so spawn them directly without shape fitting.
+        if vehicle.openbve.is_some() {
+            crate::openbve::spawn::spawn_openbve_vehicle(
+                &mut commands,
+                meshes.as_mut(),
+                materials.as_mut(),
+                images.as_mut(),
+                root,
+                vehicle,
+                &physics,
+                index,
+            );
+            continue;
+        }
+
         // The second DMU car, the trailing HST power car and the trailing
         // Pendolino driving car have their cab at the rear end.
         let last = spec.vehicles.len().saturating_sub(1);

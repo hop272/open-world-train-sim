@@ -479,8 +479,21 @@ pub fn setup_cab_view(
         .single()
         .map(|w| w.height().max(1.0))
         .unwrap_or(720.0);
-    let vehicle = state.train.vehicles.first();
+    // OpenBVE puts the driver cab on the driver car, which need not be the
+    // leading vehicle. Other trains keep their cab on the leading vehicle.
+    let driver_index = state
+        .train
+        .vehicles
+        .iter()
+        .position(|v| v.cab.as_ref().is_some_and(|c| c.b3d))
+        .unwrap_or(0);
+    let vehicle = state
+        .train
+        .vehicles
+        .get(driver_index)
+        .or_else(|| state.train.vehicles.first());
     let cab_spec = vehicle.and_then(|v| v.cab.clone());
+    let is_openbve = vehicle.and_then(|v| v.openbve.as_ref()).is_some();
     let train_title = vehicle
         .map(|v| v.label.clone())
         .filter(|s| !s.is_empty())
@@ -506,7 +519,11 @@ pub fn setup_cab_view(
         .id();
 
     let mut status = CabStatus::Missing;
-    let mut reason = "The leading vehicle .eng file has no CabView or ORTS3DCab block".to_string();
+    let mut reason = if is_openbve {
+        "This OpenBVE train has no usable 3D cab files; using the fallback cab".to_string()
+    } else {
+        "The leading vehicle .eng file has no CabView or ORTS3DCab block".to_string()
+    };
     let mut is_3d = false;
     let mut def = CabDefinition::default();
     let mut eye_local = Vec3::ZERO;
@@ -567,6 +584,60 @@ pub fn setup_cab_view(
                 }
                 Err(e) => {
                     reason = format!("Built-in HST cab asset could not be loaded: {e}");
+                }
+            }
+        }
+
+        // OpenBVE 3D cab: panel.animated or a direct B3D interior view.
+        if status != CabStatus::Loaded3D && spec.b3d {
+            if let Some(panel_rel) = spec.shape_3d.as_deref() {
+                match crate::openbve::spawn::spawn_openbve_cab(
+                    &mut commands,
+                    &mut meshes,
+                    &mut materials,
+                    &mut images,
+                    &folder,
+                    panel_rel,
+                    spec.b3d_car_offset_m,
+                ) {
+                    Ok((root3d, cab_info)) => {
+                        cab3d_entity = Some(root3d);
+                        is_3d = true;
+                        eye_local = spec
+                            .head_pos
+                            .map(Vec3::from_array)
+                            .unwrap_or(Vec3::new(0.0, 2.5, 0.0));
+                        if let Some(limit) = spec.rotation_limit {
+                            pitch_limit = limit[0].to_radians().abs().max(0.30);
+                            yaw_limit = limit[1].to_radians().abs().max(0.30);
+                        }
+                        if let Some(start) = spec.start_direction {
+                            base_pitch = -start[0].to_radians();
+                            base_yaw = start[1].to_radians();
+                        }
+                        title = format!("{train_title} cab ({})", cab_info.title);
+                        status = CabStatus::Loaded3D;
+                        reason.clear();
+                        info!(
+                            "CABVIEW loaded OpenBVE 3D cab {}: {} part(s), eye {:?}, rotation limits [{:.1}, {:.1}] deg, {} missing texture(s)",
+                            cab_info.title,
+                            cab_info.parts,
+                            eye_local,
+                            pitch_limit.to_degrees(),
+                            yaw_limit.to_degrees(),
+                            cab_info.missing_textures
+                        );
+                    }
+                    Err(e) => {
+                        crate::content::missing_resource(
+                            "Trains",
+                            &folder.join(panel_rel),
+                            &format!(
+                                "OpenBVE 3D cab for {train_title} unavailable ({e}); using the clean fallback cab"
+                            ),
+                        );
+                        reason = format!("OpenBVE cab {panel_rel} could not be loaded: {e}");
+                    }
                 }
             }
         }

@@ -17,6 +17,7 @@ mod graphics;
 mod hst_cab;
 mod hud;
 mod menu;
+mod openbve;
 mod openrails;
 mod openworld;
 mod physics;
@@ -472,6 +473,8 @@ fn main() {
     let mut trains = TrainCatalog::builtin();
     // The self-made OpenRails sample route, when run from the repository.
     openrails::add_openrails(&mut routes, Path::new("assets/openrails/SampleLine"));
+    // The self-made OpenBVE sample train, when run from the repository.
+    openbve::add_bundled(&mut trains, Path::new("assets/openbve/SampleTrain"));
     let openrails_folder = settings.openrails_folder.trim().to_string();
     if !openrails_folder.is_empty() {
         let path = Path::new(&openrails_folder);
@@ -622,7 +625,9 @@ fn main() {
         // Menu and pause menus.
         .add_systems(OnEnter(AppState::Menu), menu::enter_menu)
         .add_systems(Update, openworld::auto::auto_start)
+        .add_systems(Startup, content::mark_logger_ready)
         .add_systems(Update, hst_cab::hst_cab_proof)
+        .add_systems(Update, openbve::openbve_proof)
         .add_systems(Update, poll_os_download)
         .add_systems(
             Update,
