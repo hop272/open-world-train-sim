@@ -609,7 +609,7 @@ pub(super) fn build_main(
             })
             .with_children(|brand| {
                 brand.spawn((
-                    Text::new("linux-trainsim"),
+                    Text::new("Open World Train Sim"),
                     bold_font(18.0),
                     TextColor(Color::srgb(0.50, 0.50, 0.50)),
                 ));

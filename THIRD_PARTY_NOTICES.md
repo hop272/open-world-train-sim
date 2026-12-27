@@ -1,6 +1,6 @@
 # Third-party notices
 
-`linux-trainsim` is released under the Anti-Capitalist Software License v1.4.
+Open World Train Sim is released under the Anti-Capitalist Software License v1.4.
 See [LICENSE](LICENSE) and [CREDITS.md](CREDITS.md).
 
 Some parts come from third parties and keep their own licences. Their

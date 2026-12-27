@@ -1,7 +1,7 @@
 # Open World Mode — Implementation Plan
 
 Status: planning only. No code was changed, committed, or pushed.
-Baseline read: `hop272/linux-trainsim-` branch `stage-10`, commit `517926ee0891c035c7006709defb30d2c547aa44`.
+Baseline read: `hop272/open-world-train-sim` branch `stage-10`, commit `517926ee0891c035c7006709defb30d2c547aa44`.
 The working copy is in `linux-trainsim-plan/`. It is a snapshot of that commit. The two active branches `stage-12` (track geometry) and `stage-13` (visuals) were not read or touched.
 
 OpenRails reference source read at `github.com/openrails/openrails`, commit `72d111c` (December 2026). File and class names below are from that source.

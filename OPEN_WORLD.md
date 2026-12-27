@@ -1,6 +1,6 @@
 # Open World mode
 
-Open World mode is a driving mode of `linux-trainsim` with no fixed route
+Open World mode is a driving mode of Open World Train Sim with no fixed route
 files. You pick any start and end on the railway network, pick a train, and
 the game builds the world around the line from real open data while you
 drive. The line can be any connected standard gauge line in
@@ -452,5 +452,5 @@ software Vulkan proof runs.
 
 ## Licence
 
-`linux-trainsim` is released under the Anti-Capitalist Software License
+Open World Train Sim is released under the Anti-Capitalist Software License
 v1.4. See [LICENSE](LICENSE).

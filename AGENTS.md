@@ -9,7 +9,7 @@
 
 ## Goal and dream
 
-Make `linux-trainsim` the best free train simulator for Linux. Play real
+Make Open World Train Sim the best free train simulator for Linux. Play real
 OpenRails and MSTS routes and trains. The dream is that a route from
 OpenRails looks and feels as it does in OpenRails: true track, true ground,
 true scenery, true consists, true sound and a clear menu.
