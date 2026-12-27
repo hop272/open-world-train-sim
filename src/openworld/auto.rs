@@ -1559,6 +1559,14 @@ pub fn auto_shoot(
                 return;
             }
         }
+        ShotMode::Site(_) => {
+            // Site views look at scenery from a free camera; move the
+            // streamer to the site and wait for the chunks around it.
+            state.s_front = (s - 60.0).clamp(1.0, (alignment.length_m - 5.0).max(1.0));
+            if !chunks_installed(&data, alignment.length_m, s - 90.0, s + 90.0) {
+                return;
+            }
+        }
         _ => {}
     }
     match shot.mode {
