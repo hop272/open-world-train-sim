@@ -780,6 +780,8 @@ fn window_band(
 mod build_a;
 #[path = "train_build_b.rs"]
 mod build_b;
+#[path = "builtin_livery.rs"]
+pub(crate) mod builtin_livery;
 #[path = "hst_livery.rs"]
 pub(crate) mod hst_livery;
 #[path = "hst_power_car.rs"]
@@ -788,6 +790,8 @@ mod hst_power_car;
 mod mesh;
 #[path = "train_parts.rs"]
 mod parts;
+#[path = "train_rebuilt_b.rs"]
+mod rebuilt_b;
 #[path = "train_shape.rs"]
 mod shape;
 

@@ -32,6 +32,15 @@ use crate::{
 pub const ASSET_ID: &str = "hst";
 /// The cab definition loaded from the repository assets.
 const CAB_RON: &str = include_str!("../assets/cabs/hst/cab.ron");
+/// Other built-in cabs. Each asset uses the same definition format as the
+/// HST cab, so one renderer and one set of live gauges serves them all.
+const CLASS66_CAB_RON: &str = include_str!("../assets/cabs/class66/cab.ron");
+const CLASS158_CAB_RON: &str = include_str!("../assets/cabs/class158/cab.ron");
+const CLASS390_CAB_RON: &str = include_str!("../assets/cabs/class390/cab.ron");
+const CLASS08_CAB_RON: &str = include_str!("../assets/cabs/class08/cab.ron");
+
+/// Built-in cab ids that have a cab asset in `assets/cabs/<id>/cab.ron`.
+pub const BUILTIN_CAB_IDS: &[&str] = &["hst", "class66", "class158", "class390", "class08"];
 
 /// Instrument panel plane: centre point, rake angle and size in metres.
 /// Panel-local `x` runs to the driver's right, `y` up the panel and `z`
@@ -198,6 +207,8 @@ pub enum DialValue {
     BrakePipeBar,
     BrakeCylBar,
     MainResBar,
+    /// Vacuum brake reading in inches of mercury: 21 inHg released, 0 full brake.
+    BrakeVacuumInHg,
     Amps,
     ThrottleNotch,
     LoadPct,
@@ -399,23 +410,36 @@ impl Default for HstReadoutDef {
     }
 }
 
-/// Parse the built-in HST cab asset.
-pub fn definition() -> Result<HstCabDef, String> {
-    let def: HstCabDef =
-        ron::from_str(CAB_RON).map_err(|e| format!("assets/cabs/hst/cab.ron: {e}"))?;
-    if def.id != ASSET_ID {
-        return Err(format!(
-            "assets/cabs/hst/cab.ron: id {:?} does not match {ASSET_ID:?}",
-            def.id
-        ));
+/// Parse one of the built-in cab assets by id.
+pub fn builtin_cab_definition(id: &str) -> Result<HstCabDef, String> {
+    let source = match id {
+        "hst" => CAB_RON,
+        "class66" => CLASS66_CAB_RON,
+        "class158" => CLASS158_CAB_RON,
+        "class390" => CLASS390_CAB_RON,
+        "class08" => CLASS08_CAB_RON,
+        other => return Err(format!("unknown built-in cab id {other:?}")),
+    };
+    let path = format!("assets/cabs/{id}/cab.ron");
+    let def: HstCabDef = ron::from_str(source).map_err(|e| format!("{path}: {e}"))?;
+    if def.id != id {
+        return Err(format!("{path}: id {:?} does not match {id:?}", def.id));
     }
     if def.eye_point.iter().any(|v| !v.is_finite()) {
-        return Err("assets/cabs/hst/cab.ron: eye_point is not finite".to_string());
+        return Err(format!("{path}: eye_point is not finite"));
     }
     if def.dials.is_empty() || !def.dials.iter().any(|d| d.key == "speed") {
-        return Err("assets/cabs/hst/cab.ron: no speed dial".to_string());
+        return Err(format!("{path}: no speed dial"));
+    }
+    if def.parts.len() < 30 {
+        return Err(format!("{path}: too few cab parts"));
     }
     Ok(def)
+}
+
+/// Parse the built-in HST cab asset.
+pub fn definition() -> Result<HstCabDef, String> {
+    builtin_cab_definition(ASSET_ID)
 }
 
 /// Built-in cab id for a vehicle, or `None` when the vehicle uses OpenRails
@@ -436,6 +460,7 @@ pub fn dial_value(kind: DialValue, state: &TrainState) -> f32 {
         DialValue::BrakePipeBar => (90.0 - 26.0 * state.brake_fraction()) / 14.5038,
         DialValue::BrakeCylBar => (72.0 * state.brake_fraction()) / 14.5038,
         DialValue::MainResBar => (135.0 - 4.0 * state.brake_fraction()) / 14.5038,
+        DialValue::BrakeVacuumInHg => 21.0 * (1.0 - state.brake_fraction()),
         DialValue::Amps => traction_fraction(state) * 20.0,
         DialValue::ThrottleNotch => state.throttle.clamp(0, MAX_THROTTLE) as f32,
         DialValue::LoadPct => traction_fraction(state) * 100.0,
@@ -2271,6 +2296,436 @@ fn spawn_seat(
 
 // --- Spawn ------------------------------------------------------------------
 
+/// Build the 3D cab for a built-in cab id. The HST keeps its dedicated
+/// builder (it has bespoke windscreen and panel meshes); the other built-in
+/// trains use the shared generic builder and their own `cab.ron` asset.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_builtin_cab(
+    id: &str,
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    root_ui: Entity,
+    state: &TrainState,
+) -> Result<SpawnedHstCab, String> {
+    if id == ASSET_ID {
+        return spawn_hst_cab(commands, meshes, materials, images, root_ui, state);
+    }
+    let def = builtin_cab_definition(id)?;
+    spawn_generic_cab(&def, commands, meshes, materials, images, root_ui, state)
+}
+
+/// Shared builder for built-in cabs that use only the generic part meshes
+/// (box, cylinder, sphere, cone, torus, beam, plate, label, side_window,
+/// seat). All coordinates are world metres from the leading vehicle centre
+/// with +X right, +Y above rail and +Z forward.
+#[allow(clippy::too_many_arguments)]
+fn spawn_generic_cab(
+    def: &HstCabDef,
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    root_ui: Entity,
+    state: &TrainState,
+) -> Result<SpawnedHstCab, String> {
+    let mut material_map: HashMap<String, Handle<StandardMaterial>> = HashMap::new();
+    for m in &def.materials {
+        material_map.insert(m.name.clone(), material(m, materials));
+    }
+    let mat_for = |name: &str, materials: &mut Assets<StandardMaterial>| {
+        material_map.get(name).cloned().unwrap_or_else(|| {
+            material(
+                &HstMaterialDef {
+                    color: [0.12, 0.13, 0.14],
+                    roughness: 0.8,
+                    ..default()
+                },
+                materials,
+            )
+        })
+    };
+    let mut dial_faces: Vec<(HstDialDef, Handle<StandardMaterial>)> = Vec::new();
+    for dial in &def.dials {
+        let image = images.add(dial_face_image(dial));
+        let face_mat = materials.add(StandardMaterial {
+            base_color: Color::WHITE,
+            base_color_texture: Some(image.clone()),
+            emissive: LinearRgba::rgb(0.55, 0.55, 0.55),
+            emissive_texture: Some(image),
+            alpha_mode: AlphaMode::Blend,
+            perceptual_roughness: 0.52,
+            metallic: 0.0,
+            cull_mode: None,
+            ..default()
+        });
+        dial_faces.push((dial.clone(), face_mat));
+    }
+    let rim_mat = mat_for("gauge_rim", materials);
+    let needle_mat = mat_for("needle_white", materials);
+    let needle2_mat = mat_for("needle_amber", materials);
+    let off = material(
+        &HstMaterialDef {
+            color: [0.05, 0.05, 0.05],
+            roughness: 0.6,
+            ..default()
+        },
+        materials,
+    );
+    let lamp_green = material(
+        &HstMaterialDef {
+            color: [0.16, 0.90, 0.34],
+            roughness: 0.45,
+            emissive: 4.0,
+            ..default()
+        },
+        materials,
+    );
+    let lamp_caution = material(
+        &HstMaterialDef {
+            color: [1.0, 0.62, 0.10],
+            roughness: 0.45,
+            emissive: 4.0,
+            ..default()
+        },
+        materials,
+    );
+    let lamp_danger = material(
+        &HstMaterialDef {
+            color: [1.0, 0.18, 0.14],
+            roughness: 0.45,
+            emissive: 4.2,
+            ..default()
+        },
+        materials,
+    );
+    let lamp_aws = material(
+        &HstMaterialDef {
+            color: [1.0, 0.85, 0.12],
+            roughness: 0.4,
+            emissive: 4.6,
+            ..default()
+        },
+        materials,
+    );
+    commands.insert_resource(HstCabLampMats {
+        off: off.clone(),
+        green: lamp_green,
+        caution: lamp_caution,
+        danger: lamp_danger,
+        aws: lamp_aws,
+    });
+
+    let root = commands
+        .spawn((
+            SessionEntity,
+            Cab3DRoot,
+            Transform::default(),
+            Visibility::Hidden,
+        ))
+        .id();
+
+    let part_materials: Vec<(HstPartDef, Handle<StandardMaterial>)> = def
+        .parts
+        .iter()
+        .map(|p| {
+            (
+                p.clone(),
+                material_map
+                    .get(&p.material)
+                    .cloned()
+                    .unwrap_or_else(|| material(&HstMaterialDef::default(), materials)),
+            )
+        })
+        .collect();
+
+    commands.entity(root).with_children(|cab| {
+        for light in &def.lights {
+            cab.spawn((
+                PointLight {
+                    color: Color::srgb(light.color[0], light.color[1], light.color[2]),
+                    intensity: light.intensity,
+                    range: light.range,
+                    radius: light.radius,
+                    shadow_maps_enabled: false,
+                    ..default()
+                },
+                Transform::from_xyz(light.pos[0], light.pos[1], light.pos[2]),
+            ));
+        }
+        for (part, material) in &part_materials {
+            let xf = Transform::from_translation(Vec3::from_array(part.pos))
+                * Transform::from_rotation(rotation_deg(part.rotation_deg));
+            match part.mesh.as_str() {
+                "cylinder" => {
+                    cab.spawn((
+                        Mesh3d(meshes.add(Cylinder::new(part.radius, part.height))),
+                        MeshMaterial3d(material.clone()),
+                        xf,
+                    ));
+                }
+                "sphere" => {
+                    cab.spawn((
+                        Mesh3d(meshes.add(Sphere::new(part.radius).mesh().uv(16, 10))),
+                        MeshMaterial3d(material.clone()),
+                        xf,
+                    ));
+                }
+                "cone" => {
+                    cab.spawn((
+                        Mesh3d(meshes.add(Cone::new(part.radius, part.height))),
+                        MeshMaterial3d(material.clone()),
+                        xf,
+                    ));
+                }
+                "torus" => {
+                    cab.spawn((
+                        Mesh3d(meshes.add(torus_arc_mesh(
+                            part.radius,
+                            part.radius2,
+                            part.arc_deg,
+                            28,
+                        ))),
+                        MeshMaterial3d(material.clone()),
+                        xf,
+                    ));
+                }
+                "beam" => {
+                    let a = Vec3::from_array(part.pos);
+                    let b = Vec3::from_array(part.to);
+                    let d = b - a;
+                    let len = d.length().max(1e-4);
+                    let rot = Quat::from_rotation_arc(Vec3::Y, d / len);
+                    cab.spawn((
+                        Mesh3d(meshes.add(Cylinder::new(part.radius, len))),
+                        MeshMaterial3d(material.clone()),
+                        Transform::from_translation((a + b) * 0.5).with_rotation(rot),
+                    ));
+                }
+                "plate" => {
+                    let img = images.add(plate_image(&part.texture));
+                    let mat = textured_mat(img, 0.30, materials);
+                    cab.spawn((
+                        Mesh3d(meshes.add(quad_mesh(part.size[0], part.size[1]))),
+                        MeshMaterial3d(mat),
+                        xf,
+                    ));
+                }
+                "label" => {
+                    let img = images.add(label_image(
+                        &part.text,
+                        part.text_color,
+                        part.bg_color,
+                        part.bg_alpha,
+                        part.font_scale,
+                        part.size[0],
+                        part.size[1],
+                    ));
+                    let mat = textured_mat(img, 0.34, materials);
+                    cab.spawn((
+                        Mesh3d(meshes.add(quad_mesh(part.size[0], part.size[1]))),
+                        MeshMaterial3d(mat),
+                        xf,
+                    ));
+                }
+                "side_window" => {
+                    cab.spawn((
+                        Mesh3d(meshes.add(side_window_mesh(
+                            part.size[0],
+                            part.size[1],
+                            part.size[2],
+                        ))),
+                        MeshMaterial3d(material.clone()),
+                        xf,
+                    ));
+                }
+                "seat" => {
+                    let seat_mat = mat_for("seat", materials);
+                    let frame_mat = mat_for("seat_frame", materials);
+                    spawn_seat(
+                        cab,
+                        meshes,
+                        &seat_mat,
+                        &frame_mat,
+                        Vec3::from_array(part.pos),
+                    );
+                }
+                _ => {
+                    cab.spawn((
+                        Mesh3d(meshes.add(Cuboid::new(part.size[0], part.size[1], part.size[2]))),
+                        MeshMaterial3d(material.clone()),
+                        xf,
+                    ));
+                }
+            }
+        }
+
+        // Dials: bezel, face, needle and hub at the asset position.
+        for (dial, face_mat) in &dial_faces {
+            let centre = Vec3::from_array(dial.pos);
+            cab.spawn((
+                Mesh3d(meshes.add(Cylinder::new(dial.radius * 1.10, 0.020))),
+                MeshMaterial3d(rim_mat.clone()),
+                Transform::from_translation(centre + Vec3::new(0.0, 0.0, 0.012))
+                    .with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
+            ));
+            cab.spawn((
+                Mesh3d(meshes.add(quad_mesh(dial.radius * 2.0, dial.radius * 2.0))),
+                MeshMaterial3d(face_mat.clone()),
+                Transform::from_translation(centre + Vec3::new(0.0, 0.0, -0.004)),
+            ));
+            let mut needles: Vec<(DialValue, f32, Handle<StandardMaterial>, f32)> =
+                vec![(dial.value, 1.0, needle_mat.clone(), 0.0)];
+            if let Some(v2) = dial.value2 {
+                needles.push((v2, 0.86, needle2_mat.clone(), 0.004));
+            }
+            for (idx, (value, len_scale, mat, z_off)) in needles.into_iter().enumerate() {
+                let angle0 = dial.angle_degrees(0.0).to_radians();
+                let pivot_pos = centre + Vec3::new(0.0, 0.0, -0.012 - z_off);
+                cab.spawn((
+                    HstNeedle {
+                        value,
+                        min: dial.min,
+                        max: dial.max,
+                        from_deg: dial.from_deg,
+                        to_deg: dial.to_deg,
+                        base_rotation: Quat::IDENTITY,
+                    },
+                    Transform::from_translation(pivot_pos)
+                        .with_rotation(Quat::from_rotation_z(-angle0)),
+                ))
+                .with_children(|pivot| {
+                    pivot.spawn((
+                        Mesh3d(meshes.add(needle_mesh(
+                            dial.radius * 0.90 * len_scale,
+                            dial.radius * 0.075,
+                            0.004,
+                        ))),
+                        MeshMaterial3d(mat.clone()),
+                        Transform::default(),
+                    ));
+                    pivot.spawn((
+                        Mesh3d(meshes.add(Cylinder::new(
+                            dial.radius * if idx == 0 { 0.12 } else { 0.09 },
+                            0.008,
+                        ))),
+                        MeshMaterial3d(if idx == 0 {
+                            rim_mat.clone()
+                        } else {
+                            mat.clone()
+                        }),
+                        Transform::from_rotation(Quat::from_rotation_x(
+                            std::f32::consts::FRAC_PI_2,
+                        )),
+                    ));
+                });
+            }
+        }
+
+        // Levers: fixed base, moving handle and knob.
+        for lever in &def.levers {
+            let handle_mat = mat_for(&lever.material, materials);
+            let knob_mat = mat_for(&lever.knob_material, materials);
+            let pivot = Vec3::from_array(lever.pivot);
+            cab.spawn((
+                Mesh3d(meshes.add(Cylinder::new(lever.base_radius, lever.base_height))),
+                MeshMaterial3d(rim_mat.clone()),
+                Transform::from_translation(pivot - Vec3::new(0.0, 0.02, 0.0)),
+            ));
+            let axis_z = lever.axis == "z";
+            let sweep = lever.sweep_deg.to_radians();
+            let init = if axis_z {
+                Quat::from_rotation_z(sweep * 0.5)
+            } else {
+                Quat::from_rotation_x(-sweep * 0.5)
+            };
+            cab.spawn((
+                HstLever {
+                    key: lever.key.clone(),
+                    sweep_deg: lever.sweep_deg,
+                    axis_z,
+                    base_rotation: Quat::IDENTITY,
+                },
+                Transform::from_translation(pivot).with_rotation(init),
+            ))
+            .with_children(|p| {
+                p.spawn((
+                    Mesh3d(meshes.add(Cuboid::new(
+                        lever.handle_size[0],
+                        lever.handle_size[1],
+                        lever.handle_size[2],
+                    ))),
+                    MeshMaterial3d(handle_mat.clone()),
+                    Transform::from_xyz(0.0, lever.handle_size[1] * 0.5, 0.0),
+                ));
+                p.spawn((
+                    Mesh3d(meshes.add(Sphere::new(lever.knob_radius).mesh().uv(16, 10))),
+                    MeshMaterial3d(knob_mat.clone()),
+                    Transform::from_xyz(0.0, lever.handle_size[1] + lever.knob_radius * 0.35, 0.0),
+                ));
+            });
+        }
+
+        // Signal and AWS lamps.
+        for lamp in &def.lamps {
+            cab.spawn((
+                HstLamp { kind: lamp.kind },
+                Mesh3d(meshes.add(Sphere::new(lamp.radius).mesh().uv(14, 10))),
+                MeshMaterial3d(off.clone()),
+                Transform::from_translation(Vec3::from_array(lamp.pos)),
+            ));
+        }
+    });
+
+    // Screen readouts on the cab UI root.
+    for readout in &def.readouts {
+        commands.entity(root_ui).with_children(|ui| {
+            ui.spawn((
+                SessionEntity,
+                HstReadout {
+                    value: readout.value,
+                    label: readout.label.clone(),
+                    unit: readout.unit.clone(),
+                },
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Percent(readout.x),
+                    top: Val::Percent(readout.y),
+                    width: Val::Percent(readout.width),
+                    padding: UiRect::axes(Val::Px(6.0), Val::Px(2.0)),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.015, 0.018, 0.022, 0.62)),
+                Text::new(readout_text(readout, state)),
+                TextFont::from_font_size(readout.font_size),
+                TextColor(Color::srgb(
+                    readout.color[0],
+                    readout.color[1],
+                    readout.color[2],
+                )),
+                TextLayout::justify(Justify::Left),
+                ZIndex(5),
+            ));
+        });
+    }
+
+    let start = def.start_direction;
+    Ok(SpawnedHstCab {
+        root,
+        eye_local: Vec3::new(
+            def.eye_point[0],
+            def.eye_point[1] - crate::physics::REFERENCE_HEIGHT_M,
+            def.eye_point[2],
+        ),
+        base_pitch: -start[0].to_radians(),
+        base_yaw: start[1].to_radians(),
+        pitch_limit: def.rotation_limit[0].to_radians().abs().max(0.30),
+        yaw_limit: def.rotation_limit[1].to_radians().abs().max(0.30),
+        title: def.title.clone(),
+    })
+}
+
 pub fn spawn_hst_cab(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
@@ -3157,5 +3612,128 @@ mod tests {
             .filter(|p| p[0] > 200 && p[1] > 200 && p[2] > 200)
             .count();
         assert!(white > 200, "label has {white} white pixels");
+    }
+
+    #[test]
+    fn all_builtin_cab_assets_load_with_complete_instruments() {
+        for id in BUILTIN_CAB_IDS {
+            let def = builtin_cab_definition(id)
+                .unwrap_or_else(|e| panic!("built-in cab {id} must load: {e}"));
+            assert_eq!(def.id, *id);
+            assert!(def.parts.len() >= 70, "{id} cab needs real detail");
+            assert!(
+                def.eye_point[1] > 2.9 && def.eye_point[1] < 3.3,
+                "{id} eye height"
+            );
+            assert!(def.eye_point[2] > 1.5, "{id} eye position");
+            assert!(
+                def.dials.iter().any(|d| d.key == "speed"),
+                "{id} speed dial"
+            );
+            for dial in &def.dials {
+                assert!(dial.max > dial.min, "{id} {} range", dial.key);
+                assert!(
+                    dial.radius > 0.04 && dial.radius < 0.15,
+                    "{id} {} radius",
+                    dial.key
+                );
+                assert!(dial.minor_step.abs() > 1e-3, "{id} {} step", dial.key);
+            }
+            for key in ["throttle", "brake", "reverser"] {
+                assert!(def.levers.iter().any(|l| l.key == key), "{id} lever {key}");
+            }
+            assert!(def.lamps.len() >= 3, "{id} signal lamps");
+            assert!(!def.readouts.is_empty(), "{id} readouts");
+            // Every material named by a part, dial, lever or lamp must exist.
+            for part in &def.parts {
+                for m in [&part.material] {
+                    if !m.is_empty() {
+                        assert!(
+                            def.materials.iter().any(|d| &d.name == m),
+                            "{id} part uses missing material {m}"
+                        );
+                    }
+                }
+            }
+            for lever in &def.levers {
+                for m in [&lever.material, &lever.knob_material] {
+                    assert!(
+                        def.materials.iter().any(|d| &d.name == m),
+                        "{id} lever uses missing material {m}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_builtin_train_finds_its_own_cab_not_fallback() {
+        let catalog = TrainCatalog::builtin();
+        let find = |name: &str| {
+            catalog
+                .trains
+                .iter()
+                .find(|t| t.spec.name == name)
+                .unwrap_or_else(|| panic!("{name} in catalog"))
+        };
+        let expected = [
+            ("GBRf Class 66", "class66"),
+            ("InterCity 125 HST", "hst"),
+            ("Northern Class 158", "class158"),
+            ("Avanti Class 390 Pendolino", "class390"),
+            ("BR Class 08 Shunter", "class08"),
+        ];
+        for (name, id) in expected {
+            let train = find(name);
+            let cabbed: Vec<_> = train
+                .spec
+                .vehicles
+                .iter()
+                .filter(|v| builtin_cab_id(v) == Some(id))
+                .collect();
+            assert!(!cabbed.is_empty(), "{name} has no built-in cab {id}");
+            for v in &cabbed {
+                assert!(
+                    v.cab.as_ref().and_then(|c| c.cabview.as_ref()).is_none(),
+                    "{name} {} must not point at missing .cvf files",
+                    v.label
+                );
+            }
+            // Driving vehicles at both ends carry the cab so either direction works.
+            let locos = train
+                .spec
+                .vehicles
+                .iter()
+                .filter(|v| {
+                    matches!(
+                        v.kind,
+                        VehicleKind::Loco | VehicleKind::DmuCar | VehicleKind::PowerCar
+                    )
+                })
+                .count();
+            assert_eq!(
+                cabbed.len(),
+                locos,
+                "{name}: every loco or DMU car needs the cab (got {})",
+                cabbed.len()
+            );
+            assert!(builtin_cab_definition(id).is_ok());
+        }
+    }
+
+    #[test]
+    fn shunter_vacuum_gauge_follows_brake_state() {
+        let catalog = TrainCatalog::builtin();
+        let spec = catalog
+            .trains
+            .into_iter()
+            .find(|t| t.spec.kind == crate::trains::TrainKind::Shunter)
+            .expect("shunter in catalog")
+            .spec;
+        let mut state = TrainState::new(5000.0, spec);
+        state.brake = 0;
+        assert!((dial_value(DialValue::BrakeVacuumInHg, &state) - 21.0).abs() < 0.01);
+        state.brake = MAX_BRAKE;
+        assert!(dial_value(DialValue::BrakeVacuumInHg, &state).abs() < 0.01);
     }
 }

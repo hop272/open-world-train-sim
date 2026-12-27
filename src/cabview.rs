@@ -554,8 +554,9 @@ pub fn setup_cab_view(
         }
 
         // Built-in trains with their own cab asset load it as a real 3D cab.
-        if spec.builtin.as_deref() == Some(crate::hst_cab::ASSET_ID) {
-            match crate::hst_cab::spawn_hst_cab(
+        if let Some(id) = spec.builtin.as_deref() {
+            match crate::hst_cab::spawn_builtin_cab(
+                id,
                 &mut commands,
                 &mut meshes,
                 &mut materials,
@@ -575,7 +576,7 @@ pub fn setup_cab_view(
                     status = CabStatus::Loaded3D;
                     reason.clear();
                     info!(
-                        "CABVIEW loaded built-in HST 3D cab: {} eye {:?}, rotation limits [{:.1}, {:.1}] deg",
+                        "CABVIEW loaded built-in 3D cab {id}: {} eye {:?}, rotation limits [{:.1}, {:.1}] deg",
                         spawned.title,
                         eye_local,
                         pitch_limit.to_degrees(),
@@ -583,7 +584,7 @@ pub fn setup_cab_view(
                     );
                 }
                 Err(e) => {
-                    reason = format!("Built-in HST cab asset could not be loaded: {e}");
+                    reason = format!("Built-in cab asset {id} could not be loaded: {e}");
                 }
             }
         }
@@ -1047,9 +1048,29 @@ pub fn update_cab_view(
     // Sync the 3D cab root with the leading locomotive.
     if let Some(root3d) = cab.cab3d {
         if let Ok(mut transform) = cab3d_roots.get_mut(root3d) {
-            let sample = track.sample((state.s_front - state.loco_center_offset).max(0.0));
-            transform.translation = sample.position;
-            transform.rotation = Quat::from_rotation_y(sample.heading);
+            // Use the same lead-car render frame as the cab camera so the
+            // interior never drifts away from the eye during a teleport.
+            if let Some(frame) = state
+                .runtime
+                .cars
+                .first()
+                .and_then(|car| car.frame.as_ref())
+            {
+                let flat = Vec3::new(frame.forward.x, 0.0, frame.forward.z);
+                if flat.length_squared() > 1e-8 {
+                    let forward = flat.normalize();
+                    transform.translation = frame.position;
+                    transform.rotation = Quat::from_rotation_y(forward.x.atan2(forward.z));
+                } else {
+                    let sample = track.sample((state.s_front - state.loco_center_offset).max(0.0));
+                    transform.translation = sample.position;
+                    transform.rotation = Quat::from_rotation_y(sample.heading);
+                }
+            } else {
+                let sample = track.sample((state.s_front - state.loco_center_offset).max(0.0));
+                transform.translation = sample.position;
+                transform.rotation = Quat::from_rotation_y(sample.heading);
+            }
         }
         if let Ok(mut visibility) = cab3d_vis.get_mut(root3d) {
             *visibility = if cab_active && real && cab.is_3d {

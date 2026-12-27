@@ -1,5 +1,6 @@
 use super::build_a::{build_class66, build_power_car, build_shunter};
-use super::build_b::{build_dmu_car, build_mk3, build_pendolino, build_wagon};
+use super::build_b::build_mk3;
+use super::rebuilt_b::{build_dmu_car, build_pendolino, build_wagon};
 use super::*;
 use crate::texture_util::mip_image;
 use bevy::math::Affine2;
@@ -38,6 +39,18 @@ pub(super) struct VehicleColors {
     pub hst_number: Option<Handle<StandardMaterial>>,
     /// Small "Guard" text decal for the rear compartment.
     pub hst_guard: Option<Handle<StandardMaterial>>,
+    /// Main built-in livery wordmark or side title (transparent decal).
+    pub side_lettering: Option<Handle<StandardMaterial>>,
+    /// Running or unit number in large side figures.
+    pub side_number: Option<Handle<StandardMaterial>>,
+    /// Small class or depot lettering under the main logo.
+    pub side_subtitle: Option<Handle<StandardMaterial>>,
+    /// Contrasting number plate for nose and cab fronts.
+    pub front_number: Option<Handle<StandardMaterial>>,
+    /// Freight or coaching stock data panel.
+    pub data_panel: Option<Handle<StandardMaterial>>,
+    /// White/coloured data strip with small lettering.
+    pub data_strip: Option<Handle<StandardMaterial>>,
 }
 
 fn paint(
@@ -213,6 +226,155 @@ impl VehicleColors {
         let mut hst_lettering_right = None;
         let mut hst_number = None;
         let mut hst_guard = None;
+        let mut side_lettering = None;
+        let mut side_number = None;
+        let mut side_subtitle = None;
+        let mut front_number = None;
+        let mut data_panel = None;
+        let mut data_strip = None;
+        let mut decal =
+            |images: &mut Assets<Image>, materials: &mut Assets<StandardMaterial>, img: Image| {
+                decal_material(materials, images.add(img))
+            };
+        match livery {
+            Livery::Gbrf => {
+                // GB Railfreight: white wordmark on the blue lower band and
+                // yellow running numbers on the orange cab side.
+                side_lettering = Some(decal(
+                    images,
+                    materials,
+                    super::builtin_livery::lettering_image("GB RAILFREIGHT", [238, 238, 232], 0.16),
+                ));
+                side_number = Some(decal(
+                    images,
+                    materials,
+                    super::builtin_livery::number_image(label, [250, 204, 42]),
+                ));
+                side_subtitle = Some(decal(
+                    images,
+                    materials,
+                    super::builtin_livery::small_text_image(
+                        "CLASS 66  J T 4 2 C W R",
+                        [238, 238, 232],
+                    ),
+                ));
+                front_number = Some(decal(
+                    images,
+                    materials,
+                    super::builtin_livery::number_plate_image(label, [236, 236, 228], [20, 20, 22]),
+                ));
+            }
+            Livery::Northern => {
+                // Northern: white wordmark and unit number on the purple body.
+                side_lettering = Some(decal(
+                    images,
+                    materials,
+                    super::builtin_livery::lettering_image("NORTHERN", [244, 244, 248], 0.0),
+                ));
+                side_number = Some(decal(
+                    images,
+                    materials,
+                    super::builtin_livery::number_image(label, [244, 244, 248]),
+                ));
+                side_subtitle = Some(decal(
+                    images,
+                    materials,
+                    super::builtin_livery::small_text_image("CLASS 158 SPRINTER", [150, 220, 218]),
+                ));
+                front_number = Some(decal(
+                    images,
+                    materials,
+                    super::builtin_livery::number_plate_image(label, [236, 236, 228], [22, 22, 24]),
+                ));
+            }
+            Livery::Pendolino => {
+                // Avanti West Coast: black wordmark on silver, with the unit
+                // number and a black-on-white nose plate.
+                side_lettering = Some(decal(
+                    images,
+                    materials,
+                    super::builtin_livery::lettering_image("AVANTI WEST COAST", [22, 24, 28], 0.0),
+                ));
+                side_number = Some(decal(
+                    images,
+                    materials,
+                    super::builtin_livery::number_image("390 141", [22, 24, 28]),
+                ));
+                side_subtitle = Some(decal(
+                    images,
+                    materials,
+                    super::builtin_livery::small_text_image("PENDOLINO", [150, 152, 156]),
+                ));
+                front_number = Some(decal(
+                    images,
+                    materials,
+                    super::builtin_livery::number_plate_image(
+                        "390141",
+                        [28, 30, 34],
+                        [238, 238, 234],
+                    ),
+                ));
+            }
+            Livery::BrGreen => {
+                // BR green: cream "British Railways" on the bonnet and yellow
+                // running numbers on the cab side.
+                side_lettering = Some(decal(
+                    images,
+                    materials,
+                    super::builtin_livery::lettering_image(
+                        "BRITISH RAILWAYS",
+                        [236, 222, 166],
+                        0.0,
+                    ),
+                ));
+                side_number = Some(decal(
+                    images,
+                    materials,
+                    super::builtin_livery::number_image(label, [244, 204, 46]),
+                ));
+                side_subtitle = Some(decal(
+                    images,
+                    materials,
+                    super::builtin_livery::small_text_image(
+                        "CLASS 08  0-6-0 DIESEL SHUNTER",
+                        [236, 222, 166],
+                    ),
+                ));
+                front_number = Some(decal(
+                    images,
+                    materials,
+                    super::builtin_livery::number_plate_image(label, [244, 204, 46], [18, 18, 20]),
+                ));
+            }
+            Livery::Coal => {
+                // HOA aggregate hopper: crisp white data panel and running number.
+                side_lettering = Some(decal(
+                    images,
+                    materials,
+                    super::builtin_livery::lettering_image("HOA", [232, 230, 220], 0.0),
+                ));
+                side_number = Some(decal(
+                    images,
+                    materials,
+                    super::builtin_livery::number_image(label, [232, 230, 220]),
+                ));
+                data_panel = Some(decal(
+                    images,
+                    materials,
+                    super::builtin_livery::data_panel_image("HOA", label),
+                ));
+                data_strip = Some(decal(
+                    images,
+                    materials,
+                    super::builtin_livery::strip_text_image(
+                        "TARE 24.9t   GROSS 101.0t   HB 30t/m",
+                        [28, 28, 28],
+                        [226, 226, 218],
+                    ),
+                ));
+            }
+            _ => {}
+        }
         if livery == Livery::Intercity {
             let lettering = images.add(super::hst_livery::hst_lettering_image(false));
             hst_lettering = Some(decal_material(materials, lettering));
@@ -258,6 +420,12 @@ impl VehicleColors {
             hst_lettering_right,
             hst_number,
             hst_guard,
+            side_lettering,
+            side_number,
+            side_subtitle,
+            front_number,
+            data_panel,
+            data_strip,
         }
     }
 }

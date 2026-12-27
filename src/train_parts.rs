@@ -1277,6 +1277,77 @@ pub(super) fn rotated_group(
 }
 
 /// Apply a small scale to a texture on a material helper if needed.
+/// A textured quad that reads left to right from the viewer's side.
+/// `facing` is the outward normal: `[±1, 0, 0]` for the sides or
+/// `[0, 0, ±1]` for the ends. The quad is centred at `pos`.
+pub(super) fn decal_quad(
+    p: &mut ChildSpawnerCommands,
+    meshes: &mut Assets<Mesh>,
+    material: &Handle<StandardMaterial>,
+    width: f32,
+    height: f32,
+    pos: [f32; 3],
+    facing: [f32; 3],
+) {
+    let hw = width * 0.5;
+    let hh = height * 0.5;
+    let (positions, normals) = if facing[0] > 0.5 {
+        (
+            vec![
+                [0.0, hh, -hw],
+                [0.0, hh, hw],
+                [0.0, -hh, hw],
+                [0.0, -hh, -hw],
+            ],
+            vec![[1.0, 0.0, 0.0]; 4],
+        )
+    } else if facing[0] < -0.5 {
+        (
+            vec![
+                [0.0, hh, hw],
+                [0.0, hh, -hw],
+                [0.0, -hh, -hw],
+                [0.0, -hh, hw],
+            ],
+            vec![[-1.0, 0.0, 0.0]; 4],
+        )
+    } else if facing[2] >= 0.0 {
+        (
+            vec![
+                [hw, hh, 0.0],
+                [-hw, hh, 0.0],
+                [-hw, -hh, 0.0],
+                [hw, -hh, 0.0],
+            ],
+            vec![[0.0, 0.0, 1.0]; 4],
+        )
+    } else {
+        (
+            vec![
+                [-hw, hh, 0.0],
+                [hw, hh, 0.0],
+                [hw, -hh, 0.0],
+                [-hw, -hh, 0.0],
+            ],
+            vec![[0.0, 0.0, -1.0]; 4],
+        )
+    };
+    let uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]));
+    p.spawn((
+        Mesh3d(meshes.add(mesh)),
+        MeshMaterial3d(material.clone()),
+        Transform::from_xyz(pos[0], pos[1], pos[2]),
+    ));
+}
+
 pub(super) fn tiled_uv(scale: f32) -> Affine2 {
     Affine2::from_scale(Vec2::splat(scale))
 }
