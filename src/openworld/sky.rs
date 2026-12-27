@@ -616,8 +616,9 @@ pub fn setup_ow_sky(
     ));
     for (camera, mut fog) in &mut cameras {
         fog.color = Color::linear_rgb(look.horizon.x, look.horizon.y, look.horizon.z);
-        fog.falloff = FogFalloff::ExponentialSquared {
-            density: super::weather::CLEAR_HAZE_DENSITY,
+        fog.falloff = FogFalloff::Linear {
+            start: super::weather::SCENERY_HAZE_START_M,
+            end: super::weather::SCENERY_HAZE_END_M,
         };
         commands.entity(camera).insert((
             Bloom::NATURAL,
@@ -758,10 +759,12 @@ pub fn update_ow_sky(
     visuals.wet = wl.wet;
     let haze = Color::linear_rgb(wl.fog_colour.x, wl.fog_colour.y, wl.fog_colour.z);
     clear.0 = haze;
+    let (fog_start, fog_end) = super::weather::openworld_fog_range(wstate.visibility_m);
     for mut fog in &mut fogs {
         fog.color = haze;
-        fog.falloff = FogFalloff::ExponentialSquared {
-            density: wl.fog_density,
+        fog.falloff = FogFalloff::Linear {
+            start: fog_start,
+            end: fog_end,
         };
     }
     if let Some(mut m) = sky_mats.get_mut(&state.material) {
