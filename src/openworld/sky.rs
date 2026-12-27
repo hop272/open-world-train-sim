@@ -802,10 +802,12 @@ pub fn update_ow_sky(
                     wind = ms.max(0.0);
                 }
             }
-            let (speed, strength, micro) = super::water::water_wind_look(wind);
+            let (speed, strength, micro, wind_norm, foam) = super::water::water_wind_look(wind);
             w.extension.water.params.y = speed;
             w.extension.water.params.z = strength;
             w.extension.water.look.w = micro;
+            w.extension.water.sun_dir.w = wind_norm;
+            w.extension.water.sun_colour.w = foam;
         }
     }
 }

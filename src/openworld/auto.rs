@@ -5,6 +5,10 @@
 //! with live OpenStreetMap as a fallback, loads it, drives
 //! the camera through a fixed set of proof views and writes one PNG per view
 //! into `OW_AUTO_DIR`, then exits. It is off unless `OW_AUTO_DIR` is set.
+//!
+//! For a real OpenRails route, set `OR_AUTO_DIR` to the OpenRails content
+//! folder (outside the repository). The harness starts the first route from
+//! that folder and accepts the same `OW_PERF_*` drive and screenshot options.
 
 use bevy::prelude::*;
 use bevy::render::view::window::screenshot::{Screenshot, save_to_disk};
@@ -124,6 +128,9 @@ pub struct AutoShots {
     train: Option<String>,
     /// Add a built-in 3D cab view shot (OW_AUTO_CAB=1).
     cab_shot: bool,
+    /// Real OpenRails route auto drive: `OR_AUTO_DIR` set and a perf-style
+    /// run starts the first route loaded from that folder.
+    or_auto: bool,
     /// Folder for a choose-route map screenshot (OW_MAP_SHOT). Empty = off.
     map_dir: String,
     map_frames: u32,
@@ -198,12 +205,21 @@ impl AutoShots {
                 ..default()
             };
         }
-        let Ok(dir) = std::env::var("OW_AUTO_DIR") else {
-            return Self::default();
+        let or_dir = std::env::var("OR_AUTO_DIR")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        let dir = match std::env::var("OW_AUTO_DIR") {
+            Ok(d) if !d.trim().is_empty() => d,
+            _ => match &or_dir {
+                Some(d) => std::env::var("OR_AUTO_SHOT_DIR")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+                    .unwrap_or_else(|| d.clone()),
+                None => return Self::default(),
+            },
         };
-        if dir.trim().is_empty() {
-            return Self::default();
-        }
+        let or_auto = or_dir.is_some();
         let site_views: Vec<SiteView> = std::env::var("OW_AUTO_SITE_VIEWS")
             .ok()
             .and_then(|p| std::fs::read_to_string(p).ok())
@@ -416,6 +432,7 @@ impl AutoShots {
         let perf_shot_dir = std::env::var("OW_PERF_SHOT_DIR").unwrap_or_else(|_| dir.clone());
         Self {
             active: true,
+            or_auto,
             shots,
             site_views,
             from,
@@ -1038,10 +1055,46 @@ pub fn auto_start(
     mut ui: ResMut<OpenWorldUi>,
     mut kind: ResMut<SessionKind>,
     mut settings: ResMut<Settings>,
+    routes: Res<crate::route::RouteCatalog>,
     mut next: ResMut<NextState<crate::AppState>>,
     state: Res<State<crate::AppState>>,
 ) {
     if !auto.active || *state.get() != crate::AppState::Menu {
+        return;
+    }
+    if auto.or_auto && !auto.started {
+        auto.started = true;
+        let folder = std::env::var("OR_AUTO_DIR").unwrap_or_default();
+        let wanted = std::env::var("OR_AUTO_ROUTE").unwrap_or_default();
+        let picked = routes
+            .routes
+            .iter()
+            .position(|route| {
+                matches!(&route.source, crate::route::RouteSource::OpenRails(path)
+                    if path.to_string_lossy().starts_with(folder.trim())
+                        && (wanted.trim().is_empty()
+                            || route.name.to_ascii_lowercase().contains(&wanted.trim().to_ascii_lowercase())))
+            })
+            .or_else(|| {
+                routes.routes.iter().position(|route| {
+                    matches!(&route.source, crate::route::RouteSource::OpenRails(_))
+                })
+            });
+        match picked {
+            Some(index) => {
+                settings.selected_route = index;
+                *kind = SessionKind::Routes;
+                info!(
+                    "OR auto: starting route {} from {}",
+                    routes.routes[index].name, folder
+                );
+                next.set(crate::AppState::Loading);
+            }
+            None => error!("OR auto: no OpenRails route loaded from {folder}"),
+        }
+        return;
+    }
+    if auto.or_auto {
         return;
     }
     if !auto.started {
@@ -1355,14 +1408,18 @@ pub fn auto_shoot(
     // Drive-perf mode: move the train at line speed for a fixed time, pose a
     // moving driver's-eye camera, log every frame time and print the summary.
     if auto.active && auto.perf_seconds > 0.0 {
-        let Some(alignment) = data.alignment.as_ref() else {
-            return;
+        let (len, maxspeed, is_ow) = match data.alignment.as_ref() {
+            Some(alignment) => (
+                alignment.length_m,
+                alignment.maxspeed_kmh.unwrap_or(120.0),
+                true,
+            ),
+            None if auto.or_auto && track.length > 1.0 => (track.length, 110.0, false),
+            None => return,
         };
         let now = std::time::Instant::now();
         if !auto.perf_started {
-            state.s_front = auto
-                .perf_start_s
-                .clamp(1.0, (alignment.length_m - 5.0).max(1.0));
+            state.s_front = auto.perf_start_s.clamp(1.0, (len - 5.0).max(1.0));
             if auto.perf_chase {
                 rig.mode = CameraMode::Chase;
                 rig.chase_yaw = 0.35;
@@ -1370,7 +1427,7 @@ pub fn auto_shoot(
                 rig.chase_distance = 22.0;
             } else {
                 let smp = track.sample(state.s_front);
-                let look = track.sample((state.s_front + 140.0).clamp(0.0, alignment.length_m));
+                let look = track.sample((state.s_front + 140.0).clamp(0.0, len));
                 let eye = smp.position + Vec3::new(0.0, 3.0, 0.0) - smp.right() * 0.62;
                 aim_free(&mut rig, eye, look.position + Vec3::new(0.0, 2.6, 0.0));
             }
@@ -1381,7 +1438,7 @@ pub fn auto_shoot(
                 auto.perf_speed = if auto.perf_kmh > 1.0 {
                     auto.perf_kmh / 3.6
                 } else {
-                    (alignment.maxspeed_kmh.unwrap_or(120.0) as f32).clamp(20.0, 200.0) / 3.6
+                    (maxspeed as f32).clamp(20.0, 200.0) / 3.6
                 };
                 state.speed_mps = auto.perf_speed;
                 info!(
@@ -1400,13 +1457,16 @@ pub fn auto_shoot(
             auto.perf_elapsed += dt as f32;
             state.s_front += auto.perf_speed * dt as f32;
             state.speed_mps = auto.perf_speed;
-            let len = alignment.length_m;
             auto.perf_times.push(ms);
             let n = auto.perf_times.len();
-            info!(
-                "Open World perf frame {} {:.2} ms s {:.0} stream {:.2} ms pieces {}",
-                n, ms, state.s_front, data.stream_ms, data.stream_pieces
-            );
+            if is_ow {
+                info!(
+                    "Open World perf frame {} {:.2} ms s {:.0} stream {:.2} ms pieces {}",
+                    n, ms, state.s_front, data.stream_ms, data.stream_pieces
+                );
+            } else {
+                info!("OR auto frame {} {:.2} ms s {:.0}", n, ms, state.s_front);
+            }
             let s = state.s_front.clamp(1.0, (len - 5.0).max(1.0));
             if !auto.perf_chase {
                 // Driver's eye view just ahead of the train front: 3 m above
