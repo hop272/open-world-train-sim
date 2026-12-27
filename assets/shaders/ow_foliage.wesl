@@ -8,7 +8,6 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{
         alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing,
-        visibility_range_dither,
     },
 };
 
@@ -38,7 +37,6 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         pbr_input.material.alpha_cutoff,
         pbr_input.material.base_color,
     );
-    visibility_range_dither(in.position, in.visibility_range_dither);
     // Keep the PBR roughness from the material (0.82-0.86 for leaves) and
     // use a low but non-zero dielectric specular so leaves catch a soft
     // sheen without turning into white cards at grazing angles.

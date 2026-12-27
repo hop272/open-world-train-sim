@@ -11,7 +11,6 @@
 //! This is the first build of the world (stage c). Textured PBR materials,
 //! wind sway and the photoreal look follow in the renderer stages.
 
-use bevy::camera::visibility::VisibilityRange;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -41,27 +40,6 @@ use crate::settings::{Quality, SessionEntity, Settings};
 
 /// Length of one streamed chunk in metres along the track.
 pub const CHUNK_LEN_M: f32 = CORRIDOR_CHUNK_LEN_M;
-
-/// Distance range where streamed scenery fades out (`start..end`, metres).
-/// Every quality keeps the whole fade inside the chunk keep range, so scenery
-/// turns to haze before the chunk is pruned. Low fades earlier, High later.
-pub fn scenery_fade_range(quality: Quality) -> (f32, f32) {
-    match quality {
-        Quality::Low => (420.0, 560.0),
-        Quality::Medium => (700.0, 900.0),
-        Quality::High => (980.0, 1220.0),
-    }
-}
-
-/// Build the visibility range for streamed chunks at the given quality.
-pub fn scenery_visibility_range(quality: Quality) -> VisibilityRange {
-    let (start, end) = scenery_fade_range(quality);
-    VisibilityRange {
-        start_margin: 0.0..0.0,
-        end_margin: start..end,
-        use_aabb: true,
-    }
-}
 
 /// OS Open Zoomstack is off for Open World. Britain is built from the
 /// Network Rail Track Model plus OpenStreetMap, the same as everywhere else.
@@ -2681,7 +2659,6 @@ fn spawn_chunk_edge(
     idx: i32,
     side: ChunkEdgeSide,
     mesh: Handle<Mesh>,
-    fade: VisibilityRange,
 ) -> Entity {
     commands
         .spawn((
@@ -2689,7 +2666,6 @@ fn spawn_chunk_edge(
             MeshMaterial3d(mats.ground.clone()),
             Transform::IDENTITY,
             NotShadowCaster,
-            fade,
             Visibility::Visible,
             OwChunk(idx),
             OwChunkEdge { idx, side },
@@ -2704,7 +2680,6 @@ fn spawn_chunk_piece(
     mats: &OwMaterials,
     idx: i32,
     piece: InstallPiece,
-    fade: VisibilityRange,
 ) -> Entity {
     if let Some(probe) = &piece.probe {
         super::builder::log_sheet_line(probe, true);
@@ -2717,23 +2692,19 @@ fn spawn_chunk_piece(
                 MeshMaterial3d(mats.ground.clone()),
                 Transform::IDENTITY,
                 NotShadowCaster,
-                fade,
                 OwChunk(idx),
                 SessionEntity,
             ))
             .id(),
         PieceKind::GroundEdgeStart => {
-            spawn_chunk_edge(commands, mats, idx, ChunkEdgeSide::Start, mesh, fade)
+            spawn_chunk_edge(commands, mats, idx, ChunkEdgeSide::Start, mesh)
         }
-        PieceKind::GroundEdgeEnd => {
-            spawn_chunk_edge(commands, mats, idx, ChunkEdgeSide::End, mesh, fade)
-        }
+        PieceKind::GroundEdgeEnd => spawn_chunk_edge(commands, mats, idx, ChunkEdgeSide::End, mesh),
         PieceKind::Glass => commands
             .spawn((
                 Mesh3d(mesh),
                 MeshMaterial3d(mats.glass.clone()),
                 Transform::IDENTITY,
-                fade,
                 OwChunk(idx),
                 SessionEntity,
             ))
@@ -2745,7 +2716,6 @@ fn spawn_chunk_piece(
                         Mesh3d(mesh),
                         MeshMaterial3d(mats.surface(surface)),
                         Transform::IDENTITY,
-                        fade,
                         OwChunk(idx),
                         SessionEntity,
                     ))
@@ -2757,7 +2727,6 @@ fn spawn_chunk_piece(
                         MeshMaterial3d(mats.surface(surface)),
                         Transform::IDENTITY,
                         NotShadowCaster,
-                        fade,
                         OwChunk(idx),
                         SessionEntity,
                     ))
@@ -2769,7 +2738,6 @@ fn spawn_chunk_piece(
                 Mesh3d(mesh),
                 MeshMaterial3d(mats.foliage_broad.clone()),
                 Transform::IDENTITY,
-                fade,
                 OwChunk(idx),
                 SessionEntity,
             ))
@@ -2779,7 +2747,6 @@ fn spawn_chunk_piece(
                 Mesh3d(mesh),
                 MeshMaterial3d(mats.foliage_conifer.clone()),
                 Transform::IDENTITY,
-                fade,
                 OwChunk(idx),
                 SessionEntity,
             ))
@@ -2789,7 +2756,6 @@ fn spawn_chunk_piece(
                 Mesh3d(mesh),
                 MeshMaterial3d(mats.bush.clone()),
                 Transform::IDENTITY,
-                fade,
                 OwChunk(idx),
                 SessionEntity,
             ))
@@ -2800,7 +2766,6 @@ fn spawn_chunk_piece(
                 MeshMaterial3d(mats.grass.clone()),
                 Transform::IDENTITY,
                 NotShadowCaster,
-                fade,
                 OwChunk(idx),
                 SessionEntity,
             ))
@@ -2811,7 +2776,6 @@ fn spawn_chunk_piece(
                 MeshMaterial3d(mats.water.clone()),
                 Transform::IDENTITY,
                 NotShadowCaster,
-                fade,
                 OwChunk(idx),
                 SessionEntity,
             ))
@@ -2941,9 +2905,8 @@ fn step_install(
     };
     let started = std::time::Instant::now();
     let mut added = 0usize;
-    let fade = scenery_visibility_range(stream.quality);
     while let Some(piece) = inst.pieces.pop_front() {
-        let entity = spawn_chunk_piece(commands, meshes, mats, inst.idx, piece, fade.clone());
+        let entity = spawn_chunk_piece(commands, meshes, mats, inst.idx, piece);
         inst.spawned.push(entity);
         added += 1;
         if let Some((max_pieces, budget)) = limit {
@@ -7284,7 +7247,6 @@ fn spawn_chunk(
     let Some(dem) = data.dem.as_mut() else {
         return;
     };
-    let fade = scenery_visibility_range(quality);
     let mut chunk = build_photo_chunk(alignment, &data.features, dem, track, s0, s1, quality);
     let proof_sources = std::mem::take(&mut chunk.proof_sources);
     // Triangles for the ray-tracing BVH (moved, not cloned, later).
@@ -7344,7 +7306,6 @@ fn spawn_chunk(
             MeshMaterial3d(mats.ground.clone()),
             Transform::IDENTITY,
             NotShadowCaster,
-            fade.clone(),
             OwChunk(idx),
             SessionEntity,
         ));
@@ -7355,7 +7316,7 @@ fn spawn_chunk(
     ] {
         if let Some(mesh) = buf.into_mesh(false) {
             let handle = meshes.add(mesh);
-            spawn_chunk_edge(commands, mats, idx, side, handle, fade.clone());
+            spawn_chunk_edge(commands, mats, idx, side, handle);
         }
     }
     // Solid surfaces: one draw per material.
@@ -7392,7 +7353,6 @@ fn spawn_chunk(
                 Mesh3d(meshes.add(mesh)),
                 MeshMaterial3d(mats.glass.clone()),
                 Transform::IDENTITY,
-                fade.clone(),
                 OwChunk(idx),
                 SessionEntity,
             ));
@@ -7402,7 +7362,6 @@ fn spawn_chunk(
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(mats.surface(surface)),
             Transform::IDENTITY,
-            fade.clone(),
             OwChunk(idx),
             SessionEntity,
         ));
@@ -7440,7 +7399,6 @@ fn spawn_chunk(
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(material),
             Transform::IDENTITY,
-            fade.clone(),
             OwChunk(idx),
             SessionEntity,
         ));
@@ -7465,7 +7423,6 @@ fn spawn_chunk(
             MeshMaterial3d(mats.grass.clone()),
             Transform::IDENTITY,
             NotShadowCaster,
-            fade.clone(),
             OwChunk(idx),
             SessionEntity,
         ));
@@ -7505,7 +7462,6 @@ fn spawn_chunk(
             MeshMaterial3d(mats.water.clone()),
             Transform::IDENTITY,
             NotShadowCaster,
-            fade,
             OwChunk(idx),
             SessionEntity,
         ));

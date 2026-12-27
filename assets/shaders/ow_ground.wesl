@@ -9,7 +9,6 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{
         alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing,
-        visibility_range_dither,
     },
 };
 
@@ -210,7 +209,6 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         pbr_input.material.alpha_cutoff,
         pbr_input.material.base_color,
     );
-    visibility_range_dither(in.position, in.visibility_range_dither);
 
     let world = pbr_input.world_position.xz;
     let uv = world / max(params.tile_m, 0.5);

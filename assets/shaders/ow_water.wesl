@@ -9,7 +9,6 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{
         alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing,
-        visibility_range_dither,
     },
 };
 
@@ -93,7 +92,6 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         pbr_input.material.alpha_cutoff,
         pbr_input.material.base_color,
     );
-    visibility_range_dither(in.position, in.visibility_range_dither);
 
     let wind = clamp(w.sun_dir.w, 0.0, 1.0);
     let foam_amt = clamp(w.sun_colour.w, 0.0, 1.0);
