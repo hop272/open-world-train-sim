@@ -133,8 +133,6 @@ pub enum RoadCrossingKind {
     Over,
     /// The road passes under the railway in a tunnel or underpass.
     Under,
-    /// Road and rail meet at the same level (a level crossing).
-    AtGrade,
 }
 
 /// A road crossing the route, resolved from the OSM tags of the road and the
@@ -1302,6 +1300,31 @@ pub fn build_alignment_with_os_progress(
     stations.dedup_by(|a, b| (a.1 - b.1).abs() < 250.0);
 
     let road_crossings = resolve_road_crossings(corridor, &samples, &raw_g, &mut ground_height);
+    if !road_crossings.is_empty() {
+        let over = road_crossings
+            .iter()
+            .filter(|c| c.kind == RoadCrossingKind::Over)
+            .count();
+        let under = road_crossings.len() - over;
+        let list: Vec<String> = road_crossings
+            .iter()
+            .map(|c| {
+                format!(
+                    "{:.0}:{}",
+                    c.s,
+                    if c.kind == RoadCrossingKind::Over {
+                        "over"
+                    } else {
+                        "under"
+                    }
+                )
+            })
+            .collect();
+        bevy::log::info!(
+            "Open World road crossings: {over} over, {under} under ({})",
+            list.join(" ")
+        );
+    }
     let ground_profile_m: Vec<f32> = raw_g
         .iter()
         .map(|h| (*h - base_elev_m as f64) as f32)
@@ -1464,7 +1487,9 @@ fn resolve_road_crossings(
                 // Rail in a cutting: the road goes over it.
                 RoadCrossingKind::Over
             } else {
-                RoadCrossingKind::AtGrade
+                // Nearly level ground: no road slab is laid across the rails.
+                // The road dips through an underpass with clear headroom.
+                RoadCrossingKind::Under
             };
             let side_speed = dir.dot(right).abs().max(0.1);
             // On a skew the deck and its abutments are wider than the road
