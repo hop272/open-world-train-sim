@@ -1,6 +1,6 @@
 # Credits and licences
 
-linux-trainsim is released under the Anti-Capitalist Software License
+Open World Train Sim is released under the Anti-Capitalist Software License
 v1.4. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 Copyright © 2026 Struan (hop272).
 
@@ -72,7 +72,7 @@ is used.
 
 Routes, trains, sounds, textures, shapes and scenery in `assets/` and `src/`
 were made for this project, by hand or by generated code. They are part of
-linux-trainsim, copyright © 2026 Struan (hop272), under the Anti-Capitalist
+Open World Train Sim, copyright © 2026 Struan (hop272), under the Anti-Capitalist
 Software License v1.4, except where a different licence is stated above.
 
 - **Train models, routes, shapes and scenery**: built in code or written as

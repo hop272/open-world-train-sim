@@ -1,4 +1,4 @@
-//! linux-trainsim, stage 3: a small, open-ended train simulator for Linux.
+//! Open World Train Sim: a small, open-ended train simulator for Linux.
 //!
 //! The player picks a route, a train and a drive mode in the menu, then just
 //! drives. Speed limits warn and never stop the train. Nothing forces a
@@ -467,7 +467,7 @@ fn main() {
     content::info(
         "Session",
         format!(
-            "linux-trainsim stage 6, config {}",
+            "Open World Train Sim, config {}",
             settings::Settings::config_path().display()
         ),
     );

@@ -1,6 +1,6 @@
 # Contributing
 
-`linux-trainsim` is a hobby project. Small, focused pull requests are the
+Open World Train Sim is a hobby project. Small, focused pull requests are the
 easiest to review and merge.
 
 ## How to send a change

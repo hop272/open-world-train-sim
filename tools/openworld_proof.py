@@ -77,7 +77,7 @@ def fetch_osm_rail(bbox, timeout=60):
                 req = urllib.request.Request(
                     url,
                     data=urllib.parse.urlencode({"data": query}).encode(),
-                    headers={"User-Agent": "linux-trainsim-openworld-proof/1.0"},
+                    headers={"User-Agent": "OpenWorldTrainSim-proof/1.0"},
                 )
                 with urllib.request.urlopen(req, timeout=timeout) as resp:
                     data = json.load(resp)

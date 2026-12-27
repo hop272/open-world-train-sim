@@ -1,7 +1,8 @@
-# linux-trainsim
+# Open World Train Sim
 
-A Linux train simulator in Rust and Bevy. It loads OpenRails routes and
-trains, and it has an Open World mode built from open map data.
+Open World Train Sim is a Linux train simulator written in Rust and Bevy. It
+loads OpenRails routes and trains, and it has an Open World mode built from
+open map data.
 
 **Status: work in progress.** Some parts are rough and some are not done
 yet. Expect bugs and changes.
@@ -149,7 +150,7 @@ Use the GitHub issues for bugs and ideas. For security problems, see
 
 ## Licence
 
-`linux-trainsim` is released under the Anti-Capitalist Software License
+Open World Train Sim is released under the Anti-Capitalist Software License
 v1.4. See [LICENSE](LICENSE).
 
 Third-party parts keep their own licences. See

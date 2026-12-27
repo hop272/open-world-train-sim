@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the latest linux-trainsim commit, launch it, and send the run log
+# Build the latest Open World Train Sim commit, launch it, and send the run log
 # back to GitHub so Buffy can read it.
 #
 # Usage:
@@ -8,24 +8,24 @@
 #   bash tools/test_run.sh -- -h           anything after -- goes to the sim
 #
 # Folders:
-#   ~/linux-trainsim-test                     the clone and build (separate from your own checkout)
-#   ~/.local/share/linux-trainsim-test-logs   local copies of every run log
+#   ~/open-world-train-sim-test                     the clone and build (separate from your own checkout)
+#   ~/.local/share/open-world-train-sim-test-logs   local copies of every run log
 #
 # Each run is pushed to branch test-logs as logs/latest.log.
 #
 # Settings (env vars):
-#   TS_DIR=...         build folder   (default ~/linux-trainsim-test)
+#   TS_DIR=...         build folder   (default ~/open-world-train-sim-test)
 #   TS_BRANCH=...      branch to test (default site-checks)
-#   TS_REPO_URL=...    clone URL      (default https://github.com/hop272/linux-trainsim-.git)
+#   TS_REPO_URL=...    clone URL      (default https://github.com/hop272/open-world-train-sim.git)
 #   TS_NO_PUSH=1       keep the log local, do not push
 
 set -uo pipefail
 
-REPO_URL="${TS_REPO_URL:-https://github.com/hop272/linux-trainsim-.git}"
+REPO_URL="${TS_REPO_URL:-https://github.com/hop272/open-world-train-sim.git}"
 BRANCH="${TS_BRANCH:-site-checks}"
 LOG_BRANCH="${TS_LOG_BRANCH:-test-logs}"
-BUILD_DIR="${TS_DIR:-$HOME/linux-trainsim-test}"
-LOGS_DIR="${TS_LOGS_DIR:-$HOME/.local/share/linux-trainsim-test-logs}"
+BUILD_DIR="${TS_DIR:-$HOME/open-world-train-sim-test}"
+LOGS_DIR="${TS_LOGS_DIR:-$HOME/.local/share/open-world-train-sim-test-logs}"
 DO_BUILD=1
 
 while [ $# -gt 0 ]; do
@@ -59,7 +59,7 @@ mkdir -p "$LOGS_DIR"
 STAMP=$(date +%Y%m%d-%H%M%S)
 LOG="$LOGS_DIR/run-$STAMP-${COMMIT:0:7}.log"
 {
-  echo "linux-trainsim test run"
+  echo "Open World Train Sim test run"
   echo "commit: $COMMIT"
   echo "branch: $BRANCH"
   echo "time: $(date -Is)"
