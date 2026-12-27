@@ -42,8 +42,8 @@ use super::track_look::{
 use super::world::OwRoad;
 use super::world::{
     BALLAST_DEPTH_M, BALLAST_HALF_W, CONTACT_WIRE_HEIGHT_M, GAUGE_M, MESSENGER_WIRE_HEIGHT_M,
-    OwFeatures, OwTurnout, RAIL_HALF_SPACING_M, SLEEPER_LEN_M, SLEEPER_SPACING_M,
-    TERRAIN_HALF_WIDTH_M,
+    OwFeatures, OwTurnout, RAIL_FORMATION_HALF_W, RAIL_HALF_SPACING_M, SLEEPER_LEN_M,
+    SLEEPER_SPACING_M, TERRAIN_HALF_WIDTH_M,
 };
 use crate::route::TrackPath;
 use crate::settings::Quality;
@@ -1104,7 +1104,16 @@ fn ground_surface_with_roads(
     if pads.iter().any(|pad| point_in_poly(p2, &pad.outline)) {
         return y;
     }
-    road_carved_height(y, p2 - shift, roads)
+    let road = road_carved_height(y, p2 - shift, roads);
+    if (road - y).abs() < 1e-4 {
+        return road;
+    }
+    // The track formation has the last word over a road shelf or ramp that
+    // would otherwise raise or cut the ground under the ballast.
+    if in_rail_formation(alignment, dem, rails, p2 - shift) {
+        return y;
+    }
+    road
 }
 
 /// Lowest finished ground around a lineside foot, at the centre and at four
@@ -1136,6 +1145,171 @@ fn ground_low_around(
         ));
     }
     g
+}
+
+/// Final height of the driven route's rail formation at `pa`: the ground
+/// under the ballast is the flat bed, and no later rule (a building pad, a
+/// road shelf or a ramp, water or another track's bench) can raise or lower
+/// it. On a bridge the valley below stays open and only ground that rises
+/// above the deck underside is cut down. Inside a tunnel the hill over the
+/// bore is left alone.
+fn rail_formation_clearance(alignment: &Alignment, pa: Vec2, y: f32) -> f32 {
+    // A route can pass close to itself (a loop, a wye or a pair of tracks on
+    // the same formation). Check every section of the route, not only the
+    // closest one, so the ground stays below the lowest bed that covers the
+    // point.
+    let mut min_bed = f32::INFINITY;
+    let mut any_normal = false;
+    let mut any_bridge = false;
+    let n = alignment.samples.len();
+    if n == 1 {
+        let sm = &alignment.samples[0];
+        let t = Vec2::new(sm.heading.sin(), sm.heading.cos());
+        let r = Vec2::new(t.y, -t.x);
+        if (pa - sm.local).dot(r).abs() <= RAIL_FORMATION_HALF_W {
+            let kind = alignment.structure_at(sm.s_m).map(|st| st.kind);
+            if kind != Some(AlignStructureKind::Tunnel) {
+                let bed = bed_from_rail_top(alignment.local_at(sm.s_m).1);
+                min_bed = min_bed.min(bed);
+                if kind == Some(AlignStructureKind::Bridge) {
+                    any_bridge = true;
+                } else {
+                    any_normal = true;
+                }
+            }
+        }
+    } else {
+        for w in alignment.samples.windows(2) {
+            let (a, b) = (&w[0], &w[1]);
+            let ab = b.local - a.local;
+            let l2 = ab.length_squared();
+            if l2 < 1e-9 {
+                continue;
+            }
+            let t = ((pa - a.local).dot(ab) / l2).clamp(0.0, 1.0);
+            let q = a.local + ab * t;
+            if pa.distance_squared(q) > RAIL_FORMATION_HALF_W * RAIL_FORMATION_HALF_W {
+                continue;
+            }
+            let heading = a.heading + (b.heading - a.heading) * t;
+            let dir = Vec2::new(heading.sin(), heading.cos());
+            let right = Vec2::new(dir.y, -dir.x);
+            let lat = (pa - q).dot(right);
+            if lat.abs() > RAIL_FORMATION_HALF_W {
+                continue;
+            }
+            let s_at = (a.s_m + (b.s_m - a.s_m) * t).clamp(0.0, alignment.length_m);
+            let kind = alignment.structure_at(s_at).map(|st| st.kind);
+            if kind == Some(AlignStructureKind::Tunnel) {
+                continue;
+            }
+            let bed = bed_from_rail_top(alignment.local_at(s_at).1);
+            min_bed = min_bed.min(bed);
+            if kind == Some(AlignStructureKind::Bridge) {
+                any_bridge = true;
+            } else {
+                any_normal = true;
+            }
+        }
+    }
+    if !min_bed.is_finite() {
+        return y;
+    }
+    if any_normal {
+        min_bed
+    } else if any_bridge {
+        y.min(min_bed)
+    } else {
+        y
+    }
+}
+
+/// Bed height of another track when `pa` lies inside its flat formation.
+fn other_rail_formation_bed(
+    alignment: &Alignment,
+    dem: &mut DemCache,
+    rails: &[super::world::OwRail],
+    pa: Vec2,
+) -> Option<f32> {
+    let half = RAIL_FORMATION_HALF_W;
+    let mut best: Option<(f32, f32)> = None;
+    with_rail_bounds(alignment, dem, rails, |bounds, beds| {
+        for (i, r) in rails.iter().enumerate() {
+            if r.points.len() < 2 || box_distance(pa, bounds[i]) > half {
+                continue;
+            }
+            for (k, w) in r.points.windows(2).enumerate() {
+                let ab = w[1] - w[0];
+                let l2 = ab.length_squared();
+                if l2 < 1e-10 {
+                    continue;
+                }
+                let t = ((pa - w[0]).dot(ab) / l2).clamp(0.0, 1.0);
+                let q = w[0] + ab * t;
+                let d = pa.distance(q);
+                if d > half || best.is_some_and(|(bd, _)| d >= bd) {
+                    continue;
+                }
+                let b0 = beds[i].get(k).copied().filter(|v| v.is_finite());
+                let b1 = beds[i].get(k + 1).copied().filter(|v| v.is_finite());
+                let Some(natural) = b0 else {
+                    continue;
+                };
+                let natural = natural + (b1.unwrap_or(natural) - natural) * t;
+                let bed = natural + RAIL_TOP_ABOVE_BED_M
+                    - (BALLAST_DEPTH_M + super::track_look::BALLAST_SHOULDER_DROP_M);
+                best = Some((d, bed));
+            }
+        }
+    });
+    best.map(|(_, bed)| bed)
+}
+
+/// True when `pa` lies in the flat formation of the route or another track.
+fn in_rail_formation(
+    alignment: &Alignment,
+    dem: &mut DemCache,
+    rails: &[super::world::OwRail],
+    pa: Vec2,
+) -> bool {
+    let n = alignment.samples.len();
+    let mut on_route = false;
+    if n == 1 {
+        let sm = &alignment.samples[0];
+        let t = Vec2::new(sm.heading.sin(), sm.heading.cos());
+        let r = Vec2::new(t.y, -t.x);
+        let kind = alignment.structure_at(sm.s_m).map(|st| st.kind);
+        on_route = kind != Some(AlignStructureKind::Tunnel)
+            && (pa - sm.local).dot(r).abs() <= RAIL_FORMATION_HALF_W;
+    } else {
+        for w in alignment.samples.windows(2) {
+            let (a, b) = (&w[0], &w[1]);
+            let ab = b.local - a.local;
+            let l2 = ab.length_squared();
+            if l2 < 1e-9 {
+                continue;
+            }
+            let t = ((pa - a.local).dot(ab) / l2).clamp(0.0, 1.0);
+            let q = a.local + ab * t;
+            if pa.distance_squared(q) > RAIL_FORMATION_HALF_W * RAIL_FORMATION_HALF_W {
+                continue;
+            }
+            let heading = a.heading + (b.heading - a.heading) * t;
+            let dir = Vec2::new(heading.sin(), heading.cos());
+            let right = Vec2::new(dir.y, -dir.x);
+            let lat = (pa - q).dot(right);
+            if lat.abs() > RAIL_FORMATION_HALF_W {
+                continue;
+            }
+            let s_at = (a.s_m + (b.s_m - a.s_m) * t).clamp(0.0, alignment.length_m);
+            if alignment.structure_at(s_at).map(|st| st.kind) == Some(AlignStructureKind::Tunnel) {
+                continue;
+            }
+            on_route = true;
+            break;
+        }
+    }
+    on_route || other_rail_formation_bed(alignment, dem, rails, pa).is_some()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1177,7 +1351,7 @@ fn ground_surface_plain(
     // Inside a footprint the pad is the finished ground. A river or lake
     // shore beside the building must not cut a pit under its walls.
     if pad_w >= 1.0 {
-        return y;
+        return rail_formation_clearance(alignment, pa, y);
     }
     let mut shore_cap = f32::INFINITY;
     for w in waters {
@@ -1251,7 +1425,7 @@ fn ground_surface_plain(
     // Fits from all nearby tracks are blended, so between two parallel links
     // the ground joins smoothly and no flat bench stands above the ground.
     y = other_rail_bench_blend(alignment, dem, rails, pa, y);
-    y
+    rail_formation_clearance(alignment, pa, y)
 }
 
 /// Natural ground at `p` in the alignment datum, with no track bench fit.
@@ -1446,7 +1620,7 @@ fn other_rail_bench_blend(
 /// Pure blend used by `other_rail_bench_blend`: takes the natural ground and
 /// each nearby track's (distance, bed height) and returns the ground height.
 fn blend_rail_benches(natural: f32, fits: &[(f32, f32)]) -> f32 {
-    const FLAT: f32 = 3.6;
+    const FLAT: f32 = RAIL_FORMATION_HALF_W;
     let mut weighted_delta = 0.0f32;
     let mut weight_sum = 0.0f32;
     for &(d, bed) in fits {
@@ -1477,7 +1651,7 @@ fn blend_rail_benches(natural: f32, fits: &[(f32, f32)]) -> f32 {
 /// shoulders (out to the bed edge) and then a smooth cutting or embankment
 /// back to natural ground. Works the same for ground above or below the bed.
 fn rail_bench_fit(y: f32, bed: f32, d: f32) -> f32 {
-    const FLAT: f32 = 3.6;
+    const FLAT: f32 = RAIL_FORMATION_HALF_W;
     if d <= FLAT {
         return bed;
     }
@@ -1681,6 +1855,139 @@ fn dist_to_outline(p: Vec2, outline: &[Vec2]) -> f32 {
 /// the water and pokes through a river ribbon.
 fn in_still_water(waters: &[WaterBed], p2: Vec2) -> bool {
     waters.iter().any(|w| w.contains(p2))
+}
+
+/// Lower ground-mesh triangles that cut across the track formation. On a
+/// bend the terrain grid rows fan out from the alignment; where the lateral
+/// reach is wider than the bend radius the grid folds over itself and a
+/// triangle from far ground can cross the rails at a height above the bed,
+/// even though its corners are outside the formation. Refined ground strips
+/// can fold in the same way. Any triangle that crosses the formation above
+/// the bed is pushed well below the ballast underside: the normal flat
+/// formation and the ballast cover it, and no fold reaches the rails.
+fn lower_folded_ground_mesh(
+    chunk: &mut PhotoChunk,
+    alignment: &Alignment,
+    track: &TrackPath,
+    s0: f32,
+    s1: f32,
+) {
+    const CELL: f32 = 4.0;
+    let mesh = &chunk.ground;
+    let tri_n = mesh.indices.len() / 3;
+    if tri_n == 0 {
+        return;
+    }
+    let mut bins: std::collections::HashMap<(i32, i32), Vec<u32>> =
+        std::collections::HashMap::new();
+    let mut big: Vec<u32> = Vec::new();
+    for (ti, tri) in mesh.indices.chunks_exact(3).enumerate() {
+        let p = [
+            mesh.positions[tri[0] as usize],
+            mesh.positions[tri[1] as usize],
+            mesh.positions[tri[2] as usize],
+        ];
+        let n = Vec3::new(p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]).cross(
+            Vec3::new(p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]),
+        );
+        if n.y.abs() < 1e-6 {
+            continue;
+        }
+        let x0 = p[0][0].min(p[1][0]).min(p[2][0]);
+        let x1 = p[0][0].max(p[1][0]).max(p[2][0]);
+        let z0 = p[0][2].min(p[1][2]).min(p[2][2]);
+        let z1 = p[0][2].max(p[1][2]).max(p[2][2]);
+        let nx0 = (x0 / CELL).floor() as i32;
+        let nx1 = (x1 / CELL).floor() as i32;
+        let nz0 = (z0 / CELL).floor() as i32;
+        let nz1 = (z1 / CELL).floor() as i32;
+        if (nx1 - nx0 + 1) as i64 * (nz1 - nz0 + 1) as i64 > 4096 {
+            big.push(ti as u32);
+            continue;
+        }
+        for ix in nx0..=nx1 {
+            for iz in nz0..=nz1 {
+                bins.entry((ix, iz)).or_default().push(ti as u32);
+            }
+        }
+    }
+    let mut limit: Vec<f32> = vec![f32::INFINITY; mesh.positions.len()];
+    let half = clearance::clearance_half_width() + 0.05;
+    let len = alignment.length_m;
+    let mut s = s0.max(0.0);
+    let end = s1.min(len);
+    while s <= end {
+        if alignment
+            .structure_at(s.clamp(0.0, len))
+            .is_some_and(|st| st.kind == AlignStructureKind::Tunnel)
+        {
+            s += 0.25;
+            continue;
+        }
+        let smp = track.sample(s.clamp(0.0, len));
+        let right = smp.right();
+        let bed = smp.position.y - RAIL_TOP_ABOVE_BED_M;
+        let lat_n = 24usize;
+        for k in 0..=lat_n {
+            let lat = -half + 2.0 * half * k as f32 / lat_n as f32;
+            let x = smp.position.x + right.x * lat;
+            let z = smp.position.z + right.z * lat;
+            let key = ((x / CELL).floor() as i32, (z / CELL).floor() as i32);
+            let list = bins.get(&key);
+            if list.is_none() && big.is_empty() {
+                continue;
+            }
+            let candidates = list.into_iter().flatten().chain(big.iter());
+            for &ti in candidates {
+                let tri = &mesh.indices[ti as usize * 3..ti as usize * 3 + 3];
+                let p = [
+                    mesh.positions[tri[0] as usize],
+                    mesh.positions[tri[1] as usize],
+                    mesh.positions[tri[2] as usize],
+                ];
+                let (x0, z0, x1, z1) = (p[0][0], p[0][2], p[1][0], p[1][2]);
+                let (x2, z2) = (p[2][0], p[2][2]);
+                let den = (z1 - z2) * (x0 - x2) + (x2 - x1) * (z0 - z2);
+                if den.abs() < 1e-10 {
+                    continue;
+                }
+                let a = ((z1 - z2) * (x - x2) + (x2 - x1) * (z - z2)) / den;
+                let b = ((z2 - z0) * (x - x2) + (x0 - x2) * (z - z2)) / den;
+                let c = 1.0 - a - b;
+                if a >= -1e-4 && b >= -1e-4 && c >= -1e-4 {
+                    let gy = a * p[0][1] + b * p[1][1] + c * p[2][1];
+                    if gy > bed + 0.002 {
+                        let low = bed - 0.5;
+                        for &vi in tri {
+                            let idx = vi as usize;
+                            // Lower every corner of the offending triangle.
+                            // One corner can sit on another route section
+                            // whose bed is higher; the triangle still crosses
+                            // the lower bed, and the ballast covers the gap.
+                            let lim = &mut limit[idx];
+                            if low < *lim {
+                                *lim = low;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        s += 0.25;
+    }
+    let mut changed: Vec<(usize, f32)> = Vec::new();
+    for (i, lim) in limit.iter().enumerate() {
+        if lim.is_finite() && mesh.positions[i][1] > *lim {
+            changed.push((i, *lim));
+        }
+    }
+    for (i, lim) in changed {
+        let p = &mut chunk.ground.positions[i];
+        if p[1] > lim {
+            p[1] = lim;
+            chunk.ground.normals[i] = [0.0, 1.0, 0.0];
+        }
+    }
 }
 
 /// Height point of one terrain-grid vertex, including the tunnel hill roof
@@ -1953,6 +2260,7 @@ fn build_terrain(
         chunk, alignment, features, dem, track, s0, s1, pads, waters, roads, &cols_s, &row_off,
         &weights, &grid,
     );
+    lower_folded_ground_mesh(chunk, alignment, track, s0, s1);
 }
 
 /// Close the terrain grid into a solid sheet: add a deep perimeter skirt and
@@ -2252,7 +2560,12 @@ fn build_rail_ground_ribbons(
             // of building a raised strip or cut face over ground it has no
             // samples for.
             let lat_here = route_profile_at(alignment, *p).1;
-            if lat_here + outer > TERRAIN_HALF_WIDTH_M - 2.0 {
+            // A strip that reaches the driven route's flat formation would lay
+            // a second ground sheet over the ballast area, so leave that rail
+            // to the coarse grid, which keeps the route formation flat.
+            if outer + RAIL_FORMATION_HALF_W + 0.5 > lat_here
+                || lat_here + outer > TERRAIN_HALF_WIDTH_M - 2.0
+            {
                 if samples.len() >= 2 {
                     runs.push(std::mem::take(&mut samples));
                 } else {
@@ -5253,7 +5566,7 @@ fn building_clears_tracks(
     let centre = centroid(&pts);
     let mut test = |p: Vec2| -> bool {
         let d = clearance::track_lateral_distance(alignment, &features.rails, p);
-        if d < clearance::clearance_half_width() + 1.0 {
+        if d < RAIL_FORMATION_HALF_W + 1.0 {
             return false;
         }
         let (s, lat, _) = clearance::nearest_lateral(alignment, p);
@@ -14572,45 +14885,95 @@ mod tests {
     }
 
     #[test]
-    fn ground_between_parallel_links_joins_smoothly_without_a_flat_slab() {
-        // Two parallel links 8 m apart on a cross slope. At the midpoint the
-        // natural ground is level with the mean of the two beds; the old
-        // nearest-track fit picked one flat bed and left a raised slab.
+    fn ground_between_parallel_links_joins_smoothly_without_a_raised_slab() {
+        // Two parallel links 8 m apart on a cross slope. Each has a 5 m flat
+        // formation, so the formations meet in the gap. The ground there is
+        // the mean of the two beds: no sharp step and no raised slab.
         let natural = 10.0f32;
         let slope = 0.10f32; // 10 % across the gap
         let half_gap = 4.0f32;
-        let fits = [
-            (half_gap, natural - slope * half_gap),
-            (half_gap, natural + slope * half_gap),
-        ];
+        let bed_low = natural - slope * half_gap;
+        let bed_high = natural + slope * half_gap;
+        let fits = [(half_gap, bed_low), (half_gap, bed_high)];
         let g = blend_rail_benches(natural, &fits);
         assert!(
             (g - natural).abs() < 0.02,
-            "no flat slab above the ground between parallel links: {g} vs {natural}"
+            "no raised slab above the ground between parallel links: {g} vs {natural}"
         );
         // Across the gap the blended surface is smooth, with no sharp step,
-        // and never rises as a flat plateau above the natural cross slope.
-        let eval = |t: f32| {
-            let n = natural + slope * t;
-            blend_rail_benches(
-                n,
-                &[
-                    (half_gap + t, natural - slope * half_gap),
-                    (half_gap - t, natural + slope * half_gap),
-                ],
-            )
-        };
-        let mut prev = eval(-half_gap);
+        // and never rises above the higher formation. A later pass keeps the
+        // ground at the lower bed where two formations overlap.
+        let mut prev = blend_rail_benches(
+            natural + slope * -half_gap,
+            &[(0.0, bed_low), (2.0 * half_gap, bed_high)],
+        );
         for step in 1..=80 {
             let t = -half_gap + 0.1 * step as f32;
             let n = natural + slope * t;
-            let cur = eval(t);
+            let cur = blend_rail_benches(n, &[(half_gap + t, bed_low), (half_gap - t, bed_high)]);
             assert!((cur - prev).abs() < 0.15, "ground step between links");
-            assert!(
-                cur <= n + 0.1,
-                "flat slab above the ground between links: {cur} vs {n}"
-            );
+            assert!(cur <= bed_high + 0.01, "raised slab above a formation");
             prev = cur;
+        }
+    }
+
+    #[test]
+    fn pad_and_road_beside_the_line_cannot_raise_the_track_formation() {
+        let (alignment, track, _dem, _features) = sample_alignment();
+        let mut dem = DemCache::new();
+        let shift = frame_shift(&alignment, &track, 300.0);
+        let local_at = |lat: f32| Vec2::new(lat, 300.0);
+        let bed = terrain_height(&alignment, &mut dem, local_at(0.0));
+        // A high building pad just outside the old clearance, with a footprint
+        // at lateral 8..14 m and an apron that reaches toward the track.
+        let outline_local = vec![
+            Vec2::new(8.0, 294.0),
+            Vec2::new(14.0, 294.0),
+            Vec2::new(14.0, 306.0),
+            Vec2::new(8.0, 306.0),
+        ];
+        let outline: Vec<Vec2> = outline_local.iter().map(|p| *p + shift).collect();
+        let pad = BuildingPad {
+            outline,
+            holes: Vec::new(),
+            bbox: (
+                8.0 + shift.x,
+                294.0 + shift.y,
+                14.0 + shift.x,
+                306.0 + shift.y,
+            ),
+            y: bed + 6.0,
+        };
+        // A parallel road shelf at lateral 7 m whose target is 3 m above bed.
+        let road = RoadBed {
+            road_index: 0,
+            q: vec![Vec2::new(7.0, 270.0), Vec2::new(7.0, 330.0)],
+            y: vec![bed + 3.0, bed + 3.0],
+            bbox: (4.0, 270.0, 10.0, 330.0),
+            hw: 3.0,
+            bridge: false,
+            cutting: false,
+            embankment: false,
+            crossing: None,
+        };
+        let roads = [road];
+        let half = clearance::clearance_half_width();
+        for lat in [-half, -2.0, -1.0, 0.0, 1.0, 2.0, half] {
+            let p = local_at(lat) + shift;
+            let g = ground_surface_with_roads(
+                &alignment,
+                &mut dem,
+                &[],
+                &[pad.clone()],
+                &[],
+                p,
+                shift,
+                &roads,
+            );
+            assert!(
+                (g - bed).abs() < 1e-3,
+                "formation at lateral {lat} must stay at bed {bed}, got {g}"
+            );
         }
     }
 

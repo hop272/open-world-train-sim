@@ -19,7 +19,8 @@ use super::route_build::{
 use super::track_look::bed_from_rail_top;
 use super::world::{
     BALLAST_DEPTH_M, BALLAST_HALF_W, CONTACT_WIRE_HEIGHT_M, MESSENGER_WIRE_HEIGHT_M, OwFeatures,
-    RAIL_HALF_SPACING_M, SLEEPER_LEN_M, SLEEPER_SPACING_M, TERRAIN_HALF_WIDTH_M,
+    RAIL_FORMATION_HALF_W, RAIL_HALF_SPACING_M, SLEEPER_LEN_M, SLEEPER_SPACING_M,
+    TERRAIN_HALF_WIDTH_M,
 };
 use crate::route::TrackPath;
 
@@ -545,7 +546,11 @@ pub(crate) fn terrain_height(alignment: &Alignment, dem: &mut DemCache, p: Vec2)
             best = (d, ya + (yb - ya) * t, sa + (sb - sa) * t);
         }
     }
-    let (d, rail, s) = best;
+    let (d, _linear_rail, s) = best;
+    // The track path and ballast use the smooth (cubic) rail profile. The
+    // terrain must use the same profile, not a straight line between coarse
+    // alignment samples, or the ground rises over the rails on a sag curve.
+    let rail = alignment.local_at(s.clamp(0.0, alignment.length_m)).1;
     let raw = raw_ground_at(alignment, dem, p, ll, Some(best_i));
     // Structures from the OSM tags. On a bridge the ground stays as the DEM
     // says, so the deck spans the valley and no embankment cone fills it. A
@@ -556,7 +561,7 @@ pub(crate) fn terrain_height(alignment: &Alignment, dem: &mut DemCache, p: Vec2)
     // open approaches to a tunnel are cut steeply back to the portal face.
     let mut slope_div = 2.4f32;
     let mut min_width = 10.0f32;
-    let mut flat_half = 4.2f32;
+    let mut flat_half = RAIL_FORMATION_HALF_W;
     if let Some(st) = alignment.structure_at(s) {
         match st.kind {
             AlignStructureKind::Bridge => return raw,
@@ -575,12 +580,12 @@ pub(crate) fn terrain_height(alignment: &Alignment, dem: &mut DemCache, p: Vec2)
             AlignStructureKind::Cutting => {
                 slope_div = 2.6;
                 min_width = 10.0;
-                flat_half = 4.2;
+                flat_half = RAIL_FORMATION_HALF_W;
             }
             AlignStructureKind::Embankment => {
                 slope_div = 2.6;
                 min_width = 10.0;
-                flat_half = 4.2;
+                flat_half = RAIL_FORMATION_HALF_W;
             }
         }
     }
@@ -604,7 +609,7 @@ pub(crate) fn terrain_height(alignment: &Alignment, dem: &mut DemCache, p: Vec2)
             let near = (1.0 - gap / 45.0).clamp(0.0, 1.0);
             slope_div = 2.6;
             min_width = 10.0;
-            flat_half = flat_half.max(4.2 + 1.3 * near);
+            flat_half = flat_half.max(RAIL_FORMATION_HALF_W + 1.3 * near);
         }
     }
     // Top of the trackbed soil, just below the ballast.
