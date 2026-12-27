@@ -2,7 +2,7 @@
 // path with two leaf-specific tweaks: a low specular reflectance keeps a
 // thin card edge-on from mirroring the whole sky, and a little of the leaf
 // colour is kept as diffuse translucency so shaded crowns stay green. The
-// material roughness, normal map, shadows and distance fade stay active.
+// material roughness, normal map and shadows stay active.
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_fragment::pbr_input_from_standard_material,
@@ -13,6 +13,8 @@ import bevy_pbr::render::{
 
 // Live weather: x = settled snow cover, y = rain wetness.
 @group(3) @binding(102) var<uniform> ow_weather: vec4<f32>;
+// Season: x winter, y autumn, z spring, w material response.
+@group(3) @binding(103) var<uniform> ow_season: vec4<f32>;
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
@@ -58,12 +60,22 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // roofs; it is not mixed into the leaf card, where it turned every tuft
     // into a pale blue-white cap.
     leaf *= 1.0 - 0.22 * clamp(ow_weather.y, 0.0, 1.0);
+    // Season colour: fresh yellow-green in spring, full green in summer,
+    // gold and russet in autumn, and muted olive in winter. A slow spatial
+    // wave lets some trees turn earlier than their neighbours.
+    let season_wave = sin(in.world_position.x * 0.31 + in.world_position.z * 0.47) * 0.5 + 0.5;
+    var season_col = mix(vec3<f32>(1.0), vec3<f32>(1.10, 1.04, 0.82), clamp(ow_season.z, 0.0, 1.0) * 0.85);
+    season_col = mix(season_col, vec3<f32>(1.24, 0.93, 0.44), clamp(ow_season.y, 0.0, 1.0) * (0.50 + 0.40 * season_wave));
+    season_col = mix(season_col, vec3<f32>(0.84, 0.80, 0.68), clamp(ow_season.x, 0.0, 1.0) * 0.85);
+    leaf *= mix(vec3<f32>(1.0), season_col, clamp(ow_season.w, 0.0, 1.0));
     let lit = apply_pbr_lighting(pbr_input);
     // `lit` already contains the sun and sky radiance on the leaf colour, so
     // keep the added translucency modest. Scale down instead of clamping the
     // channels one by one: a per-channel clamp pushes a sunlit leaf to flat
     // white, which is what made the moor look covered in pale patches.
-    var colour = lit.rgb * 0.80 + leaf * 0.42;
+    // Thin leaf tips scatter a little more sun through the card than dense
+    // inner foliage, so the translucency follows the same spatial wave.
+    var colour = lit.rgb * 0.80 + leaf * (0.38 + 0.08 * season_wave);
     let peak = max(colour.r, max(colour.g, colour.b));
     colour *= min(1.0, 0.72 / max(peak, 0.0001));
     var out: FragmentOutput;

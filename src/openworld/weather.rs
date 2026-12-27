@@ -1861,14 +1861,20 @@ fn push_weather_materials(
     let blow_angle = -(q_dir.to_radians() + std::f32::consts::FRAC_PI_2);
     let speed_scale = (0.75 + wind_level * 0.05).clamp(0.6, 1.8);
     let params = Vec4::new(q_snow, q_wet, q_fog, q_strength);
+    let season = season_amounts();
     for (handle, base) in [
         (&mats.foliage_broad, super::materials::WIND_BROADLEAF),
         (&mats.foliage_conifer, super::materials::WIND_CONIFER),
         (&mats.bush, super::materials::WIND_BUSH),
         (&mats.grass, super::materials::WIND_GRASS),
+        (&mats.flowers, super::materials::WIND_FLOWER),
+        (&mats.reeds, super::materials::WIND_REED),
     ] {
         if let Some(mut m) = foliage_mats.get_mut(handle) {
             m.extension.weather = params;
+            m.extension.season.x = season.x;
+            m.extension.season.y = season.y;
+            m.extension.season.z = season.z;
             m.extension.wind = Vec4::new(
                 base.x * speed_scale,
                 base.y * q_strength,
@@ -1879,6 +1885,21 @@ fn push_weather_materials(
     }
     // Wet sheen and snow on ballast, platforms, roofs, metal and rail heads.
     super::materials::apply_surface_weather(standard_mats, mats, q_wet, q_snow);
+}
+
+/// Season amounts from the day of year: x winter, y autumn, z spring.
+/// Each is 0 out of season and 1 at its peak, smooth in between. The proof
+/// date hook `OW_TIME` sets the day; otherwise the real UTC date is used.
+fn season_amounts() -> Vec4 {
+    let doy = parse_ow_time_env()
+        .map(|(d, _)| d)
+        .unwrap_or_else(|| utc_doy_hour(unix_now()).0);
+    let wave = |peak: f32| ((doy - peak) / 365.0 * std::f32::consts::TAU).cos();
+    let ramp = |x: f32| smooth(((x - 0.5) / 0.4).clamp(0.0, 1.0));
+    let winter = ramp(-wave(200.0));
+    let autumn = ramp(wave(290.0));
+    let spring = ramp(wave(110.0));
+    Vec4::new(winter, autumn, spring, 0.0)
 }
 
 /// Seed the shared materials from the resolved time and weather before the

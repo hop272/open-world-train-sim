@@ -83,6 +83,10 @@ pub struct OwWindExt {
     /// x = settled snow cover, y = rain wetness, z = fog, w = falling snow.
     #[uniform(102)]
     pub weather: Vec4,
+    /// x = winter amount, y = autumn amount, z = spring amount,
+    /// w = how strongly this material follows the seasonal colour.
+    #[uniform(103)]
+    pub season: Vec4,
 }
 
 impl MaterialExtension for OwWindExt {
@@ -120,6 +124,8 @@ pub fn wind_clock(
         &materials.foliage_conifer,
         &materials.bush,
         &materials.grass,
+        &materials.flowers,
+        &materials.reeds,
     ] {
         if let Some(mut m) = foliage.get_mut(handle) {
             m.extension.clock.x = now;
@@ -132,18 +138,23 @@ pub const WIND_BROADLEAF: Vec4 = Vec4::new(0.75, 0.22, 0.035, 0.62);
 pub const WIND_CONIFER: Vec4 = Vec4::new(0.60, 0.16, 0.025, 0.62);
 pub const WIND_BUSH: Vec4 = Vec4::new(1.25, 0.09, 0.02, 0.62);
 pub const WIND_GRASS: Vec4 = Vec4::new(2.30, 0.11, 0.03, 0.62);
+pub const WIND_FLOWER: Vec4 = Vec4::new(2.55, 0.10, 0.03, 0.62);
+pub const WIND_REED: Vec4 = Vec4::new(1.65, 0.15, 0.03, 0.62);
 /// Muted natural greens for the leaf cards. The old tints plus the doubled
 /// leaf term in the shader clipped sunlit grass and conifer tips to white.
 pub const FOLIAGE_BROADLEAF_TINT: [f32; 3] = [0.46, 0.62, 0.32];
 pub const FOLIAGE_CONIFER_TINT: [f32; 3] = [0.34, 0.50, 0.32];
 pub const FOLIAGE_BUSH_TINT: [f32; 3] = [0.38, 0.53, 0.27];
 pub const FOLIAGE_GRASS_TINT: [f32; 3] = [0.32, 0.44, 0.22];
+pub const FOLIAGE_FLOWER_TINT: [f32; 3] = [0.64, 0.66, 0.54];
+pub const FOLIAGE_REED_TINT: [f32; 3] = [0.42, 0.50, 0.30];
 
 fn foliage_material(
     card: Handle<Image>,
     wind: Vec4,
     tint: [f32; 3],
     roughness: f32,
+    season_response: f32,
 ) -> OwFoliageMaterial {
     ExtendedMaterial {
         base: StandardMaterial {
@@ -164,6 +175,7 @@ fn foliage_material(
             wind,
             clock: Vec4::ZERO,
             weather: Vec4::ZERO,
+            season: Vec4::new(0.0, 0.0, 0.0, season_response),
         },
     }
 }
@@ -422,6 +434,8 @@ pub struct OwMaterials {
     pub foliage_conifer: Handle<OwFoliageMaterial>,
     pub bush: Handle<OwFoliageMaterial>,
     pub grass: Handle<OwFoliageMaterial>,
+    pub flowers: Handle<OwFoliageMaterial>,
+    pub reeds: Handle<OwFoliageMaterial>,
     pub surfaces: Vec<Handle<StandardMaterial>>,
     pub water: Handle<super::water::OwWaterMaterial>,
     /// Reflective glass for building windows (ray-traced reflection).
@@ -493,27 +507,28 @@ pub fn create_materials(
         },
     });
 
-    // Vegetation cards.
+    // Vegetation cards. Broadleaf trees, bushes and hedges share the branch
+    // spray card; conifers use the needle spray card and their own green.
     out.foliage_broad = foliage_mats.add(foliage_material(
         textures.foliage_broad.clone(),
         WIND_BROADLEAF,
         FOLIAGE_BROADLEAF_TINT,
         0.82,
+        1.0,
     ));
-    // The conifer sprays use the broadleaf leaf card. Under the foliage
-    // material the old conifer card rendered pale grey-blue in the field
-    // (proof shots), while the same card in true green reads as a conifer.
     out.foliage_conifer = foliage_mats.add(foliage_material(
-        textures.foliage_broad.clone(),
+        textures.foliage_conifer.clone(),
         WIND_CONIFER,
         FOLIAGE_CONIFER_TINT,
         0.84,
+        0.30,
     ));
     out.bush = foliage_mats.add(foliage_material(
         textures.foliage_broad.clone(),
         WIND_BUSH,
         FOLIAGE_BUSH_TINT,
         0.84,
+        0.72,
     ));
     out.grass = foliage_mats.add(foliage_material(
         textures.grass_card.clone(),
@@ -522,6 +537,21 @@ pub fn create_materials(
         // lineside grass instead of pale specks on the ground.
         FOLIAGE_GRASS_TINT,
         0.86,
+        0.55,
+    ));
+    out.flowers = foliage_mats.add(foliage_material(
+        textures.flower_card.clone(),
+        WIND_FLOWER,
+        FOLIAGE_FLOWER_TINT,
+        0.88,
+        0.60,
+    ));
+    out.reeds = foliage_mats.add(foliage_material(
+        textures.reed_card.clone(),
+        WIND_REED,
+        FOLIAGE_REED_TINT,
+        0.86,
+        0.72,
     ));
 
     // Solid surfaces.

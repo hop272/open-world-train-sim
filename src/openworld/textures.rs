@@ -54,10 +54,13 @@ pub struct TexSet {
 #[derive(Resource, Default, Clone)]
 pub struct OwTextures {
     pub sets: HashMap<&'static str, TexSet>,
-    /// Our own alpha cards for broadleaf, conifer and grass tufts.
+    /// Our own alpha cards for broadleaf, conifer, grass tufts, wildflowers
+    /// and waterside reeds.
     pub foliage_broad: Handle<Image>,
     pub foliage_conifer: Handle<Image>,
     pub grass_card: Handle<Image>,
+    pub flower_card: Handle<Image>,
+    pub reed_card: Handle<Image>,
     /// Our own tileable ripple normal map for water and glass.
     pub water_normal: Handle<Image>,
     /// Every texture that needs a mip chain and anisotropic sampling.
@@ -141,6 +144,8 @@ impl OwTextures {
         out.foliage_broad = add_card(images, "foliage_broad");
         out.foliage_conifer = add_card(images, "foliage_conifer");
         out.grass_card = add_card(images, "grass_card");
+        out.flower_card = add_card(images, "flower_card");
+        out.reed_card = add_card(images, "reed_card");
         out.all = all;
         out.water_normal = water_normal;
         out
@@ -357,6 +362,8 @@ pub fn finish_ow_texture_mips(
             &textures.foliage_broad,
             &textures.foliage_conifer,
             &textures.grass_card,
+            &textures.flower_card,
+            &textures.reed_card,
         ];
         let mut ready = 0;
         for (idx, handle) in cards.iter().enumerate() {
@@ -373,7 +380,7 @@ pub fn finish_ow_texture_mips(
                 }
             }
         }
-        if ready == 3 {
+        if ready == 5 {
             *bled = true;
         }
     }

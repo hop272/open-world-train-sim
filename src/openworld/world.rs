@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use super::builder::{Receiver as RtReceiver, build_photo_chunk};
 use super::clearance;
-use super::corridor::{CorridorData, TreeKind};
+use super::corridor::{CorridorData, TreeKind, TreeSpecies};
 use super::corridor_stream::{
     CORRIDOR_CACHE_VERSION, CORRIDOR_CHUNK_LEN_M, CORRIDOR_HALF_WIDTH_M, CORRIDOR_SOURCE_OVERPASS,
     ChunkFetchOutcome, CorridorChunkSpec, fetch_corridor_reply, load_corridor_chunk_cached,
@@ -715,8 +715,27 @@ pub struct OwArea {
 pub struct OwTree {
     pub pos: Vec2,
     pub kind: super::corridor::TreeKind,
+    pub species: super::corridor::TreeSpecies,
     pub height: f32,
     pub s: f32,
+}
+
+/// Typical UK height in metres for a species whose OpenStreetMap node has no
+/// `height` tag. `seed` is 0..1 so trees of one species still vary.
+fn default_tree_height(kind: TreeKind, species: TreeSpecies, seed: f32) -> f32 {
+    let (lo, hi) = match (species, kind) {
+        (TreeSpecies::Oak, _) => (13.0, 20.0),
+        (TreeSpecies::Ash, _) => (14.0, 22.0),
+        (TreeSpecies::Beech, _) => (15.0, 24.0),
+        (TreeSpecies::Birch, _) => (8.0, 14.0),
+        (TreeSpecies::ScotsPine, _) => (13.0, 20.0),
+        (TreeSpecies::Willow, _) => (7.0, 13.0),
+        (TreeSpecies::Sycamore, _) => (14.0, 22.0),
+        (TreeSpecies::OtherConifer, _) => (12.0, 21.0),
+        (TreeSpecies::Unknown, TreeKind::Conifer) => (13.0, 21.0),
+        (TreeSpecies::Unknown, _) => (9.0, 16.0),
+    };
+    lo + (hi - lo) * seed.clamp(0.0, 1.0)
 }
 
 #[derive(Debug, Clone)]
@@ -2135,6 +2154,8 @@ enum PieceKind {
     Conifer,
     Bush,
     Grass,
+    Flower,
+    Reed,
     Water,
 }
 
@@ -2555,6 +2576,8 @@ fn build_chunk_off_thread(inputs: &ChunkInputs, dem: &mut DemCache, job: &ChunkJ
         (chunk.broad, PieceKind::Broad, "broad"),
         (chunk.conifer, PieceKind::Conifer, "conifer"),
         (chunk.bush, PieceKind::Bush, "bush"),
+        (chunk.flowers, PieceKind::Flower, "flower"),
+        (chunk.reeds, PieceKind::Reed, "reed"),
     ] {
         let probe = photo_mesh_probe(
             &proof_sources,
@@ -2570,10 +2593,11 @@ fn build_chunk_off_thread(inputs: &ChunkInputs, dem: &mut DemCache, job: &ChunkJ
             false,
         );
         if let Some(mesh) = buf.into_mesh(false) {
+            let shadow = !matches!(kind, PieceKind::Flower | PieceKind::Reed);
             pieces.push(InstallPiece {
                 kind,
                 mesh,
-                shadow: true,
+                shadow,
                 probe,
             });
         }
@@ -2766,6 +2790,26 @@ fn spawn_chunk_piece(
             .spawn((
                 Mesh3d(mesh),
                 MeshMaterial3d(mats.grass.clone()),
+                Transform::IDENTITY,
+                NotShadowCaster,
+                OwChunk(idx),
+                SessionEntity,
+            ))
+            .id(),
+        PieceKind::Flower => commands
+            .spawn((
+                Mesh3d(mesh),
+                MeshMaterial3d(mats.flowers.clone()),
+                Transform::IDENTITY,
+                NotShadowCaster,
+                OwChunk(idx),
+                SessionEntity,
+            ))
+            .id(),
+        PieceKind::Reed => commands
+            .spawn((
+                Mesh3d(mesh),
+                MeshMaterial3d(mats.reeds.clone()),
                 Transform::IDENTITY,
                 NotShadowCaster,
                 OwChunk(idx),
@@ -6597,7 +6641,13 @@ fn project_features_indexed(
         if !route_index.is_near(l, FEATURE_RANGE_M) {
             continue;
         }
-        let height = t.height_m.unwrap_or(11.0).clamp(3.0, 30.0);
+        let seed = ((l.x * 12.9898 + l.y * 78.233).sin() * 43758.5453)
+            .fract()
+            .abs();
+        let height = t
+            .height_m
+            .unwrap_or_else(|| default_tree_height(t.kind, t.species, seed))
+            .clamp(3.0, 30.0);
         // A tree whose crown would enter the track clearance zone is left
         // out: nothing stands in the track area or on the ballast.
         if clearance::track_lateral_distance(alignment, &rails, l)
@@ -6608,6 +6658,7 @@ fn project_features_indexed(
         out.trees.push(OwTree {
             pos: l,
             kind: t.kind,
+            species: t.species,
             height,
             s: nearest_s_index(&route_index, l),
         });
@@ -6635,6 +6686,7 @@ fn project_features_indexed(
                 out.trees.push(OwTree {
                     pos: p,
                     kind: super::corridor::TreeKind::Broadleaf,
+                    species: TreeSpecies::Unknown,
                     height: 9.0,
                     s: nearest_s_index(&route_index, p),
                 });
@@ -7378,6 +7430,8 @@ fn spawn_chunk(
         (chunk.broad, mats.foliage_broad.clone(), "broad"),
         (chunk.conifer, mats.foliage_conifer.clone(), "conifer"),
         (chunk.bush, mats.bush.clone(), "bush"),
+        (chunk.flowers, mats.flowers.clone(), "flower"),
+        (chunk.reeds, mats.reeds.clone(), "reed"),
     ] {
         let probe = photo_mesh_probe(
             &proof_sources,
@@ -7396,13 +7450,16 @@ fn spawn_chunk(
             continue;
         };
         log_probe(probe);
-        commands.spawn((
+        let mut entity = commands.spawn((
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(material),
             Transform::IDENTITY,
             OwChunk(idx),
             SessionEntity,
         ));
+        if matches!(name, "flower" | "reed") {
+            entity.insert(NotShadowCaster);
+        }
     }
     let grass_probe = photo_mesh_probe(
         &proof_sources,
@@ -9400,12 +9457,14 @@ mod stream_tests {
             OwTree {
                 pos: Vec2::ZERO,
                 kind: TreeKind::Broadleaf,
+                species: TreeSpecies::Unknown,
                 height: 8.0,
                 s: 100.0,
             },
             OwTree {
                 pos: Vec2::X,
                 kind: TreeKind::Broadleaf,
+                species: TreeSpecies::Unknown,
                 height: 8.0,
                 s: 1_500.0,
             },
@@ -10471,6 +10530,7 @@ mod stream_tests {
                             + Vec2::new(right.x, right.z) * 18.0,
                     ),
                     kind: super::super::corridor::TreeKind::Broadleaf,
+                    species: super::super::corridor::TreeSpecies::Unknown,
                     height_m: Some(12.0),
                 }
             })
