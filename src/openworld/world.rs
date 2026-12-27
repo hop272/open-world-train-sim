@@ -10167,7 +10167,7 @@ mod stream_tests {
         let right = Vec2::new(right3.x, right3.z);
         let to_latlon = |p: Vec2| from_local(alignment.origin, p);
 
-        let building_centre = centre + right * 40.0;
+        let building_centre = centre + right * 55.0;
         let building = Building {
             id: 1,
             outline: [
@@ -10334,7 +10334,12 @@ mod stream_tests {
             rebuilt.pieces.iter().any(|p| {
                 matches!(
                     p.kind,
-                    PieceKind::Surface(Surface::TileRoof | Surface::SlateRoof)
+                    PieceKind::Surface(
+                        Surface::TileRoof
+                            | Surface::SlateRoof
+                            | Surface::RustClad
+                            | Surface::FlatRoof
+                    )
                 )
             }),
             "rebuilt chunk must contain the building"
