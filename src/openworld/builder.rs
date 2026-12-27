@@ -3833,15 +3833,66 @@ fn s_in_intervals(s: f32, intervals: &[(f32, f32)], margin: f32) -> bool {
 /// other running line on the platform side. Returns None when the strip is
 /// too narrow to fit. All checks are made on the curve at the point nearest
 /// the platform edge, not on a straight chord approximation.
+/// Rails beside the driven line only. The OSM rail of the driven line itself
+/// can sit a little to one side of the NWR or OS alignment; it is the same
+/// track and must never block its own platform.
+fn rails_off_driven_line<'a>(
+    alignment: &Alignment,
+    rails: &'a [super::world::OwRail],
+) -> Vec<&'a super::world::OwRail> {
+    const DRIVEN_LINE_M: f32 = 2.0;
+    rails
+        .iter()
+        .filter(|rail| {
+            if rail.points.len() < 2 {
+                return false;
+            }
+            let step = (rail.points.len() / 8).max(1);
+            let mut near = 0usize;
+            let mut total = 0usize;
+            for p in rail.points.iter().step_by(step) {
+                total += 1;
+                if clearance::lateral_distance(alignment, *p) < DRIVEN_LINE_M {
+                    near += 1;
+                }
+            }
+            near * 2 < total
+        })
+        .collect()
+}
+
+fn other_track_distance_to(rails: &[&super::world::OwRail], p: Vec2) -> f32 {
+    let mut best = f32::INFINITY;
+    for rail in rails {
+        if rail.points.len() < 2 {
+            continue;
+        }
+        for w in rail.points.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let ab = b - a;
+            let l2 = ab.length_squared();
+            let t = if l2 > 1e-9 {
+                ((p - a).dot(ab) / l2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            best = best.min(p.distance(a + ab * t));
+        }
+    }
+    best
+}
+
 fn platform_outer_at(
     alignment: &Alignment,
     features: &OwFeatures,
+    other_rails: &[&super::world::OwRail],
     track: &TrackPath,
     s: f32,
     side: f32,
     inner: f32,
     outer_pref: f32,
 ) -> Option<f32> {
+    let _ = features;
     let len = alignment.length_m;
     let s = s.clamp(0.0, len);
     let smp = track.sample(s);
@@ -3853,11 +3904,11 @@ fn platform_outer_at(
     if clearance::lateral_distance(alignment, inner_p) + 1e-3 < req {
         return None;
     }
-    if clearance::other_track_distance(&features.rails, inner_p) + 1e-3 < req {
+    if other_track_distance_to(other_rails, inner_p) + 1e-3 < req {
         return None;
     }
     let mut outer = outer_pref;
-    for rail in &features.rails {
+    for rail in other_rails {
         if rail.points.len() < 2 {
             continue;
         }
@@ -3878,7 +3929,7 @@ fn platform_outer_at(
             return None;
         }
         let outer_p = centre + right * outer - shift;
-        let d = clearance::other_track_distance(&features.rails, outer_p);
+        let d = other_track_distance_to(other_rails, outer_p);
         if d + 1e-3 >= req {
             break;
         }
@@ -3888,7 +3939,7 @@ fn platform_outer_at(
         return None;
     }
     let outer_p = centre + right * outer - shift;
-    if clearance::other_track_distance(&features.rails, outer_p) + 1e-3 < req {
+    if other_track_distance_to(other_rails, outer_p) + 1e-3 < req {
         return None;
     }
     Some(outer)
@@ -3897,6 +3948,7 @@ fn platform_outer_at(
 fn platform_safe_spans(
     alignment: &Alignment,
     features: &OwFeatures,
+    other_rails: &[&super::world::OwRail],
     track: &TrackPath,
     s0: f32,
     s1: f32,
@@ -3918,7 +3970,17 @@ fn platform_safe_spans(
     for k in 0..=n {
         let s = s0 + (s1 - s0) * k as f32 / n as f32;
         let valid = !s_in_intervals(s, &forbidden, 1.0)
-            && platform_outer_at(alignment, features, track, s, side, inner, outer).is_some();
+            && platform_outer_at(
+                alignment,
+                features,
+                other_rails,
+                track,
+                s,
+                side,
+                inner,
+                outer,
+            )
+            .is_some();
         if valid {
             if start.is_none() {
                 start = Some(s);
@@ -4007,6 +4069,7 @@ fn build_platforms(
     s1: f32,
 ) {
     let in_chunk = |s: f32, radius: f32| s + radius >= s0 - 1.0 && s - radius <= s1 + 1.0;
+    let other_rails = rails_off_driven_line(alignment, &features.rails);
     for pf in &features.platforms {
         if !in_chunk(pf.s, pf.radius + 10.0) {
             continue;
@@ -4014,11 +4077,30 @@ fn build_platforms(
         let Some((side, inner, outer, pf_s0, pf_s1)) = mapped_platform_strip(alignment, pf) else {
             continue;
         };
-        let spans =
-            platform_safe_spans(alignment, features, track, pf_s0, pf_s1, side, inner, outer);
+        let spans = platform_safe_spans(
+            alignment,
+            features,
+            &other_rails,
+            track,
+            pf_s0,
+            pf_s1,
+            side,
+            inner,
+            outer,
+        );
         for (a, b) in spans {
             emit_generated_platform(
-                chunk, alignment, dem, features, track, a, b, side, inner, outer,
+                chunk,
+                alignment,
+                dem,
+                features,
+                &other_rails,
+                track,
+                a,
+                b,
+                side,
+                inner,
+                outer,
             );
         }
     }
@@ -4033,6 +4115,7 @@ fn emit_generated_platform(
     alignment: &Alignment,
     dem: &mut DemCache,
     features: &OwFeatures,
+    other_rails: &[&super::world::OwRail],
     track: &TrackPath,
     s_lo: f32,
     s_hi: f32,
@@ -4051,8 +4134,17 @@ fn emit_generated_platform(
         let r = Vec2::new(smp.right().x, smp.right().z) * side;
         let c = Vec2::new(smp.position.x, smp.position.z);
         let pi = c + r * inner;
-        let outer_here =
-            platform_outer_at(alignment, features, track, sf, side, inner, outer).unwrap_or(outer);
+        let outer_here = platform_outer_at(
+            alignment,
+            features,
+            other_rails,
+            track,
+            sf,
+            side,
+            inner,
+            outer,
+        )
+        .unwrap_or(outer);
         let po = c + r * outer_here;
         let y = smp.position.y;
         let shift = frame_shift(alignment, track, sf);
@@ -4200,6 +4292,7 @@ fn build_stations(
     s1: f32,
 ) {
     let in_chunk = |s: f32, radius: f32| s + radius >= s0 - 1.0 && s - radius <= s1 + 1.0;
+    let other_rails = rails_off_driven_line(alignment, &features.rails);
     for st in &features.stations {
         if !in_chunk(st.s, st.radius + 20.0) {
             continue;
@@ -4236,14 +4329,38 @@ fn build_stations(
                 }
             }
         }
-        // A station with no mapped platforms gets a platform on its side,
-        // and a second one when another track runs along the far side.
+        // A station with no mapped platforms - or whose mapped platform
+        // ways cannot be built clear of the track - gets a platform on its
+        // side, and a second one when another track runs along the far side.
+        let mapped_platform_built = features.platforms.iter().any(|pf| {
+            if !(pf.s + pf.radius >= s_center - 160.0 && pf.s - pf.radius <= s_center + 160.0) {
+                return false;
+            }
+            let Some((pf_side, pf_inner, pf_outer, pf_s0, pf_s1)) =
+                mapped_platform_strip(alignment, pf)
+            else {
+                return false;
+            };
+            !platform_safe_spans(
+                alignment,
+                features,
+                &other_rails,
+                track,
+                pf_s0,
+                pf_s1,
+                pf_side,
+                pf_inner,
+                pf_outer,
+            )
+            .is_empty()
+        });
         let strip_inner = clearance::platform_edge_min_lateral();
         let strip_outer = strip_inner + PLATFORM_DEFAULT_WIDTH_M;
-        if !st.has_platform && s_hi > s_lo + 4.0 {
+        if (!st.has_platform || !mapped_platform_built) && s_hi > s_lo + 4.0 {
             let spans = platform_safe_spans(
                 alignment,
                 features,
+                &other_rails,
                 track,
                 s_lo,
                 s_hi,
@@ -4257,6 +4374,7 @@ fn build_stations(
                     alignment,
                     dem,
                     features,
+                    &other_rails,
                     track,
                     a,
                     b,
@@ -4269,6 +4387,7 @@ fn build_stations(
                 let spans = platform_safe_spans(
                     alignment,
                     features,
+                    &other_rails,
                     track,
                     s_lo,
                     s_hi,
@@ -4282,6 +4401,7 @@ fn build_stations(
                         alignment,
                         dem,
                         features,
+                        &other_rails,
                         track,
                         a,
                         b,

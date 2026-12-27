@@ -29,7 +29,7 @@ pub const CORRIDOR_LOOKAHEAD_REF_SPEED_MPS: f32 = 62.6;
 /// Half width of the corridor fetched around each chunk, metres.
 pub const CORRIDOR_HALF_WIDTH_M: f32 = 380.0;
 /// Cache format version. Raise this when the stored data shape changes.
-pub const CORRIDOR_CACHE_VERSION: u32 = 1;
+pub const CORRIDOR_CACHE_VERSION: u32 = 2;
 /// Source name stored in the cache for OpenStreetMap Overpass replies.
 pub const CORRIDOR_SOURCE_OVERPASS: &str = "overpass";
 /// The train stops this far before the end of the contiguous fetched chunks.

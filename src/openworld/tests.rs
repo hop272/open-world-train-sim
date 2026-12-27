@@ -651,6 +651,151 @@ fn osm_station_in_source_becomes_a_world_station() {
 }
 
 #[test]
+fn british_osm_station_and_platform_tags_reach_plan_and_chunks_both_ways() {
+    use super::corridor::*;
+    use super::materials::Surface as SF;
+    let json = r#"{
+      "elements": [
+        {"type":"way","id":100,"tags":{"railway":"rail","gauge":"1435","electrified":"contact_line","usage":"main"},
+         "geometry":[{"lat":56.0000,"lon":-3.9500},{"lat":56.0030,"lon":-3.9500},{"lat":56.0060,"lon":-3.9500},{"lat":56.0110,"lon":-3.9500},{"lat":56.0120,"lon":-3.9500},{"lat":56.0180,"lon":-3.9500},{"lat":56.0200,"lon":-3.9500}]},
+        {"type":"node","id":201,"lat":56.0030,"lon":-3.9500,"tags":{"public_transport":"station","name":"Bridge of Allan"}},
+        {"type":"node","id":203,"lat":56.0180,"lon":-3.9500,"tags":{"railway":"station","public_transport":"station","name":"Dunblane"}},
+        {"type":"node","id":204,"lat":56.0070,"lon":-3.9500,"tags":{"public_transport":"station","amenity":"bus_station","name":"Bus Station"}},
+        {"type":"node","id":205,"lat":56.0080,"lon":-3.95005,"tags":{"public_transport":"platform","highway":"bus_stop","name":"Bus Stop"}},
+        {"type":"way","id":202,"tags":{"railway":"station","name":"Stirling"},
+         "geometry":[{"lat":56.0108,"lon":-3.9500},{"lat":56.0108,"lon":-3.9499},{"lat":56.0112,"lon":-3.9499},{"lat":56.0112,"lon":-3.9500},{"lat":56.0108,"lon":-3.9500}]},
+        {"type":"way","id":301,"tags":{"public_transport":"platform","ref":"1"},
+         "geometry":[{"lat":56.0026,"lon":-3.95016},{"lat":56.0026,"lon":-3.95008},{"lat":56.0034,"lon":-3.95008},{"lat":56.0034,"lon":-3.95016},{"lat":56.0026,"lon":-3.95016}]},
+        {"type":"way","id":302,"tags":{"railway":"platform","public_transport":"platform","ref":"2"},
+         "geometry":[{"lat":56.0026,"lon":-3.94992},{"lat":56.0026,"lon":-3.94984},{"lat":56.0034,"lon":-3.94984},{"lat":56.0034,"lon":-3.94992},{"lat":56.0026,"lon":-3.94992}]},
+        {"type":"way","id":303,"tags":{"public_transport":"platform","highway":"platform","ref":"1"},
+         "geometry":[{"lat":56.0106,"lon":-3.95016},{"lat":56.0106,"lon":-3.95008},{"lat":56.0114,"lon":-3.95008},{"lat":56.0114,"lon":-3.95016},{"lat":56.0106,"lon":-3.95016}]},
+        {"type":"way","id":304,"tags":{"railway":"platform","ref":"2"},
+         "geometry":[{"lat":56.0106,"lon":-3.94992},{"lat":56.0106,"lon":-3.94984},{"lat":56.0114,"lon":-3.94984},{"lat":56.0114,"lon":-3.94992},{"lat":56.0106,"lon":-3.94992}]},
+        {"type":"way","id":305,"tags":{"railway":"platform","public_transport":"platform","ref":"1"},
+         "geometry":[{"lat":56.0176,"lon":-3.95016},{"lat":56.0176,"lon":-3.95008},{"lat":56.0184,"lon":-3.95008},{"lat":56.0184,"lon":-3.95016},{"lat":56.0176,"lon":-3.95016}]},
+        {"type":"way","id":306,"tags":{"railway":"platform","public_transport":"platform","ref":"2"},
+         "geometry":[{"lat":56.0176,"lon":-3.94992},{"lat":56.0176,"lon":-3.94984},{"lat":56.0184,"lon":-3.94984},{"lat":56.0184,"lon":-3.94992},{"lat":56.0176,"lon":-3.94992}]}
+      ]}"#;
+    let bbox = Bbox::new(55.99, -3.97, 56.03, -3.93);
+    let corridor = parse_overpass_corridor(json, bbox).expect("corridor");
+    let station_names: Vec<String> = corridor
+        .rail
+        .stations
+        .iter()
+        .map(|st| st.name.clone())
+        .collect();
+    for name in ["Bridge of Allan", "Stirling", "Dunblane"] {
+        assert!(
+            station_names.iter().any(|n| n == name),
+            "corridor stations: {station_names:?}"
+        );
+    }
+    assert!(
+        !station_names.iter().any(|n| n == "Bus Station"),
+        "a bus station is not a railway station"
+    );
+    assert_eq!(
+        corridor.platforms.len(),
+        6,
+        "six rail platforms, no bus platform"
+    );
+
+    let rail = super::fetch::parse_overpass_rail(json, bbox).expect("rail");
+    let start = LatLon::new(56.0000, -3.9500);
+    let end = LatLon::new(56.0200, -3.9500);
+    for (from, to, from_name, to_name) in
+        [(start, end, "Start", "End"), (end, start, "End", "Start")]
+    {
+        let plan = plan_route(&rail, from, to, from_name, to_name).expect("plan");
+        for name in ["Bridge of Allan", "Stirling", "Dunblane"] {
+            assert!(
+                plan.stations.iter().any(|n| n == name),
+                "plan from {from_name} to {to_name} stations: {:?}",
+                plan.stations
+            );
+        }
+        assert!(!plan.stations.iter().any(|n| n == "Bus Station"));
+        let (alignment, track, mut dem) = {
+            let alignment = super::route_build::build_alignment(&plan, &corridor, |_| Ok(100.0))
+                .expect("alignment");
+            let track =
+                super::route_build::track_from_alignment(&alignment, "British corridor", "test")
+                    .expect("track");
+            (alignment, track, super::dem::DemCache::new())
+        };
+        for name in ["Bridge of Allan", "Stirling", "Dunblane"] {
+            assert!(
+                alignment.stations.iter().any(|(n, _)| n == name),
+                "alignment stations: {:?}",
+                alignment.stations
+            );
+        }
+        let features = super::world::project_features(&alignment, &corridor, &mut dem);
+        let has_surface = |chunk: &super::builder::PhotoChunk, surface: SF| {
+            chunk
+                .solid
+                .iter()
+                .any(|(s, m)| *s == surface && !m.positions.is_empty())
+        };
+        for name in ["Bridge of Allan", "Stirling", "Dunblane"] {
+            let st = features
+                .stations
+                .iter()
+                .find(|st| st.name == name)
+                .unwrap_or_else(|| panic!("{name} must reach the world features"));
+            assert!(st.has_platform, "{name} has mapped platform data");
+            let idx = (st.s / super::world::CHUNK_LEN_M).floor() as i32;
+            let s0 = idx as f32 * super::world::CHUNK_LEN_M;
+            let chunk = super::builder::build_photo_chunk(
+                &alignment,
+                &features,
+                &mut dem,
+                &track,
+                s0,
+                s0 + super::world::CHUNK_LEN_M,
+                crate::settings::Quality::Low,
+            );
+            assert!(
+                chunk.station_labels.iter().any(|l| l.name == name),
+                "{name} must be built in chunk {idx} (direction {from_name} to {to_name})"
+            );
+            assert!(
+                has_surface(&chunk, SF::PlatformTop),
+                "{name} must have a platform in chunk {idx}"
+            );
+        }
+        // Leaving the first station behind unloads it; projecting the cached
+        // corridor again when the train reverses brings it back.
+        let first = features
+            .stations
+            .iter()
+            .min_by(|a, b| a.s.total_cmp(&b.s))
+            .expect("stations")
+            .name
+            .clone();
+        let last = features
+            .stations
+            .iter()
+            .max_by(|a, b| a.s.total_cmp(&b.s))
+            .expect("stations")
+            .name
+            .clone();
+        let mut window = features.clone();
+        assert!(window.retain_s_window(0.0, 900.0));
+        assert!(window.stations.iter().any(|s| s.name == first));
+        assert!(!window.stations.iter().any(|s| s.name == last));
+        let returned = super::world::project_features(&alignment, &corridor, &mut dem);
+        for name in ["Bridge of Allan", "Stirling", "Dunblane"] {
+            assert!(
+                returned.stations.iter().any(|s| s.name == name),
+                "{name} must come back after the chunk reloads"
+            );
+        }
+    }
+}
+
+#[test]
 fn os_station_in_source_becomes_a_world_station_without_platform_data() {
     use super::corridor::CorridorData;
     use super::os::{OsCorridor, OsLine, OsStation, apply_os_to_corridor};
