@@ -67,6 +67,12 @@ fn vnoise(p: vec2<f32>) -> f32 {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
+// Height field for the rounded grass tufts sampled near the camera.
+fn grass_tuft_height(q: vec2<f32>) -> f32 {
+    return vnoise(q * vec2<f32>(18.0, 16.0) + vec2<f32>(2.0, 9.0)) * 0.6
+        + vnoise(q * vec2<f32>(46.0, 41.0) + vec2<f32>(8.0, 3.0)) * 0.4;
+}
+
 fn grade(alb: vec3<f32>) -> vec3<f32> {
     let l = dot(alb, vec3<f32>(0.299, 0.587, 0.114));
     let c = mix(vec3<f32>(l), alb, 1.05);
@@ -445,13 +451,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         bump_n += micro * 0.035 * lump;
         // Rounded grass tufts catch the light up close.
         let ge = 0.045;
-        let gh = |q: vec2<f32>| -> f32 {
-            return vnoise(q * vec2<f32>(18.0, 16.0) + vec2<f32>(2.0, 9.0)) * 0.6
-                + vnoise(q * vec2<f32>(46.0, 41.0) + vec2<f32>(8.0, 3.0)) * 0.4;
-        };
-        let gh0 = gh(world);
-        let gtx = (gh(world + vec2<f32>(ge, 0.0)) - gh0) / ge;
-        let gtz = (gh(world + vec2<f32>(0.0, ge)) - gh0) / ge;
+        let gh0 = grass_tuft_height(world);
+        let gtx = (grass_tuft_height(world + vec2<f32>(ge, 0.0)) - gh0) / ge;
+        let gtz = (grass_tuft_height(world + vec2<f32>(0.0, ge)) - gh0) / ge;
         bump_n += vec2<f32>(gtx, gtz) * 0.030 * very_near * green_frac;
     }
 

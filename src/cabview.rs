@@ -1049,7 +1049,10 @@ pub fn update_cab_view(
     if let Some(root3d) = cab.cab3d {
         if let Ok(mut transform) = cab3d_roots.get_mut(root3d) {
             // Use the same lead-car render frame as the cab camera so the
-            // interior never drifts away from the eye during a teleport.
+            // interior never drifts away from the eye during a teleport. The
+            // cab models and vehicle meshes share the rail-top root, so use
+            // the same root origin as `update_vehicle_transforms`: the frame
+            // reference point `position` sits REFERENCE_HEIGHT_M above it.
             if let Some(frame) = state
                 .runtime
                 .cars
@@ -1059,7 +1062,7 @@ pub fn update_cab_view(
                 let flat = Vec3::new(frame.forward.x, 0.0, frame.forward.z);
                 if flat.length_squared() > 1e-8 {
                     let forward = flat.normalize();
-                    transform.translation = frame.position;
+                    transform.translation = frame.root_origin();
                     transform.rotation = Quat::from_rotation_y(forward.x.atan2(forward.z));
                 } else {
                     let sample = track.sample((state.s_front - state.loco_center_offset).max(0.0));
