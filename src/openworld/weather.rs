@@ -47,8 +47,26 @@ pub const WEATHER_BLEND_SECS: f32 = 8.0;
 /// fog: a hill 3 km away keeps about three quarters of its contrast, so it
 /// fades gently instead of vanishing into a flat grey wall.
 pub const CLEAR_HAZE_DENSITY: f32 = 0.00018;
+/// Distance from the camera where the streamed-scenery haze fade starts, in
+/// metres. Everything nearer keeps its full colour.
+pub const SCENERY_HAZE_START_M: f32 = 750.0;
+/// Distance from the camera where streamed scenery is fully in the haze, in
+/// metres. Chunks are prefetched far enough ahead and kept far enough behind
+/// that they are fully hazed before they appear or are pruned.
+pub const SCENERY_HAZE_END_M: f32 = 1050.0;
 /// How far the player must move before a new location is fetched, in metres.
 pub const LOCATION_REFRESH_M: f64 = 15_000.0;
+
+/// Linear haze fade range for Open World, in metres from the camera. Clear air
+/// uses the streamed-scenery fade (near scenery clear, far scenery fully in
+/// haze before a chunk is added or pruned). Poor visibility pulls the fade in
+/// so the reported visibility still closes the view down.
+pub fn openworld_fog_range(visibility_m: f32) -> (f32, f32) {
+    let vis = visibility_m.clamp(40.0, 40_000.0);
+    let end = vis.min(SCENERY_HAZE_END_M);
+    let start = (vis * 0.4).min(SCENERY_HAZE_START_M).min(end);
+    (start, end)
+}
 
 /// Weather type, chosen from the Open-Meteo WMO weather code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1319,8 +1337,8 @@ pub fn weather_look(base: SkyLook, w: &WeatherState) -> WeatherLook {
     horizon = horizon.lerp(snow_hor, snow * 0.55);
     zenith = zenith.lerp(snow_zen, snow * 0.5);
 
-    // Fog distance from visibility. Exponential squared fog: transmittance
-    // falls to about 5 percent at the reported visibility.
+    // Fog distance from visibility. Kept for the weather look tests; Open
+    // World renders a linear haze fade via openworld_fog_range.
     let vis = w.visibility_m.clamp(40.0, 40_000.0);
     let vis_density = 1.75 / vis;
     let mut fog_density = vis_density.max(CLEAR_HAZE_DENSITY);
@@ -2382,6 +2400,20 @@ mod tests {
         // contrast, but far ridges do fade.
         let t3 = (-(CLEAR_HAZE_DENSITY * 3_000.0).powi(2)).exp();
         assert!(t3 > 0.65 && t3 < 0.90, "3 km clear transmittance {t3}");
+    }
+
+    #[test]
+    fn openworld_fog_fades_far_scenery_into_haze() {
+        let (start, end) = openworld_fog_range(24_000.0);
+        assert_eq!(start, SCENERY_HAZE_START_M);
+        assert_eq!(end, SCENERY_HAZE_END_M);
+        assert!(start < end);
+        // Poor visibility closes the fade in, still ending before streamed
+        // chunks are pruned.
+        let (fog_start, fog_end) = openworld_fog_range(180.0);
+        assert!(fog_start < fog_end);
+        assert!(fog_end <= SCENERY_HAZE_END_M);
+        assert!(fog_start > 0.0);
     }
 
     #[test]

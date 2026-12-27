@@ -61,13 +61,15 @@ const EXTEND_TRIGGER_M: f32 = 2200.0;
 /// Install budget while the loading screen is up (larger batches).
 const LOADING_INSTALL_MAX_PIECES: usize = 48;
 const LOADING_INSTALL_BUDGET_MS: u64 = 12;
-/// How far ahead of the train chunks are kept built. About two 500 m chunks
-/// ahead of the current one, which is enough for the worker pool to finish a
-/// chunk before it comes into view without keeping several extra chunks' mesh
-/// buffers resident.
-pub const AHEAD_M: f32 = 1100.0;
-/// How far behind the train a chunk stays.
-pub const BEHIND_M: f32 = 200.0;
+/// How far ahead of the train chunks are kept built. New chunks enter this
+/// window at 2000 m, leaving nearly a kilometre for the worker to fetch, build
+/// and install them while they are still fully inside the haze fade (ends at
+/// 1050 m).
+pub const AHEAD_M: f32 = 2000.0;
+/// How far behind the train a chunk stays. Pruning happens at the far edge of
+/// the oldest kept chunk, at least this far behind, beyond the 1050 m haze
+/// end (and clear of the chase camera offset) so it is invisible when freed.
+pub const BEHIND_M: f32 = 1150.0;
 /// Half width of the terrain built around the track.
 pub const TERRAIN_HALF_WIDTH_M: f32 = 360.0;
 /// Lateral distance from the track within which OSM features are built.
@@ -2051,7 +2053,7 @@ pub struct OwChunk(pub i32);
 /// At 140 mph (62.6 m/s) 60 s is about 3.8 km.
 const PREFETCH_SECONDS: f32 = 20.0;
 /// Upper limit on adaptive lookahead, to keep memory bounded.
-const PREFETCH_MAX_M: f32 = 1100.0;
+const PREFETCH_MAX_M: f32 = AHEAD_M;
 /// Most chunks that may be building or waiting for upload at the same time.
 /// Three covers one installing, one finished and one building, which is enough
 /// to prefetch a dense chunk before it enters the kept window.
@@ -2059,9 +2061,9 @@ const MAX_OUTSTANDING_CHUNKS: usize = 2;
 /// Most jobs queued to the builder pool at once.
 const MAX_PENDING_JOBS: usize = 2;
 /// Mesh buffers admitted to the scene per frame (the work is spread over frames).
-const INSTALL_MAX_PIECES: usize = 2;
+const INSTALL_MAX_PIECES: usize = 8;
 /// Time budget for admitting mesh buffers per frame.
-const INSTALL_BUDGET_MS: u64 = 2;
+const INSTALL_BUDGET_MS: u64 = 3;
 /// A missing chunk this close to the train is needed now: build it on the
 /// render thread rather than draw a hole. Normal play prefetches long before.
 const URGENT_BEHIND_M: f32 = 80.0;
@@ -7170,10 +7172,9 @@ fn range_limits(speed_mps: f32) -> (f32, f32) {
         .ok()
         .and_then(|v| v.parse::<f32>().ok());
     if let Some(ahead) = ahead_env {
-        let behind = if near { 20.0 } else { BEHIND_M };
-        (ahead.max(0.0), behind)
+        (ahead.max(0.0), BEHIND_M)
     } else if near {
-        (1100.0, 20.0)
+        (AHEAD_M, BEHIND_M)
     } else {
         let ahead = (AHEAD_M.max(speed_mps.abs() * PREFETCH_SECONDS)).min(PREFETCH_MAX_M);
         (ahead, BEHIND_M)
@@ -9210,7 +9211,9 @@ pub fn stream_openworld(
     // Safety fallback: a chunk already at the train must not be missing for
     // the frame. Normal play prefetches long before this can trigger.
     let urgent_lo = ((centre - URGENT_BEHIND_M).max(0.0) / CHUNK_LEN_M).floor() as i32;
-    let urgent_hi = ((centre + URGENT_AHEAD_M) / CHUNK_LEN_M).ceil() as i32;
+    // Only a chunk whose near edge is inside the urgent ahead window; `ceil`
+    // pulled in the whole next chunk while it was still far down the line.
+    let urgent_hi = ((centre + URGENT_AHEAD_M) / CHUNK_LEN_M).floor() as i32;
     for idx in urgent_lo..=urgent_hi.min(max_idx) {
         if idx < 0 || data.chunks.contains(&idx) || !chunk_buildable(&data, idx) {
             continue;
@@ -9927,6 +9930,10 @@ mod stream_tests {
         // Reverse: long range toward smaller s, short tail toward larger s.
         let (lo, hi) = chunk_range_dir(1000.0, 2600.0, 300.0, -1.0);
         assert_eq!((lo, hi), (0, 2));
+        // Streamed chunks are fully inside the haze fade before they are
+        // added or pruned.
+        assert!(AHEAD_M >= super::super::weather::SCENERY_HAZE_END_M + 300.0);
+        assert!(BEHIND_M >= super::super::weather::SCENERY_HAZE_END_M + 50.0);
         // Chunks outside the kept range are freed; there is no extra slack
         // chunk beyond either end.
         assert!(in_keep(1, 1, 8));
@@ -11086,8 +11093,8 @@ mod stream_tests {
             .collect();
         assert_eq!(
             initial.len(),
-            3,
-            "the real load has 3 initial chunks: the current 500 m chunk and the 1100 m lookahead window"
+            5,
+            "the real load has 5 initial chunks: the current 500 m chunk and the 2000 m lookahead window"
         );
         let inputs = Arc::new(ChunkInputs {
             track: Arc::new(std::sync::RwLock::new(track.clone())),
