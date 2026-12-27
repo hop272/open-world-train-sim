@@ -322,8 +322,8 @@ def make_site_views(site, mode="auto"):
     elif kind == "bridge":
         views = [
             ("side_deck", pt(30.0, 0.0, max(4.0, g - y + 6.0)), look_at(0.0, 0.0, y + 0.5)),
-            ("pier_low", pt(-22.0, 0.0, max(1.0, g + 1.0 - y)), look_at(0.0, 0.0, y - 0.8)),
-            ("under_bridge", pt(4.0, -min(ext * 0.25, 40.0), max(1.0, g + 1.0 - y)),
+            ("pier_low", pt(-22.0, 0.0, g + 1.0 - y), look_at(0.0, 0.0, y - 0.8)),
+            ("under_bridge", pt(4.0, 0.0, g + 1.0 - y),
              look_at(0.0, min(ext * 0.25, 40.0), y - 0.8)),
         ]
     elif kind == "tunnel" and mode == "tunnel":
@@ -364,7 +364,7 @@ def make_site_views(site, mode="auto"):
 
 
 
-def match_site(full_site, report, tol_m=1.0):
+def match_site(full_site, report, tol_m=5.0):
     """Find the same site in a cropped run's report.
 
     It must have the same kind, the same id or a non-empty matching name, and
