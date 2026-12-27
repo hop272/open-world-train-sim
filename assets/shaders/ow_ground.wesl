@@ -7,7 +7,10 @@ import bevy_pbr::render::{
     forward_io::{FragmentOutput, VertexOutput},
     mesh_view_bindings::view,
     pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
+    pbr_functions::{
+        alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing,
+        visibility_range_dither,
+    },
 };
 
 struct GroundParams {
@@ -201,6 +204,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         pbr_input.material.alpha_cutoff,
         pbr_input.material.base_color,
     );
+    visibility_range_dither(in.position, in.visibility_range_dither);
 
     let world = pbr_input.world_position.xz;
     let uv = world / max(params.tile_m, 0.5);

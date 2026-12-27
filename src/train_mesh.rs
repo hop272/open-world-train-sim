@@ -178,11 +178,13 @@ impl VehicleColors {
         // Glazing: dark blue-grey glass with a smooth reflective coat.
         let glass = materials.add(StandardMaterial {
             base_color: Color::srgb(0.030, 0.048, 0.072),
-            metallic: 0.28,
-            perceptual_roughness: 0.075,
-            reflectance: 0.82,
+            // Glazing is a dielectric with a clear coat: Fresnel reflection,
+            // almost no metallic base, and a very smooth surface.
+            metallic: 0.04,
+            perceptual_roughness: 0.05,
+            reflectance: 0.90,
             clearcoat: 1.0,
-            clearcoat_perceptual_roughness: 0.035,
+            clearcoat_perceptual_roughness: 0.03,
             cull_mode: None,
             ..default()
         });

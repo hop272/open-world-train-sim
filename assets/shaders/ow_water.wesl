@@ -7,7 +7,10 @@ import bevy_pbr::render::{
     forward_io::{FragmentOutput, VertexOutput},
     mesh_view_bindings::{globals, view},
     pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
+    pbr_functions::{
+        alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing,
+        visibility_range_dither,
+    },
 };
 
 struct WaterParams {
@@ -57,6 +60,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         pbr_input.material.alpha_cutoff,
         pbr_input.material.base_color,
     );
+    visibility_range_dither(in.position, in.visibility_range_dither);
 
     let t = globals.time * w.params.y;
     let world = pbr_input.world_position.xz;

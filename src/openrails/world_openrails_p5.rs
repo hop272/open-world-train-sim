@@ -61,21 +61,14 @@ pub(super) fn spawn_track_tile(
             ))
             .id();
         commands.entity(root).with_children(|p| {
-            for (mesh, material, part_plant) in &parts {
-                if *part_plant {
-                    p.spawn((
-                        Mesh3d(mesh.clone()),
-                        MeshMaterial3d(material.clone()),
-                        Transform::default(),
-                        NotShadowCaster,
-                    ));
-                } else {
-                    p.spawn((
-                        Mesh3d(mesh.clone()),
-                        MeshMaterial3d(material.clone()),
-                        Transform::default(),
-                    ));
-                }
+            // Foliage cards cast shadows through the masked shadow pass; the
+            // old blanket NotShadowCaster left plants and fences ungrounded.
+            for (mesh, material, _part_plant) in &parts {
+                p.spawn((
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(material.clone()),
+                    Transform::default(),
+                ));
             }
         });
         out.push(root);

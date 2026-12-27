@@ -86,7 +86,7 @@ impl Quality {
 }
 
 /// Default RCAS sharpening amount (0 = off, 1 = AMD maximum).
-pub const SHARPEN_AMOUNT_DEFAULT: f32 = 0.5;
+pub const SHARPEN_AMOUNT_DEFAULT: f32 = 0.35;
 /// Allowed range for the RCAS sharpening amount.
 pub const SHARPEN_AMOUNT_MIN: f32 = 0.0;
 pub const SHARPEN_AMOUNT_MAX: f32 = 1.0;

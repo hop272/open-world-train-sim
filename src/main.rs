@@ -741,6 +741,8 @@ fn main() {
                     signals::update_signal_lamps,
                     signals::update_signal_glow,
                     cabview::update_cab_view,
+                    environment::update_tunnel_cover,
+                    hst_cab::update_hst_cab_light,
                     hst_cab::update_hst_cab,
                     cab::update_cab,
                     cab::update_cab_controls,

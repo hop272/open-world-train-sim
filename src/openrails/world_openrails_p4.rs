@@ -363,24 +363,15 @@ pub(super) fn spawn_scenery_tile(
             {
                 if !parts.is_empty() {
                     commands.entity(root).with_children(|p| {
-                        for (mesh, material, part_plant) in parts {
-                            if plant || part_plant {
-                                // Alpha-cutout foliage cards must not cast
-                                // solid quad shadows, which made dark blobs
-                                // under tree clusters and in house shapes.
-                                p.spawn((
-                                    Mesh3d(mesh),
-                                    MeshMaterial3d(material),
-                                    Transform::default(),
-                                    NotShadowCaster,
-                                ));
-                            } else {
-                                p.spawn((
-                                    Mesh3d(mesh),
-                                    MeshMaterial3d(material),
-                                    Transform::default(),
-                                ));
-                            }
+                        // Trees, bushes and alpha-cutout foliage cast shadows
+                        // through the masked shadow pass, so trunks and
+                        // branches ground the trees instead of floating.
+                        for (mesh, material, _part_plant) in parts {
+                            p.spawn((
+                                Mesh3d(mesh),
+                                MeshMaterial3d(material),
+                                Transform::default(),
+                            ));
                         }
                     });
                     drew = true;
