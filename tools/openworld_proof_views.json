@@ -1,0 +1,23 @@
+{
+  "stirling": {
+    "views": [
+      {"name": "road_harbour", "s": 220, "eye": [-36.5, 4.8, 243], "look": [-28, 2.4, 226]},
+      {"name": "wall_apartments", "s": 240, "eye": [45, 4.8, 238], "look": [33, 1.6, 230]},
+      {"name": "water_forth", "s": 300, "eye": [204, -7.0, 164], "look": [146, -12.6, 192]},
+      {"name": "roof_slate_church", "s": 300, "eye": [-320, 24, 352], "look": [-353, 18.5, 325]},
+      {"name": "roof_corrugated_metal", "s": 220, "eye": [-322, 30, 84], "look": [-322, 23, 122]}
+    ]
+  },
+  "water_calm": {
+    "wind_ms": 0.0,
+    "views": [
+      {"name": "water_forth_calm", "s": 300, "eye": [204, -7.0, 164], "look": [146, -12.6, 192]}
+    ]
+  },
+  "water_windy": {
+    "wind_ms": 16.0,
+    "views": [
+      {"name": "water_forth_windy", "s": 300, "eye": [204, -7.0, 164], "look": [146, -12.6, 192]}
+    ]
+  }
+}

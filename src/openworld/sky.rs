@@ -794,7 +794,14 @@ pub fn update_ow_sky(
             w.extension.water.sky_zenith = look.zenith.extend(1.0);
             w.extension.water.sky_horizon = look.horizon.extend(0.5);
             // Calm water in light air, short chop when the wind picks up.
-            let wind = weather.as_ref().map(|w| w.shown.wind_ms).unwrap_or(2.0);
+            // The proof harness can pin the wind with OW_AUTO_WIND_MS so a
+            // calm and a windy water shot share one camera.
+            let mut wind = weather.as_ref().map(|w| w.shown.wind_ms).unwrap_or(2.0);
+            if let Ok(v) = std::env::var("OW_AUTO_WIND_MS") {
+                if let Ok(ms) = v.trim().parse::<f32>() {
+                    wind = ms.max(0.0);
+                }
+            }
             let (speed, strength, micro) = super::water::water_wind_look(wind);
             w.extension.water.params.y = speed;
             w.extension.water.params.z = strength;

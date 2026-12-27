@@ -86,8 +86,9 @@ pub fn default_water_params() -> WaterParams {
     }
 }
 
-/// Water ripple behaviour from wind speed in m/s: `(speed, strength, micro roughness)`.
-/// Light air gives a calm, mirror-like surface; strong wind gives short chop.
+/// Ripple speed, ripple strength and micro roughness for a wind speed in
+/// metres per second. Light air gives slow, gentle ripples; a fresh wind
+/// gives short chop and a rougher, more broken reflection.
 pub fn water_wind_look(wind_ms: f32) -> (f32, f32, f32) {
     let w = (wind_ms.max(0.0) / 10.0).clamp(0.0, 1.4);
     let speed = 0.10 + 0.55 * w;

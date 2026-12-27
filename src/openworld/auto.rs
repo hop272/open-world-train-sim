@@ -278,37 +278,50 @@ impl AutoShots {
                 !v.is_empty() && v != "0" && v != "false" && v != "off"
             })
             .unwrap_or(false);
-        let mut shots = vec![
-            Shot {
-                name: "01_chase".into(),
-                mode: ShotMode::Chase,
-                s: chase_list.first().copied().unwrap_or(40.0),
-                frac: 0.0,
-                chase: Some((chase_yaw, chase_dist, chase_pitch)),
-            },
-            Shot {
-                name: "02_driver_eye".into(),
-                mode: ShotMode::Driver,
-                s: env_s("OW_AUTO_DRIVER_S").unwrap_or(20.0),
-                frac: 0.0,
-                chase: None,
-            },
-            Shot {
-                name: "03_tree_line".into(),
-                mode: ShotMode::TreeLine,
-                s: tree.unwrap_or(0.0),
-                frac: if tree.is_some() { 0.0 } else { 0.25 },
-                chase: None,
-            },
-            Shot {
-                name: "04_water".into(),
-                mode: ShotMode::Water,
-                s: water.unwrap_or(0.0),
-                frac: if water.is_some() { 0.0 } else { 0.62 },
-                chase: None,
-            },
-        ];
-        let mut extra_no = 5;
+        // `OW_AUTO_FIXED=0` drops the four default shots so a saved view set
+        // can be captured on its own from shot 01.
+        let fixed_shots = std::env::var("OW_AUTO_FIXED")
+            .map(|v| {
+                !matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "0" | "false" | "off" | "no"
+                )
+            })
+            .unwrap_or(true);
+        let mut shots: Vec<Shot> = Vec::new();
+        if fixed_shots {
+            shots.extend([
+                Shot {
+                    name: "01_chase".into(),
+                    mode: ShotMode::Chase,
+                    s: chase_list.first().copied().unwrap_or(40.0),
+                    frac: 0.0,
+                    chase: Some((chase_yaw, chase_dist, chase_pitch)),
+                },
+                Shot {
+                    name: "02_driver_eye".into(),
+                    mode: ShotMode::Driver,
+                    s: env_s("OW_AUTO_DRIVER_S").unwrap_or(20.0),
+                    frac: 0.0,
+                    chase: None,
+                },
+                Shot {
+                    name: "03_tree_line".into(),
+                    mode: ShotMode::TreeLine,
+                    s: tree.unwrap_or(0.0),
+                    frac: if tree.is_some() { 0.0 } else { 0.25 },
+                    chase: None,
+                },
+                Shot {
+                    name: "04_water".into(),
+                    mode: ShotMode::Water,
+                    s: water.unwrap_or(0.0),
+                    frac: if water.is_some() { 0.0 } else { 0.62 },
+                    chase: None,
+                },
+            ]);
+        }
+        let mut extra_no = if fixed_shots { 5 } else { 1 };
         if cab_shot {
             shots.push(Shot {
                 name: format!("{:02}_cab", extra_no),

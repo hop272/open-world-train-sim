@@ -800,14 +800,55 @@ fn mix_weights(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
 }
 
 /// Flat ground pad under one building: the terrain is levelled to `y`
-/// inside the footprint and in a 2 m apron around it, so the building
-/// sits flat and no ground pokes into its floor.
+/// inside the footprint and blended back to natural ground over an apron,
+/// so the building sits flat and no ground pokes into its floor.
 #[derive(Clone)]
 pub(crate) struct BuildingPad {
     outline: Vec<Vec2>,
     holes: Vec<Vec<Vec2>>,
     bbox: (f32, f32, f32, f32),
     y: f32,
+}
+
+/// Narrowest building pad apron, metres. The apron grows with the cut or
+/// fill height so a pad never forms a step or a lump against the walls.
+const PAD_APRON_MIN_M: f32 = 2.5;
+/// Widest building pad apron, metres. Terrain and objects near a chunk seam
+/// include every pad that can reach the seam by this distance.
+const PAD_APRON_MAX_M: f32 = 14.0;
+/// Extra apron run per metre of height difference between pad and ground.
+const PAD_APRON_PER_M: f32 = 1.5;
+
+/// Flat terrain bench beyond each road edge, metres. Terrain grid cells are
+/// 3.125 m, so a bench at least one cell diagonal wide puts every terrain
+/// vertex of every triangle that touches the carriageway on the road bench.
+/// That closes the gap under the road edge on slopes and curves instead of
+/// exposing the edge skirt.
+const ROAD_SHELF_M: f32 = 4.6;
+
+/// Weight of one graded building pad at `p`: 1 inside the footprint, then a
+/// smooth fall to 0 across the apron. Returns None outside its influence.
+fn pad_grade_weight(pad: &BuildingPad, p: Vec2, natural: f32) -> Option<f32> {
+    let m = PAD_APRON_MAX_M;
+    if p.x < pad.bbox.0 - m || p.x > pad.bbox.2 + m || p.y < pad.bbox.1 - m || p.y > pad.bbox.3 + m
+    {
+        return None;
+    }
+    if point_in_poly(p, &pad.outline) {
+        return Some(1.0);
+    }
+    let delta = (pad.y - natural).abs();
+    let apron = (PAD_APRON_MIN_M + delta * PAD_APRON_PER_M).clamp(PAD_APRON_MIN_M, PAD_APRON_MAX_M);
+    let n = pad.outline.len();
+    let mut d = f32::INFINITY;
+    for i in 0..n {
+        d = d.min(dist_to_segment(p, pad.outline[i], pad.outline[(i + 1) % n]));
+    }
+    if d >= apron {
+        return None;
+    }
+    let t = (d / apron).clamp(0.0, 1.0);
+    Some(1.0 - t * t * (3.0 - 2.0 * t))
 }
 
 impl BuildingPad {
@@ -1054,7 +1095,43 @@ fn ground_surface_with_roads(
     roads: &[RoadBed],
 ) -> f32 {
     let y = ground_surface_plain(alignment, dem, rails, pads, waters, p2, shift);
+    // A building footprint keeps its pad level. The road bench shelf stops
+    // at the wall instead of cutting under the building next to the road.
+    if pads.iter().any(|pad| point_in_poly(p2, &pad.outline)) {
+        return y;
+    }
     road_carved_height(y, p2 - shift, roads)
+}
+
+/// Lowest finished ground around a lineside foot, at the centre and at four
+/// points `radius` metres away. A post, leg or trunk then starts below the
+/// ground at every side of its own footprint, even on a cross slope.
+#[allow(clippy::too_many_arguments)]
+fn ground_low_around(
+    alignment: &Alignment,
+    dem: &mut DemCache,
+    rails: &[super::world::OwRail],
+    pads: &[BuildingPad],
+    waters: &[WaterBed],
+    roads: &[RoadBed],
+    p2: Vec2,
+    shift: Vec2,
+    radius: f32,
+) -> f32 {
+    let mut g = ground_surface_with_roads(alignment, dem, rails, pads, waters, p2, shift, roads);
+    for (dx, dz) in [(radius, 0.0), (-radius, 0.0), (0.0, radius), (0.0, -radius)] {
+        g = g.min(ground_surface_with_roads(
+            alignment,
+            dem,
+            rails,
+            pads,
+            waters,
+            p2 + Vec2::new(dx, dz),
+            shift,
+            roads,
+        ));
+    }
+    g
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1075,10 +1152,29 @@ fn ground_surface_plain(
         Some(y) => y,
         None => terrain_height(alignment, dem, pa),
     };
-    // Building pads do not flatten the ground. Each building wall follows
-    // the sampled ground under its own footprint, so no uphill wall is
-    // swallowed by a cut pad.
-    let _ = pads;
+    // Level every building footprint to its pad and blend the pad back into
+    // natural ground over an apron. OpenRails terrain is authored to meet its
+    // buildings; here the pad is part of the height field itself, so the
+    // terrain mesh, walls, roads and lineside objects all agree at the wall.
+    let natural = y;
+    let mut pad_w = 0.0f32;
+    let mut pad_y = natural;
+    for pad in pads {
+        if let Some(w) = pad_grade_weight(pad, p2, natural) {
+            if w > pad_w {
+                pad_w = w;
+                pad_y = pad.y;
+            }
+        }
+    }
+    if pad_w > 0.0 {
+        y = natural + (pad_y - natural) * pad_w;
+    }
+    // Inside a footprint the pad is the finished ground. A river or lake
+    // shore beside the building must not cut a pit under its walls.
+    if pad_w >= 1.0 {
+        return y;
+    }
     let mut shore_cap = f32::INFINITY;
     for w in waters {
         if w.contains(p2) {
@@ -2668,9 +2764,10 @@ fn build_track(
         let p = local_p + shift;
         let g = terrain_height(alignment, dem, local_p);
         let yaw = track.sample(s.clamp(0.0, alignment.length_m)).heading;
+        // The post runs 0.6 m below the sampled ground into the bench.
         chunk.solid(Surface::Concrete).box_yaw(
-            Vec3::new(p.x, g + 2.2, p.y),
-            Vec3::new(0.075, 2.2, 0.075),
+            Vec3::new(p.x, g + 1.9, p.y),
+            Vec3::new(0.075, 2.5, 0.075),
             yaw,
             1.0,
             [0.20, 0.22, 0.24, 1.0],
@@ -2721,17 +2818,22 @@ fn build_track(
             );
             let top_y = smp.position.y + MESSENGER_WIRE_HEIGHT_M + 0.5;
             let height = (top_y - ground).clamp(4.0, 12.0);
+            let mast_top = ground + height;
+            let mast_bottom = ground - 0.6;
             chunk.solid(Surface::MastSteel).box_yaw(
-                Vec3::new(base.x, ground + height * 0.5, base.z),
-                Vec3::new(0.13, height * 0.5, 0.13),
+                Vec3::new(base.x, (mast_top + mast_bottom) * 0.5, base.z),
+                Vec3::new(0.13, (mast_top - mast_bottom) * 0.5, 0.13),
                 smp.heading,
                 1.2,
                 [0.9, 0.92, 0.95, 1.0],
             );
-            // Concrete footing.
+            // Concrete footing, buried below the bench so a slope cannot
+            // lift the mast or show a gap under its base plate.
+            let foot_top = ground + 0.4;
+            let foot_bottom = ground - 0.6;
             chunk.solid(Surface::Concrete).box_yaw(
-                Vec3::new(base.x, ground + 0.18, base.z),
-                Vec3::new(0.28, 0.22, 0.28),
+                Vec3::new(base.x, (foot_top + foot_bottom) * 0.5, base.z),
+                Vec3::new(0.28, (foot_top - foot_bottom) * 0.5, 0.28),
                 smp.heading,
                 1.0,
                 WHITE,
@@ -5129,43 +5231,65 @@ fn building_clears_tracks(
     true
 }
 
-/// True when no at-grade road centre line runs through the building
-/// footprint. A road that cuts through a mapped house would pass through its
-/// walls, so that conflicting footprint is not built. Bridges and tunnels keep
-/// their own level and are skipped here.
-fn building_clears_roads(
-    alignment: &Alignment,
-    track: &TrackPath,
-    features: &OwFeatures,
-    outline: &[Vec2],
-    shift: Vec2,
-) -> bool {
-    for road in &features.roads {
-        if !super::world::os_source_allowed(road.source)
-            || road.bridge
-            || road.tunnel
-            || road.points.len() < 2
+/// True when no road carriageway crosses or touches a building footprint.
+/// A building cannot stand on a road bench, so it is left out instead of
+/// floating on a pad that the road carving then cuts away.
+fn building_clears_roads(b: &super::world::OwBuilding, roads: &[RoadBed]) -> bool {
+    if roads.is_empty() || b.outline.len() < 3 {
+        return true;
+    }
+    let (mut x0, mut z0, mut x1, mut z1) = (
+        f32::INFINITY,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NEG_INFINITY,
+    );
+    for p in &b.outline {
+        x0 = x0.min(p.x);
+        z0 = z0.min(p.y);
+        x1 = x1.max(p.x);
+        z1 = z1.max(p.y);
+    }
+    let n = b.outline.len();
+    for bed in roads {
+        let clear = bed.hw + 0.45;
+        if bed.bbox.2 < x0 - clear
+            || bed.bbox.0 > x1 + clear
+            || bed.bbox.3 < z0 - clear
+            || bed.bbox.1 > z1 + clear
         {
             continue;
         }
-        let rs = frame_shift(alignment, track, road.s);
-        for w in road.points.windows(2) {
-            let a = w[0] + rs;
-            let b = w[1] + rs;
-            let len = a.distance(b);
-            if len < 1e-3 {
+        // A road centre inside the footprint, at least 1.25 m from every
+        // wall, so a dead end touching a doorway does not remove the house.
+        for q in &bed.q {
+            if q.x < x0 || q.x > x1 || q.y < z0 || q.y > z1 {
                 continue;
             }
-            let steps = (len / 1.0).ceil().max(1.0) as usize;
-            for k in 0..=steps {
-                let p = a + (b - a) * (k as f32 / steps as f32);
-                if point_in_poly(p, outline) {
-                    return false;
-                }
+            if !point_in_poly(*q, &b.outline) {
+                continue;
+            }
+            let edge = (0..n)
+                .map(|i| dist_to_segment(*q, b.outline[i], b.outline[(i + 1) % n]))
+                .fold(f32::INFINITY, f32::min);
+            if edge > 1.25 {
+                return false;
             }
         }
+        // Or the footprint centre stands on the carriageway itself.
+        let centre = centroid(&b.outline);
+        if centre.x >= bed.bbox.0 - clear
+            && centre.x <= bed.bbox.2 + clear
+            && centre.y >= bed.bbox.1 - clear
+            && centre.y <= bed.bbox.3 + clear
+            && bed
+                .q
+                .windows(2)
+                .any(|w| dist_to_segment(centre, w[0], w[1]) < clear)
+        {
+            return false;
+        }
     }
-    let _ = shift;
     true
 }
 
@@ -5206,9 +5330,9 @@ fn footprint_ground_range(
 fn footprint_finished_ground_range(
     alignment: &Alignment,
     dem: &mut DemCache,
-    rails: &[super::world::OwRail],
-    waters: &[WaterBed],
-    roads: &[RoadBed],
+    _rails: &[super::world::OwRail],
+    _waters: &[WaterBed],
+    _roads: &[RoadBed],
     outline: &[Vec2],
     shift: Vec2,
 ) -> (f32, f32) {
@@ -5220,8 +5344,11 @@ fn footprint_finished_ground_range(
     }
     let local: Vec<Vec2> = outline.iter().map(|p| *p - shift).collect();
     let mut take = |dem: &mut DemCache, p: Vec2| {
-        let g =
-            ground_surface_with_roads(alignment, dem, rails, &[], waters, p + shift, shift, roads);
+        // Grade the pad from the natural ground (with the rail bench) alone.
+        // Road shelves, water shore lips and bridge approach ramps beside the
+        // footprint are grading of their own; letting them set the pad level
+        // built a mound or a pit around every building that stood near one.
+        let g = terrain_height(alignment, dem, p);
         g_min = g_min.min(g);
         g_max = g_max.max(g);
     };
@@ -6306,6 +6433,7 @@ struct RoadBed {
     road_index: usize,
     q: Vec<Vec2>,
     y: Vec<f32>,
+    bbox: (f32, f32, f32, f32),
     hw: f32,
     bridge: bool,
     cutting: bool,
@@ -6494,10 +6622,23 @@ fn build_road_bed(
             );
         }
     }
+    let (mut bx0, mut bz0, mut bx1, mut bz1) = (
+        f32::INFINITY,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NEG_INFINITY,
+    );
+    for p in &q {
+        bx0 = bx0.min(p.x);
+        bz0 = bz0.min(p.y);
+        bx1 = bx1.max(p.x);
+        bz1 = bz1.max(p.y);
+    }
     Some(RoadBed {
         road_index,
         q,
         y,
+        bbox: (bx0, bz0, bx1, bz1),
         hw: road.width * 0.5,
         bridge: road.bridge,
         cutting: road.cutting,
@@ -6588,11 +6729,12 @@ fn road_carved_height(natural: f32, p: Vec2, roads: &[RoadBed]) -> f32 {
     for bed in roads {
         // Bridges, and level-crossing ramps and underpasses, keep their own
         // structure and profile; do not dig a crater for them in the ground.
-        if bed.bridge || bed.crossing.is_some() || bed.q.len() < 2 {
+        if bed.bridge || bed.q.len() < 2 {
             continue;
         }
         let mut best_d = f32::INFINITY;
         let mut best_road_y = 0.0f32;
+        let mut best_q = Vec2::ZERO;
         for k in 0..bed.q.len() - 1 {
             let (a, c) = (bed.q[k], bed.q[k + 1]);
             let ab = c - a;
@@ -6606,25 +6748,41 @@ fn road_carved_height(natural: f32, p: Vec2, roads: &[RoadBed]) -> f32 {
             if d < best_d {
                 best_d = d;
                 best_road_y = bed.y[k] + (bed.y[k + 1] - bed.y[k]) * t;
+                best_q = q;
             }
         }
         if !best_d.is_finite() {
             continue;
         }
+        // Across the bridge or underpass span the ground keeps its natural
+        // shape: the deck spans the rail and the tunnel roof carries the
+        // track. Only the approach ramps, which follow the road centre line,
+        // grade the ground to meet the road.
+        if let Some(cr) = &bed.crossing {
+            if best_q.distance(cr.pos) <= cr.half_span_m + 0.5 {
+                continue;
+            }
+        }
         let target = best_road_y - ROAD_EMBED_M;
-        let w = if best_d <= bed.hw + 0.15 {
+        let shelf = bed.hw + ROAD_SHELF_M;
+        let w = if best_d <= shelf {
             1.0
         } else {
             let delta = (natural - target).abs();
-            let slope = if bed.cutting {
+            let slope = if bed.cutting
+                || bed
+                    .crossing
+                    .as_ref()
+                    .is_some_and(|cr| cr.kind == RoadCrossingKind::Under)
+            {
                 1.4
-            } else if bed.embankment {
+            } else if bed.embankment || bed.crossing.is_some() {
                 2.2
             } else {
                 ROAD_SIDE_SLOPE
             };
             let shoulder = (2.0 + delta * slope).clamp(2.0, 60.0);
-            let e = best_d - bed.hw - 0.15;
+            let e = best_d - shelf;
             if e >= shoulder {
                 continue;
             }
@@ -6718,6 +6876,55 @@ fn road_paint_strip(
 /// Height of a road vertex, including the bridge, underpass or level crossing
 /// profile when the road crosses the railway.
 #[allow(clippy::too_many_arguments)]
+/// Distance along a road centre line from its railway crossing to the point
+/// of the road nearest `p`, in metres. Both points are in the local frame of
+/// the route corridor (the frame that `road.points` uses).
+fn road_arc_distance(road: &super::world::OwRoad, crossing: Vec2, p: Vec2) -> f32 {
+    let pts = &road.points;
+    if pts.len() < 2 {
+        return 0.0;
+    }
+    let mut cum = 0.0f32;
+    let mut cross_at = None;
+    let mut p_at = None;
+    let (mut best_c, mut best_p) = (f32::INFINITY, f32::INFINITY);
+    let seg_count = pts.len() - 1;
+    for (si, seg) in pts.windows(2).enumerate() {
+        let (a, b) = (&seg[0], &seg[1]);
+        let ab = *b - *a;
+        let l = ab.length();
+        if l < 1e-6 {
+            continue;
+        }
+        let l2 = l * l;
+        let tc = ((crossing - *a).dot(ab) / l2).clamp(0.0, 1.0);
+        let dc = crossing.distance(*a + ab * tc);
+        if dc < best_c {
+            best_c = dc;
+            cross_at = Some(cum + l * tc);
+        }
+        // Past the first or last point of the road, keep measuring along
+        // the end tangent. A ramp then carries on straight off the end of a
+        // short OSM way instead of stopping dead at its last node.
+        let tp_raw = (p - *a).dot(ab) / l2;
+        let tp = if si == 0 || si + 1 == seg_count {
+            tp_raw
+        } else {
+            tp_raw.clamp(0.0, 1.0)
+        };
+        let dp = p.distance(*a + ab * tp);
+        if dp < best_p {
+            best_p = dp;
+            p_at = Some(cum + l * tp);
+        }
+        cum += l;
+    }
+    match (cross_at, p_at) {
+        (Some(c), Some(q)) => (q - c).abs(),
+        _ => 0.0,
+    }
+}
+
 pub(crate) fn road_profile_y(
     alignment: &Alignment,
     dem: &mut DemCache,
@@ -6739,8 +6946,10 @@ pub(crate) fn road_profile_y(
         };
         return ground + lift;
     };
-    let rel = p - (cr.pos + shift);
-    let a = rel.dot(cr.dir).abs();
+    // Distance along the actual road centre line from the crossing, not the
+    // straight line along the crossing tangent: a bridge ramp follows the
+    // bends of its road instead of running through buildings beside it.
+    let a = road_arc_distance(road, cr.pos, p - shift);
     let lift = 0.02f32;
     let grade = clearance::ROAD_RAMP_GRADE;
     let y = match cr.kind {
@@ -7059,6 +7268,40 @@ fn build_roads(
                     Vec3::new(li.x, yi - depth, li.y),
                 ];
                 chunk.solid(mat).quad_two_sided(p, [Vec2::ZERO; 4], WHITE);
+            }
+        }
+        // Piers under a bridge deck that stands clear of the ground between
+        // its ends. A long river or valley crossing gets a support every
+        // 18 m instead of a straight deck floating over the gap.
+        if road.bridge && !crossing_y && pts.len() >= 3 {
+            let depth = 0.5f32;
+            let mut run = 0.0f32;
+            let mut next = 12.0f32;
+            for i in 1..pts.len() - 1 {
+                run += pts[i].distance(pts[i - 1]);
+                if run < next {
+                    continue;
+                }
+                next = run + 18.0;
+                let g =
+                    ground_surface(alignment, dem, &features.rails, pads, waters, pts[i], shift);
+                let top = ys[i] - depth;
+                if top <= g + 0.4 {
+                    continue;
+                }
+                let dir = (pts[i] - pts[i - 1]).normalize_or_zero();
+                if dir == Vec2::ZERO {
+                    continue;
+                }
+                let yaw = dir.x.atan2(dir.y);
+                let bottom = g - 0.6;
+                chunk.solid(Surface::Concrete).box_yaw(
+                    Vec3::new(pts[i].x, (top + bottom) * 0.5, pts[i].y),
+                    Vec3::new((hw * 0.72).max(0.6), (top - bottom) * 0.5, 0.65),
+                    yaw,
+                    1.6,
+                    [0.88, 0.86, 0.82, 1.0],
+                );
             }
         }
         // Bridge abutments: a solid block at each end of a bridge road from
@@ -7590,10 +7833,22 @@ fn build_street_furniture(
         }
         let shift = frame_shift(alignment, track, l.s);
         let p = l.pos + shift;
-        let g = ground_surface(alignment, dem, &features.rails, pads, waters, p, shift);
+        let g = ground_low_around(
+            alignment,
+            dem,
+            &features.rails,
+            pads,
+            waters,
+            roads,
+            p,
+            shift,
+            0.35,
+        );
+        // Pole top stays at lamp height; the foot runs 0.6 m below the
+        // lowest ground under its base.
         chunk.solid(Surface::Concrete).box_yaw(
-            Vec3::new(p.x, g + 3.6, p.y),
-            Vec3::new(0.09, 3.6, 0.09),
+            Vec3::new(p.x, g + 3.3, p.y),
+            Vec3::new(0.09, 3.9, 0.09),
             0.0,
             1.0,
             lamp_steel,
@@ -7628,10 +7883,22 @@ fn build_street_furniture(
         }
         let shift = frame_shift(alignment, track, t.s);
         let p = t.pos + shift;
-        let g = ground_surface(alignment, dem, &features.rails, pads, waters, p, shift);
+        let g = ground_low_around(
+            alignment,
+            dem,
+            &features.rails,
+            pads,
+            waters,
+            roads,
+            p,
+            shift,
+            0.25,
+        );
+        // Signal post top stays at head height; the foot runs 0.5 m below
+        // the lowest ground under its base.
         chunk.solid(Surface::Concrete).box_yaw(
-            Vec3::new(p.x, g + 1.9, p.y),
-            Vec3::new(0.065, 1.9, 0.065),
+            Vec3::new(p.x, g + 1.65, p.y),
+            Vec3::new(0.065, 2.15, 0.065),
             0.0,
             1.0,
             lamp_steel,
@@ -7674,7 +7941,25 @@ fn build_street_furniture(
         }
         let shift = frame_shift(alignment, track, f.s);
         let p = f.pos + shift;
-        let g = ground_surface(alignment, dem, &features.rails, pads, waters, p, shift);
+        let foot = match f.kind {
+            FurnitureKind::Bench => 0.9,
+            FurnitureKind::Shelter => 1.1,
+            FurnitureKind::Bin => 0.25,
+            FurnitureKind::CycleParking => 0.7,
+            FurnitureKind::PostBox => 0.35,
+            FurnitureKind::Fountain => 0.85,
+        };
+        let g = ground_low_around(
+            alignment,
+            dem,
+            &features.rails,
+            pads,
+            waters,
+            roads,
+            p,
+            shift,
+            foot,
+        );
         match f.kind {
             FurnitureKind::Bench => {
                 let wood = [0.72, 0.56, 0.40, 1.0];
@@ -7693,9 +7978,10 @@ fn build_street_furniture(
                     wood,
                 );
                 for dx in [-0.7f32, 0.7] {
+                    // Legs run from the seat down 0.25 m into the ground.
                     chunk.solid(Surface::MetalClad).box_yaw(
-                        Vec3::new(p.x + dx, g + 0.22, p.y),
-                        Vec3::new(0.03, 0.22, 0.20),
+                        Vec3::new(p.x + dx, g + 0.095, p.y),
+                        Vec3::new(0.03, 0.345, 0.20),
                         0.0,
                         1.0,
                         WHITE,
@@ -7705,9 +7991,10 @@ fn build_street_furniture(
             FurnitureKind::Shelter => {
                 for dx in [-0.9f32, 0.9] {
                     for dz in [-0.6f32, 0.6] {
+                        // Shelter posts run 0.45 m below their lowest foot.
                         chunk.solid(Surface::MetalClad).box_yaw(
-                            Vec3::new(p.x + dx, g + 1.2, p.y + dz),
-                            Vec3::new(0.04, 1.2, 0.04),
+                            Vec3::new(p.x + dx, g + 0.975, p.y + dz),
+                            Vec3::new(0.04, 1.425, 0.04),
                             0.0,
                             1.0,
                             steel,
@@ -7730,9 +8017,10 @@ fn build_street_furniture(
                 );
             }
             FurnitureKind::Bin => {
+                // Bin top stays at the same height; the base is buried.
                 chunk.solid(Surface::MetalClad).box_yaw(
-                    Vec3::new(p.x, g + 0.42, p.y),
-                    Vec3::new(0.18, 0.42, 0.18),
+                    Vec3::new(p.x, g + 0.32, p.y),
+                    Vec3::new(0.18, 0.52, 0.18),
                     0.0,
                     1.0,
                     [0.30, 0.34, 0.32, 1.0],
@@ -7741,8 +8029,8 @@ fn build_street_furniture(
             FurnitureKind::CycleParking => {
                 for k in 0..3 {
                     chunk.solid(Surface::MetalClad).box_yaw(
-                        Vec3::new(p.x + k as f32 * 0.6 - 0.6, g + 0.45, p.y),
-                        Vec3::new(0.03, 0.45, 0.35),
+                        Vec3::new(p.x + k as f32 * 0.6 - 0.6, g + 0.35, p.y),
+                        Vec3::new(0.03, 0.55, 0.35),
                         0.0,
                         1.0,
                         [0.62, 0.66, 0.70, 1.0],
@@ -7751,8 +8039,8 @@ fn build_street_furniture(
             }
             FurnitureKind::PostBox => {
                 chunk.solid(Surface::BrickRed).box_yaw(
-                    Vec3::new(p.x, g + 0.65, p.y),
-                    Vec3::new(0.24, 0.65, 0.24),
+                    Vec3::new(p.x, g + 0.50, p.y),
+                    Vec3::new(0.24, 0.80, 0.24),
                     0.0,
                     1.0,
                     [1.05, 0.35, 0.28, 1.0],
@@ -7767,8 +8055,8 @@ fn build_street_furniture(
             }
             FurnitureKind::Fountain => {
                 chunk.solid(Surface::StoneGrey).box_yaw(
-                    Vec3::new(p.x, g + 0.35, p.y),
-                    Vec3::new(0.8, 0.35, 0.8),
+                    Vec3::new(p.x, g + 0.25, p.y),
+                    Vec3::new(0.8, 0.45, 0.8),
                     0.0,
                     1.5,
                     WHITE,
@@ -7831,11 +8119,13 @@ fn build_street_furniture(
                             prev = None;
                             continue;
                         }
+                        // Each post reads the finished ground at its own
+                        // position and runs 0.7 m into it.
                         let g =
                             ground_surface(alignment, dem, &features.rails, pads, waters, q, shift);
                         chunk.solid(Surface::Bark).box_yaw(
-                            Vec3::new(q.x, g + 0.55, q.y),
-                            Vec3::new(0.05, 0.65, 0.05),
+                            Vec3::new(q.x, g + 0.25, q.y),
+                            Vec3::new(0.05, 0.95, 0.05),
                             yaw,
                             1.0,
                             [0.62, 0.52, 0.40, 1.0],
@@ -7870,11 +8160,13 @@ fn build_street_furniture(
                             prev = None;
                             continue;
                         }
+                        // Each post reads the finished ground at its own
+                        // position and runs 0.6 m into it.
                         let g =
                             ground_surface(alignment, dem, &features.rails, pads, waters, q, shift);
                         chunk.solid(Surface::Concrete).box_yaw(
-                            Vec3::new(q.x, g + 0.30, q.y),
-                            Vec3::new(0.05, 0.40, 0.05),
+                            Vec3::new(q.x, g + 0.05, q.y),
+                            Vec3::new(0.05, 0.65, 0.05),
                             yaw,
                             1.0,
                             lamp_steel,
@@ -7917,41 +8209,44 @@ fn build_street_furniture(
                         {
                             continue;
                         }
-                        let g0 = ground_surface(
-                            alignment,
-                            dem,
-                            &features.rails,
-                            pads,
-                            waters,
-                            p0,
-                            shift,
-                        );
-                        let g1 = ground_surface(
-                            alignment,
-                            dem,
-                            &features.rails,
-                            pads,
-                            waters,
-                            p1,
-                            shift,
-                        );
-                        let bury = 0.25f32;
-                        chunk.solid(mat).bar(
-                            Vec3::new(p0.x, g0 - bury, p0.y),
-                            Vec3::new(p1.x, g1 - bury, p1.y),
-                            thick * 0.5,
-                            (h + bury) * 0.5,
+                        // The wall follows the ground along the whole panel:
+                        // top caps sit above the highest ground, and the base
+                        // goes 0.55 m below the lowest point, so a slope can
+                        // neither lift the wall nor leave a gap under it.
+                        let mut g_lo = f32::INFINITY;
+                        let mut g_hi = f32::NEG_INFINITY;
+                        for s_i in 0..=4 {
+                            let q = p0 + (p1 - p0) * (s_i as f32 / 4.0);
+                            let gq = ground_surface(
+                                alignment,
+                                dem,
+                                &features.rails,
+                                pads,
+                                waters,
+                                q,
+                                shift,
+                            );
+                            g_lo = g_lo.min(gq);
+                            g_hi = g_hi.max(gq);
+                        }
+                        let top = g_hi + h;
+                        let bottom = g_lo - 0.55;
+                        let l2 = p0.distance(p1).max(0.05);
+                        let d2 = (p1 - p0) / l2;
+                        let y2 = d2.x.atan2(d2.y);
+                        chunk.solid(mat).box_yaw(
+                            Vec3::new(pm.x, (top + bottom) * 0.5, pm.y),
+                            Vec3::new(thick, (top - bottom) * 0.5, l2 * 0.5),
+                            y2,
                             1.0,
                             col,
                         );
-                        let cap = [col[0] * 0.92, col[1] * 0.92, col[2] * 0.92, 1.0];
-                        chunk.solid(mat).bar(
-                            Vec3::new(p0.x, g0 + h - 0.02, p0.y),
-                            Vec3::new(p1.x, g1 + h - 0.02, p1.y),
-                            thick * 0.5 + 0.03,
-                            0.05,
+                        chunk.solid(mat).box_yaw(
+                            Vec3::new(pm.x, top - 0.04, pm.y),
+                            Vec3::new(thick + 0.06, 0.05, l2 * 0.5 + 0.02),
+                            y2,
                             1.0,
-                            cap,
+                            [col[0] * 0.92, col[1] * 0.92, col[2] * 0.92, 1.0],
                         );
                     }
                 }
@@ -7986,13 +8281,34 @@ fn build_street_furniture(
         if in_still_water(waters, a) || in_still_water(waters, c) {
             continue;
         }
-        let ga = ground_surface(alignment, dem, &features.rails, pads, waters, a, shift);
-        let gc = ground_surface(alignment, dem, &features.rails, pads, waters, c, shift);
+        let ga = ground_low_around(
+            alignment,
+            dem,
+            &features.rails,
+            pads,
+            waters,
+            roads,
+            a,
+            shift,
+            0.25,
+        );
+        let gc = ground_low_around(
+            alignment,
+            dem,
+            &features.rails,
+            pads,
+            waters,
+            roads,
+            c,
+            shift,
+            0.25,
+        );
         let top = ga.max(gc) + 6.4;
         for (q, gy) in [(a, ga), (c, gc)] {
+            let bottom = gy - 0.6;
             chunk.solid(Surface::MastSteel).box_yaw(
-                Vec3::new(q.x, (gy + top) * 0.5, q.y),
-                Vec3::new(0.11, (top - gy) * 0.5, 0.11),
+                Vec3::new(q.x, (bottom + top) * 0.5, q.y),
+                Vec3::new(0.11, (top - bottom) * 0.5, 0.11),
                 0.0,
                 1.0,
                 steel,
@@ -8512,10 +8828,10 @@ fn add_broadleaf(
         8,
         tint,
     );
-    // Root flare.
+    // Root flare, buried 0.55 m so a slope cannot lift the trunk.
     add_limb(
         &mut chunk.solid(Surface::Bark),
-        base - Vec3::Y * 0.25,
+        base - Vec3::Y * 0.55,
         base + Vec3::Y * 0.5,
         tr * 1.45,
         tr * 0.95,
@@ -8599,7 +8915,7 @@ fn add_conifer(chunk: &mut PhotoChunk, base: Vec3, h: f32, width: f32, seed: i32
     let tr = width * 0.022;
     add_limb(
         &mut chunk.solid(Surface::Bark),
-        base - Vec3::Y * 0.25,
+        base - Vec3::Y * 0.55,
         base + Vec3::Y * (h * 0.97),
         tr * 1.25,
         tr * 0.18,
@@ -8664,13 +8980,16 @@ fn add_bush(chunk: &mut PhotoChunk, base: Vec3, size: f32, seed: i32) {
         base - Vec3::new(size, 0.0, size),
         base + Vec3::new(size, size * 1.3, size),
     ));
+    // Sink the leaf cards a little below the ground so the dome has no gap
+    // under it on a slope.
+    let root = base - Vec3::Y * (size * 0.20);
     let cards = 9usize;
     for i in 0..cards {
         let a =
             (i as f32 / cards as f32) * std::f32::consts::TAU + hash01(seed, i as i32, 31) * 0.9;
         let tilt = 0.25 + hash01(seed, i as i32 + 9, 31) * 0.5;
         let radial = Vec3::new(a.cos(), 0.0, a.sin());
-        let centre = base + radial * (size * 0.28) + Vec3::Y * (size * (0.42 + tilt * 0.3));
+        let centre = root + radial * (size * 0.28) + Vec3::Y * (size * (0.46 + tilt * 0.30));
         let out = (radial * tilt + Vec3::Y * (1.0 - tilt)).normalize();
         let right = radial.cross(Vec3::Y).normalize();
         let up = right.cross(out).normalize();
@@ -8692,12 +9011,13 @@ fn add_bush(chunk: &mut PhotoChunk, base: Vec3, size: f32, seed: i32) {
 /// A grass tuft: three crossed upright cards with the blades bending out.
 fn add_tuft(chunk: &mut PhotoChunk, base: Vec3, h: f32, seed: i32) {
     let w = h * 1.25;
+    let root = base - Vec3::Y * 0.10;
     for k in 0..3 {
         let ang = k as f32 * std::f32::consts::PI / 3.0 + hash01(seed, k, 37) * 0.35;
         let right = Vec3::new(ang.cos(), 0.0, ang.sin());
         let lean = Vec3::new(-ang.sin(), 0.0, ang.cos()) * 0.10;
         let up = (Vec3::Y + lean).normalize();
-        let centre = base + up * (h * 0.5);
+        let centre = root + up * (h * 0.5 + 0.10);
         add_solid_card(
             &mut chunk.grass,
             centre,
@@ -8724,6 +9044,7 @@ fn build_vegetation(
     quality: Quality,
     pads: &[BuildingPad],
     waters: &[WaterBed],
+    roads: &[RoadBed],
 ) {
     let dens = veg_density(quality);
     let mut tree_budget = (600.0 * dens) as usize;
@@ -8809,7 +9130,16 @@ fn build_vegetation(
         if in_still_water(waters, p) || blocked(p, shift) {
             continue;
         }
-        let ground = ground_surface(alignment, dem, &features.rails, pads, waters, p, shift);
+        let ground = ground_surface_with_roads(
+            alignment,
+            dem,
+            &features.rails,
+            pads,
+            waters,
+            p,
+            shift,
+            roads,
+        );
         let seed = (p.x * 17.0) as i32 + (p.y * 31.0) as i32;
         let base = Vec3::new(p.x, ground, p.y);
         let width = t.height * (0.52 + hash01(seed, 5, 43) * 0.16);
@@ -8867,8 +9197,16 @@ fn build_vegetation(
                 if in_still_water(waters, p) || blocked(p, hshift) {
                     continue;
                 }
-                let ground =
-                    ground_surface(alignment, dem, &features.rails, pads, waters, p, hshift);
+                let ground = ground_surface_with_roads(
+                    alignment,
+                    dem,
+                    &features.rails,
+                    pads,
+                    waters,
+                    p,
+                    hshift,
+                    roads,
+                );
                 let size = 1.25 + hash01(seed, 2, 61) * 0.85;
                 if !clearance::object_clears_all_tracks(
                     alignment,
@@ -8941,8 +9279,16 @@ fn build_vegetation(
                 {
                     continue;
                 }
-                let ground =
-                    ground_surface(alignment, dem, &features.rails, pads, waters, p, shift);
+                let ground = ground_surface_with_roads(
+                    alignment,
+                    dem,
+                    &features.rails,
+                    pads,
+                    waters,
+                    p,
+                    shift,
+                    roads,
+                );
                 let size = 0.72 + hash01(seed, 6, 74) * 0.75;
                 if !clearance::object_clears_all_tracks(
                     alignment,
@@ -9073,8 +9419,16 @@ fn build_vegetation(
                     if blocked(p, shift) {
                         continue;
                     }
-                    let ground =
-                        ground_surface(alignment, dem, &features.rails, pads, waters, p, shift);
+                    let ground = ground_surface_with_roads(
+                        alignment,
+                        dem,
+                        &features.rails,
+                        pads,
+                        waters,
+                        p,
+                        shift,
+                        roads,
+                    );
                     if is_wood {
                         if tree_budget > 0 && hash01(ix, iz, 26) > 0.18 {
                             let kind = match area.leaf_type.as_str() {
@@ -9222,8 +9576,16 @@ fn build_vegetation(
                     smp.position.z + right.z * off + fwd.y * along,
                 );
                 let gshift = frame_shift(alignment, track, gs.clamp(0.0, alignment.length_m));
-                let ground =
-                    ground_surface(alignment, dem, &features.rails, pads, waters, p, gshift);
+                let ground = ground_surface_with_roads(
+                    alignment,
+                    dem,
+                    &features.rails,
+                    pads,
+                    waters,
+                    p,
+                    gshift,
+                    roads,
+                );
                 // Keep the track clearance zone of every live track centre
                 // line clear.
                 if off.abs() < clearance::clearance_half_width() + 0.2
@@ -9283,7 +9645,16 @@ fn build_vegetation(
             if covered || off.abs() < clearance::clearance_half_width() + 0.5 {
                 continue;
             }
-            let ground = ground_surface(alignment, dem, &features.rails, pads, waters, p, shift);
+            let ground = ground_surface_with_roads(
+                alignment,
+                dem,
+                &features.rails,
+                pads,
+                waters,
+                p,
+                shift,
+                roads,
+            );
             if in_still_water(waters, p)
                 || blocked(p, shift)
                 || clearance::other_track_distance(&features.rails, q)
@@ -10203,14 +10574,17 @@ pub fn build_photo_chunk(
     let road_beds = build_road_beds(alignment, features, dem, track, s0, s1);
     // Buildings root to the same finished ground as the terrain mesh, so a
     // rail bench, water bed or road fill cannot raise the ground over a roof.
+    // A building just outside the chunk can still reach the chunk edge with
+    // its pad apron, so pads are collected with that reach; only buildings
+    // owned by this chunk draw here, and neighbouring chunks agree at seams.
+    let pad_reach = PAD_APRON_MAX_M + 2.0;
     let mut pads: Vec<BuildingPad> = Vec::new();
-    let mut chunk_buildings: Vec<&super::world::OwBuilding> = Vec::new();
-    let mut building_ground: Vec<f32> = Vec::new();
+    let mut draw_buildings: Vec<(&super::world::OwBuilding, f32, f32)> = Vec::new();
     for b in &features.buildings {
         if !super::world::os_source_allowed(b.source) {
             continue;
         }
-        if b.s + b.radius + 2.0 < s0 || b.s - b.radius - 2.0 > s1 {
+        if b.s + b.radius + pad_reach < s0 || b.s - b.radius - pad_reach > s1 {
             continue;
         }
         if b.outline.len() < 3 {
@@ -10224,10 +10598,9 @@ pub fn build_photo_chunk(
             .map(|h| h.iter().map(|p| *p + shift).collect::<Vec<Vec2>>())
             .filter(|h| h.len() >= 3)
             .collect();
-        if !building_clears_tracks(alignment, features, &outline, shift) {
-            continue;
-        }
-        if !building_clears_roads(alignment, track, features, &outline, shift) {
+        if !building_clears_tracks(alignment, features, &outline, shift)
+            || !building_clears_roads(b, &road_beds)
+        {
             continue;
         }
         let (g_min, g_max) = footprint_finished_ground_range(
@@ -10251,18 +10624,29 @@ pub fn build_photo_chunk(
             bbox.2 = bbox.2.max(p.x + 2.0);
             bbox.3 = bbox.3.max(p.y + 2.0);
         }
+        // Grade the footprint to the middle of the ground range: the uphill
+        // side is cut and the downhill side is filled by a similar amount,
+        // and walls reach down to the low side.
+        let pad_y = (g_min + g_max) * 0.5;
         pads.push(BuildingPad {
             outline,
             holes,
             bbox,
-            y: g_max,
+            y: pad_y,
         });
-        building_ground.push(g_min);
-        chunk_buildings.push(b);
+        if b.s + b.radius + 2.0 >= s0 && b.s - b.radius - 2.0 <= s1 {
+            draw_buildings.push((b, pad_y, g_min));
+        }
     }
+    let pad_margin = PAD_APRON_MAX_M - 2.0;
     let terrain_pads: Vec<BuildingPad> = pads
         .iter()
-        .filter(|p| p.bbox.2 >= cx0 && p.bbox.0 <= cx1 && p.bbox.3 >= cz0 && p.bbox.1 <= cz1)
+        .filter(|p| {
+            p.bbox.2 + pad_margin >= cx0
+                && p.bbox.0 - pad_margin <= cx1
+                && p.bbox.3 + pad_margin >= cz0
+                && p.bbox.1 - pad_margin <= cz1
+        })
         .cloned()
         .collect();
     set_proof_tag("terrain:build_terrain");
@@ -10333,12 +10717,8 @@ pub fn build_photo_chunk(
         &mut chunk, alignment, features, dem, track, s0, s1, &pads, &waters,
     );
     if !proof_hidden("buildings") {
-        for ((b, pad), g_min) in chunk_buildings
-            .iter()
-            .zip(pads.iter())
-            .zip(building_ground.iter())
-        {
-            add_building_grounded(&mut chunk, alignment, dem, track, b, pad.y, Some(*g_min));
+        for (b, pad_y, g_min) in &draw_buildings {
+            add_building_grounded(&mut chunk, alignment, dem, track, *b, *pad_y, Some(*g_min));
         }
     }
     let t3 = std::time::Instant::now();
@@ -10406,7 +10786,7 @@ pub fn build_photo_chunk(
     }
     let t5 = std::time::Instant::now();
     build_vegetation(
-        &mut chunk, alignment, features, dem, track, s0, s1, quality, &pads, &waters,
+        &mut chunk, alignment, features, dem, track, s0, s1, quality, &pads, &waters, &road_beds,
     );
     // Camera blockers: boxes of the tall solid meshes. Flat or track-side
     // surfaces (ballast, sleepers, rails, platforms, road surface, water)
@@ -10545,7 +10925,8 @@ mod tests {
             Vec2::new(20.0, 17.0),
         ];
         let shifted: Vec<Vec2> = outline.iter().map(|p| *p + shift).collect();
-        let (_g_min, pad_y) = footprint_ground_range(&alignment, &mut dem, &shifted, shift);
+        let (g_min, g_max) = footprint_ground_range(&alignment, &mut dem, &shifted, shift);
+        let pad_y = (g_min + g_max) * 0.5;
         features.buildings.push(super::super::world::OwBuilding {
             source: "OpenStreetMap Overpass",
             layer: "building",
@@ -12556,10 +12937,11 @@ mod tests {
             })
             .flat_map(|(_, m)| m.positions.iter().map(|p| p[1]))
             .fold(f32::NEG_INFINITY, f32::max);
+        let pad_expected = (g_min + g_max) * 0.5;
         assert!(
-            (high - (g_max + 8.0)).abs() < 0.1,
-            "roof line stays at the highest ground plus the wall height: {high} vs {}",
-            g_max + 8.0
+            (high - (pad_expected + 8.0)).abs() < 0.1,
+            "roof line sits on the graded pad plus the wall height: {high} vs {}",
+            pad_expected + 8.0
         );
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -12702,8 +13084,8 @@ mod tests {
             .flat_map(|(_, m)| m.positions.iter().map(|q| q[1]))
             .fold(f32::INFINITY, f32::min);
         assert!(
-            bark_min <= g + 0.05 && bark_min >= g - 0.6,
-            "trunk base sits on the ground at {g}, not {bark_min}"
+            bark_min <= g + 0.05 && bark_min >= g - 1.2,
+            "trunk base is buried into the ground at {g}, not {bark_min}"
         );
         assert!(y0 > g + 0.5, "crown clears the ground: {y0} vs {g}");
     }
@@ -12794,28 +13176,79 @@ mod tests {
     }
 
     #[test]
-    fn building_pad_does_not_cut_the_ground_under_a_slope() {
-        let (alignment, _track, mut dem, _features) = sample_alignment();
-        let shift = frame_shift(&alignment, &_track, 30.0);
-        let outline = vec![
-            Vec2::new(20.0, 10.0) + shift,
-            Vec2::new(32.0, 10.0) + shift,
-            Vec2::new(32.0, 20.0) + shift,
-            Vec2::new(20.0, 20.0) + shift,
+    fn building_pad_levels_its_footprint_and_blends_back_to_the_slope() {
+        let (alignment, track, mut dem, _features) = sample_alignment();
+        let root = test_dem_root("building-pad-slope");
+        // A real cross slope under and around the footprint.
+        write_test_dem_with(&root, false, &|col, row| {
+            20.0 + col as f32 * 0.035 + row as f32 * 0.02
+        });
+        let mut dem = DemCache::with_root(root.clone());
+        let shift = frame_shift(&alignment, &track, 30.0);
+        let local = vec![
+            Vec2::new(20.0, 10.0),
+            Vec2::new(32.0, 10.0),
+            Vec2::new(32.0, 20.0),
+            Vec2::new(20.0, 20.0),
         ];
+        let outline: Vec<Vec2> = local.iter().map(|p| *p + shift).collect();
         let (gmin, gmax) = footprint_ground_range(&alignment, &mut dem, &outline, shift);
+        assert!(
+            gmax - gmin > 0.2,
+            "test ground must slope under the building"
+        );
+        let mut bbox = (
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        );
+        for p in &outline {
+            bbox.0 = bbox.0.min(p.x - 2.0);
+            bbox.1 = bbox.1.min(p.y - 2.0);
+            bbox.2 = bbox.2.max(p.x + 2.0);
+            bbox.3 = bbox.3.max(p.y + 2.0);
+        }
+        let pad_y = (gmin + gmax) * 0.5;
         let pad = BuildingPad {
             outline: outline.clone(),
             holes: Vec::new(),
-            bbox: (20.0, 10.0, 32.0, 20.0),
-            y: gmax,
+            bbox,
+            y: pad_y,
         };
-        for p in &outline {
-            let natural = terrain_height(&alignment, &mut dem, *p - shift);
+        // Every corner and the centre of the footprint sit on the pad level.
+        for p in outline.iter().chain(std::iter::once(&centroid(&outline))) {
             let g = ground_surface(&alignment, &mut dem, &[], &[pad.clone()], &[], *p, shift);
-            assert!((g - natural).abs() < 1e-3, "pad must follow sampled ground");
-            assert!(natural >= gmin && natural <= gmax);
+            assert!(
+                (g - pad_y).abs() < 1e-3,
+                "footprint ground {g} is not level with the pad {pad_y}"
+            );
         }
+        // Just outside the wall the pad blends back toward natural ground,
+        // and well outside the apron the slope is unchanged.
+        let beside = Vec2::new(18.0, 10.0) + shift;
+        let g_beside = ground_surface(
+            &alignment,
+            &mut dem,
+            &[],
+            &[pad.clone()],
+            &[],
+            beside,
+            shift,
+        );
+        let natural_beside = terrain_height(&alignment, &mut dem, beside - shift);
+        assert!(
+            (g_beside - pad_y).abs() < (natural_beside - pad_y).abs() - 0.02,
+            "apron is a smooth blend toward the pad: {g_beside} vs ground {natural_beside}, pad {pad_y}"
+        );
+        let far = Vec2::new(2.0, 10.0) + shift;
+        let g_far = ground_surface(&alignment, &mut dem, &[], &[pad.clone()], &[], far, shift);
+        let natural_far = terrain_height(&alignment, &mut dem, far - shift);
+        assert!(
+            (g_far - natural_far).abs() < 1e-3,
+            "ground far from the pad keeps the natural slope"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

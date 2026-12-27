@@ -619,62 +619,6 @@ pub(crate) fn terrain_height(alignment: &Alignment, dem: &mut DemCache, p: Vec2)
     let t = ((d - flat_half) / width).clamp(0.0, 1.0);
     let smooth = t * t * (3.0 - 2.0 * t);
     let mut y = bed + delta * smooth;
-    // Road underpasses: the ground over the tunnel stays in place so the
-    // track, ballast and embankment remain unbroken. Outside each portal the
-    // road ramp is cut into the ground where it runs below the natural level.
-    for cr in &alignment.road_crossings {
-        if cr.kind != RoadCrossingKind::Under {
-            continue;
-        }
-        let rel = p - cr.pos;
-        let along = rel.dot(cr.dir).abs();
-        if along <= cr.half_span_m {
-            continue;
-        }
-        let across = (rel - cr.dir * rel.dot(cr.dir)).length();
-        let half_w = cr.road_half_width + 1.0;
-        if across >= half_w + 1.5 {
-            continue;
-        }
-        let ramp_y = cr.floor_y + (along - cr.half_span_m) * clearance::ROAD_RAMP_GRADE - 0.08;
-        if ramp_y >= y {
-            continue;
-        }
-        let blend = if across <= half_w {
-            1.0
-        } else {
-            1.0 - (across - half_w) / 1.5
-        };
-        y += (ramp_y - y) * blend;
-    }
-    // Road bridges: the ramps on both approaches stand on a raised road
-    // embankment, so no road surface hangs in the air beside the bridge.
-    for cr in &alignment.road_crossings {
-        if cr.kind != RoadCrossingKind::Over {
-            continue;
-        }
-        let rel = p - cr.pos;
-        let along = rel.dot(cr.dir).abs();
-        if along <= cr.half_span_m {
-            continue;
-        }
-        let across = (rel - cr.dir * rel.dot(cr.dir)).length();
-        let half_w = cr.road_half_width + 0.8;
-        if across >= half_w + 1.5 {
-            continue;
-        }
-        let deck_top = cr.rail_y + cr.clearance_m + clearance::ROAD_DECK_SLAB_M;
-        let ramp_y = deck_top - (along - cr.half_span_m) * clearance::ROAD_RAMP_GRADE - 0.10;
-        if ramp_y <= y {
-            continue;
-        }
-        let blend = if across <= half_w {
-            1.0
-        } else {
-            1.0 - (across - half_w) / 1.5
-        };
-        y += (ramp_y - y) * blend;
-    }
     y
 }
 

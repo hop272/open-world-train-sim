@@ -159,14 +159,24 @@ tracing tile grid; `LINUX_TRAINSIM_OPENWORLD_DIR` moves the cache folder.
   drawn too: loops, sidings and yards in a duller tone, disused lines rusty
   and overgrown, each with textured ballast, sleepers and rails.
 - **Buildings**: each building stands flat on a levelled pad under its own
-  OpenStreetMap footprint, with windows, doors, roofs and chimneys. A
+  OpenStreetMap footprint, with windows, doors, roofs and chimneys. The pad
+  takes the middle of the natural ground range under the footprint and blends
+  back to the natural slope over an apron; road shelves, water shores and
+  bridge approach ramps beside the footprint do not set its level, and the
+  pad cuts a ramp that passes through the footprint. Walls reach below the
+  pad to the lowest footprint ground. A
   building whose footprint contains the line becomes an over-track shed
   with its ends open toward the platforms, so the line stays in sight.
 - **Streets and lineside**: roads with width from `width` or `lanes`,
   surface from `surface`, footpaths and cycleways, bridges, walls,
   retaining walls, fences, guard rails, hedges, street lamps, benches,
   shelters, bins, cycle stands, post boxes, fountains, gantries, a
-  crossing deck where a road crosses the line, and shop buildings.
+  crossing deck where a road crosses the line, and shop buildings. Posts,
+  poles, fences, walls, signals, masts and plants use the lowest ground
+  around their own base position and bury their feet below it. Road bridge
+  and underpass approach ramps follow the bends of the actual road centre
+  line, not the straight crossing tangent, and the ground is graded to the
+  road bed on the approaches but left natural across the span.
 - **Vegetation**: trees, conifers, bushes, hedges and grass tufts as alpha
   cards. Trees come from mapped trees, tree rows, woods, scrub and
   orchards. All cards go through one foliage material with no mirror
@@ -222,14 +232,32 @@ start the game. It plans the route given by `OW_AUTO_FROM_LAT/LON` and
 `OW_AUTO_LINESIDE_DIST=25` and `OW_AUTO_LINESIDE_HEIGHT=8` (lineside views),
 `OW_AUTO_ONLY=01,05` (prefix list of views to keep), `OW_AUTO_SETTLE=3`
 (frames to wait per view) and `OW_AUTO_AHEAD=1500` (metres of chunks
-ahead). Add `OW_WEATHER=clear|cloudy|rain|fog|snow|thunder` (with
-`OW_WEATHER_FLASH=1` for a held bolt) and `OW_TIME` to make weather proof
-shots repeatable at any corridor. `OW_WINDOW=1920x1080` sets the window size,
+ahead). `OW_AUTO_FIXED=0` drops the four default views and starts numbering
+at 01; `OW_AUTO_WIND_MS=0` or `16` pins the water wind speed for calm and
+windy comparison shots. Add `OW_WEATHER=clear|cloudy|rain|fog|snow|thunder`
+(with `OW_WEATHER_FLASH=1` for a held bolt) and `OW_TIME` to make weather
+proof shots repeatable at any corridor. `OW_WINDOW=1920x1080` sets the window size,
 and `OW_PERF_FRAMES=14` runs that many playing frames, logs the average frame
 time (`Open World perf: frame avg ... ms`) and exits; both are for frame-cost
 measurements. `OW_MAP_SHOT=<dir>` with optional `OW_MAP_ZOOM=13` opens the map,
 saves `map.png` and exits. `OW_NO_MIPS=1` and `OW_ANISO=1` shorten
 software Vulkan proof runs.
+
+Saved proof cameras live in `tools/openworld_proof_views.json`. Re-take the
+same Stirling to Dunblane views with:
+
+```
+python3 tools/openworld_proof.py --route stirling --shots /tmp/owts-views \
+  --cache-dir /tmp/owts-proof-cache --saved-views tools/openworld_proof_views.json \
+  --view-set stirling --views-only
+```
+
+The `stirling` set holds fixed cameras for the harbour road, the apartment
+wall, the River Forth water, the slate church roof and a corrugated metal
+harbour roof. `water_calm` and `water_windy` use the same water camera with
+`wind_ms` 0 and 16, so only the wind speed changes between the two shots
+(`--wind-ms` overrides the saved speed). Each view in the file has a `name`,
+an `s` chunk anchor, an `eye` and a `look` in world metres.
 
 ## Limits
 

@@ -458,6 +458,14 @@ def main(argv=None):
     ap.add_argument("--window", default="", help="OW_WINDOW value, e.g. 1280x720")
     ap.add_argument("--mips", action="store_true",
                     help="keep texture mip maps and anisotropy for image-quality shots")
+    ap.add_argument("--saved-views", default=None,
+                    help="JSON camera file (default tools/openworld_proof_views.json)")
+    ap.add_argument("--view-set", default="",
+                    help="named saved view set from --saved-views, e.g. stirling")
+    ap.add_argument("--views-only", action="store_true",
+                    help="capture only the saved view set, from shot 01")
+    ap.add_argument("--wind-ms", type=float, default=None,
+                    help="pin the water wind speed in m/s (proof only)")
     ap.add_argument("--made-up-rail", default=None,
                     help="made-up straight rail corridor through LAT,LON, no live fetch")
     ap.add_argument("--made-up-valley", action="store_true",
@@ -575,6 +583,13 @@ def main(argv=None):
         return 2
     with proof_workspace() as work:
         cache, gpkg, zpath = prepare(work, lines)
+        # Reuse map feature chunks and DEM tiles cached from an earlier proof
+        # run in --cache-dir, so the same cameras refill the same world fast.
+        for sub in ("map", "dem"):
+            src = cache_dir / sub
+            dst = cache / sub
+            if src.exists() and not dst.exists():
+                shutil.copytree(src, dst)
         print(f"proof data: {len(lines)} OSM ways -> {gpkg.name}, {zpath.name} (temp, removed after run)")
         env = dict(os.environ)
         env.update({
@@ -609,6 +624,8 @@ def main(argv=None):
             env["OW_PROOF_GROUND_GRID"] = str(valley_grid)
         if args.auto_only:
             env["OW_AUTO_ONLY"] = args.auto_only
+        if args.wind_ms is not None:
+            env["OW_AUTO_WIND_MS"] = str(args.wind_ms)
         if args.auto_ahead:
             env["OW_AUTO_AHEAD"] = args.auto_ahead
         def run_game(extra_env, logname="game.log"):
@@ -667,8 +684,39 @@ def main(argv=None):
                 if not args.auto_only:
                     env["OW_AUTO_ONLY"] = ",".join(f"{5 + i:02d}" for i in range(len(views)))
                 print(f"site {site.get('id')} {site.get('kind')} s={site.get('s'):.0f} -> {[v['name'] for v in views]}")
+        if args.view_set:
+            sv_path = (Path(args.saved_views).expanduser() if args.saved_views
+                       else Path(__file__).with_name("openworld_proof_views.json"))
+            data = json.loads(sv_path.read_text())
+            if args.view_set not in data:
+                print(f"saved view set not found: {args.view_set} in {sv_path}", file=sys.stderr)
+                return 2
+            entry = data[args.view_set]
+            views = entry.get("views", []) if isinstance(entry, dict) else entry
+            if not views:
+                print(f"saved view set is empty: {args.view_set}", file=sys.stderr)
+                return 2
+            if isinstance(entry, dict) and "wind_ms" in entry and args.wind_ms is None:
+                env["OW_AUTO_WIND_MS"] = str(entry["wind_ms"])
+            vpath = shots / "site_views.json"
+            vpath.write_text(json.dumps(views))
+            env["OW_AUTO_SITE_VIEWS"] = str(vpath)
+            if args.views_only:
+                env["OW_AUTO_FIXED"] = "0"
+                env["OW_AUTO_ONLY"] = ",".join(f"{1 + i:02d}" for i in range(len(views)))
+            elif not args.auto_only:
+                env["OW_AUTO_ONLY"] = ",".join(f"{5 + i:02d}" for i in range(len(views)))
+            print(f"saved views {args.view_set} -> {[v['name'] for v in views]} (wind {env.get('OW_AUTO_WIND_MS', 'weather')})")
         # Run from the temp folder so nothing is written into the repository.
-        return run_game({})
+        rc = run_game({})
+        # Keep the downloaded DEM tiles and map chunks in --cache-dir for the
+        # next proof run, outside the repository.
+        for sub in ("map", "dem"):
+            src = cache / sub
+            dst = cache_dir / sub
+            if src.exists():
+                shutil.copytree(src, dst, dirs_exist_ok=True)
+        return rc
 
 
 if __name__ == "__main__":
