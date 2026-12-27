@@ -514,8 +514,13 @@ impl Settings {
         let base = std::env::var("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|_| {
-                let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-                PathBuf::from(home).join(".config")
+                if let Ok(home) = std::env::var("HOME") {
+                    PathBuf::from(home).join(".config")
+                } else if let Some(dir) = crate::paths::roaming_appdata_dir() {
+                    dir
+                } else {
+                    PathBuf::from(".").join(".config")
+                }
             });
         base.join("linux-trainsim")
     }

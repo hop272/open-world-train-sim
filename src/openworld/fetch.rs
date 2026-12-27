@@ -402,8 +402,13 @@ pub(crate) fn cache_root() -> PathBuf {
     let base = std::env::var("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|_| {
-            let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-            PathBuf::from(home).join(".cache")
+            if let Ok(home) = std::env::var("HOME") {
+                PathBuf::from(home).join(".cache")
+            } else if let Some(dir) = crate::paths::local_appdata_dir() {
+                dir
+            } else {
+                PathBuf::from(".").join(".cache")
+            }
         });
     base.join("linux-trainsim").join("openworld").join("map")
 }
