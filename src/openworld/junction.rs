@@ -652,9 +652,10 @@ mod tests {
         assert!(d.junctions.iter().all(|j| j.branches.len() == 3));
     }
 
-    /// Crossover service way is skipped and does not make turnouts.
+    /// A short crossover service way is a real connection between two
+    /// running lines: both ends are junctions with three arms each.
     #[test]
-    fn crossover_service_way_is_skipped() {
+    fn crossover_service_way_gives_two_junctions() {
         let mut cross = way_tags(3, &[(0.0, 0.0), (30.0, 4.0)], "", "crossover");
         cross.tags.maxspeed_kmh = None;
         let ways = vec![
@@ -663,7 +664,8 @@ mod tests {
             cross,
         ];
         let d = detect(&ways);
-        assert!(d.junctions.is_empty());
+        assert_eq!(d.junctions.len(), 2, "both ends of the crossover");
+        assert!(d.junctions.iter().all(|j| j.branches.len() == 3));
     }
 
     /// Closed loop way touching a main line at one node is ignored.
