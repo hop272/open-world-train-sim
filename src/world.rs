@@ -8,7 +8,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::math::Affine2;
 use bevy::{
     asset::RenderAssetUsages,
-    light::{CascadeShadowConfigBuilder, NotShadowCaster},
+    light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap, NotShadowCaster},
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
@@ -363,26 +363,30 @@ pub fn setup_world(
 
     let textures = graphics::make_textures(&mut images, quality);
 
-    // Sun. Shadows cover the area around the player, not the whole route.
-    let (cascades, maximum_distance) = match quality {
-        Quality::Low => (1, 120.0),
-        Quality::Medium => (3, 260.0),
-        Quality::High => (4, 360.0),
+    // Sun. Cascaded shadow maps stay detailed near the train and reach into
+    // the distance haze, so shadows do not stop at a hard line near the track.
+    let (cascades, first_far, maximum_distance, shadow_size) = match quality {
+        Quality::Low => (2, 24.0, 300.0, 1024),
+        Quality::Medium => (3, 32.0, 600.0, 2048),
+        Quality::High => (4, 40.0, 1000.0, 4096),
     };
+    commands.insert_resource(DirectionalLightShadowMap { size: shadow_size });
     commands.spawn((
         SunLight,
         DirectionalLight {
             color: Color::srgb(1.0, 0.95, 0.86),
             illuminance: 34_000.0,
-            shadow_maps_enabled: quality != Quality::Low,
+            shadow_maps_enabled: true,
+            shadow_depth_bias: 0.03,
+            shadow_normal_bias: 1.4,
             ..default()
         },
         Transform::from_xyz(0.0, 60.0, 0.0)
             .looking_to(Vec3::new(-0.38, -0.62, 0.55).normalize(), Vec3::Y),
         CascadeShadowConfigBuilder {
             num_cascades: cascades,
-            minimum_distance: 0.5,
-            first_cascade_far_bound: 28.0,
+            minimum_distance: 0.4,
+            first_cascade_far_bound: first_far,
             maximum_distance,
             overlap_proportion: 0.22,
             ..default()
@@ -542,19 +546,25 @@ pub fn setup_world(
         .id();
 
     // Temporal anti-aliasing runs on the internal camera before FSR upscales
-    // the frame. It is on for Medium and High; Low stays on plain FSR 1 so
-    // weak machines keep a smooth frame rate.
-    if quality != Quality::Low {
+    // the frame. Medium and High use TAA; Low uses SMAA 1x so weak machines
+    // still get clean edges without temporal ghosting or the TAA cost.
+    if quality == Quality::Low {
+        commands
+            .entity(camera)
+            .insert(bevy::anti_alias::smaa::Smaa {
+                preset: bevy::anti_alias::smaa::SmaaPreset::Medium,
+            });
+    } else {
         commands
             .entity(camera)
             .insert(bevy::anti_alias::taa::TemporalAntiAliasing::default());
     }
     info!(
-        "Anti-aliasing: FSR 1 EASU+RCAS with temporal AA {}",
-        if quality != Quality::Low {
-            "on (Medium/High)"
+        "Anti-aliasing: FSR 1 EASU+RCAS with {} on (all presets)",
+        if quality == Quality::Low {
+            "SMAA Low"
         } else {
-            "off (Low)"
+            "temporal AA Medium/High"
         }
     );
 

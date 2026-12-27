@@ -255,42 +255,47 @@ impl Surface {
     /// Texture set name, sRGB tint, roughness, metallic, reflectance.
     pub fn spec(self) -> (Option<&'static str>, [f32; 3], f32, f32, f32) {
         match self {
-            Surface::Ballast => (Some("ballast"), [0.82, 0.80, 0.76], 0.95, 0.0, 0.35),
-            Surface::Sleeper => (Some("concrete"), [0.58, 0.55, 0.50], 0.88, 0.0, 0.35),
+            Surface::Ballast => (Some("ballast"), [0.82, 0.80, 0.76], 0.92, 0.0, 0.35),
+            Surface::Sleeper => (Some("concrete"), [0.58, 0.55, 0.50], 0.86, 0.0, 0.35),
             // Polished running surface: a real metal response (sky reflection
-            // from the environment map) rather than grey plastic.
-            Surface::RailSteel => (None, [0.58, 0.57, 0.55], 0.30, 0.82, 0.62),
-            Surface::MastSteel => (Some("metal"), [0.52, 0.54, 0.56], 0.55, 0.55, 0.5),
-            Surface::Wire => (None, [0.52, 0.53, 0.56], 0.50, 0.15, 0.5),
-            Surface::Concrete => (Some("concrete"), [0.86, 0.85, 0.82], 0.90, 0.0, 0.4),
-            Surface::PlatformTop => (Some("concrete"), [0.76, 0.74, 0.70], 0.88, 0.0, 0.4),
-            Surface::PlatformEdge => (Some("concrete"), [0.95, 0.93, 0.88], 0.85, 0.0, 0.4),
+            // from the environment map) with a tight but not mirror gloss.
+            Surface::RailSteel => (None, [0.58, 0.57, 0.55], 0.26, 0.85, 0.65),
+            Surface::MastSteel => (Some("metal"), [0.52, 0.54, 0.56], 0.50, 0.60, 0.5),
+            Surface::Wire => (None, [0.52, 0.53, 0.56], 0.45, 0.30, 0.5),
+            Surface::Concrete => (Some("concrete"), [0.86, 0.85, 0.82], 0.88, 0.0, 0.4),
+            Surface::PlatformTop => (Some("concrete"), [0.76, 0.74, 0.70], 0.86, 0.0, 0.4),
+            Surface::PlatformEdge => (Some("concrete"), [0.95, 0.93, 0.88], 0.82, 0.0, 0.4),
             Surface::PlatformLine => (None, [0.93, 0.88, 0.62], 0.75, 0.0, 0.4),
-            Surface::Asphalt => (Some("asphalt"), [0.86, 0.86, 0.88], 0.80, 0.0, 0.45),
-            Surface::Gravel => (Some("gravel"), [0.78, 0.74, 0.68], 0.92, 0.0, 0.35),
+            Surface::Asphalt => (Some("asphalt"), [0.86, 0.86, 0.88], 0.78, 0.0, 0.45),
+            Surface::Gravel => (Some("gravel"), [0.78, 0.74, 0.68], 0.93, 0.0, 0.35),
             Surface::Dirt => (Some("dirt"), [0.80, 0.74, 0.68], 0.94, 0.0, 0.35),
             Surface::StoneWarm => (Some("stone"), [1.0, 0.86, 0.68], 0.88, 0.0, 0.4),
             Surface::StoneGrey => (Some("stone"), [0.78, 0.78, 0.80], 0.88, 0.0, 0.4),
-            Surface::BrickRed => (Some("brick"), [0.80, 0.64, 0.54], 0.84, 0.0, 0.4),
-            Surface::BrickDark => (Some("brick"), [0.48, 0.38, 0.34], 0.84, 0.0, 0.4),
-            Surface::RenderWhite => (Some("render"), [0.90, 0.89, 0.86], 0.88, 0.0, 0.35),
-            Surface::RenderCream => (Some("render"), [0.90, 0.82, 0.66], 0.88, 0.0, 0.35),
-            Surface::RenderGrey => (Some("render"), [0.70, 0.73, 0.76], 0.90, 0.0, 0.35),
-            Surface::MetalClad => (Some("metal"), [0.72, 0.76, 0.80], 0.52, 0.25, 0.5),
-            Surface::RustClad => (Some("rust"), [0.82, 0.72, 0.66], 0.72, 0.1, 0.4),
-            Surface::SlateRoof => (Some("slate"), [0.72, 0.76, 0.82], 0.62, 0.0, 0.45),
+            Surface::BrickRed => (Some("brick"), [0.80, 0.64, 0.54], 0.82, 0.0, 0.4),
+            Surface::BrickDark => (Some("brick"), [0.48, 0.38, 0.34], 0.82, 0.0, 0.4),
+            Surface::RenderWhite => (Some("render"), [0.90, 0.89, 0.86], 0.87, 0.0, 0.35),
+            Surface::RenderCream => (Some("render"), [0.90, 0.82, 0.66], 0.87, 0.0, 0.35),
+            Surface::RenderGrey => (Some("render"), [0.70, 0.73, 0.76], 0.89, 0.0, 0.35),
+            // Painted metal sheet: mostly dielectric paint with a light coat,
+            // a little metallic response and a soft clearcoat.
+            Surface::MetalClad => (Some("metal"), [0.72, 0.76, 0.80], 0.44, 0.20, 0.5),
+            Surface::RustClad => (Some("rust"), [0.82, 0.72, 0.66], 0.78, 0.05, 0.4),
+            Surface::SlateRoof => (Some("slate"), [0.72, 0.76, 0.82], 0.60, 0.0, 0.48),
             Surface::TileRoof => (Some("rooftile"), [0.88, 0.64, 0.48], 0.72, 0.0, 0.42),
             Surface::FlatRoof => (Some("concrete"), [0.80, 0.79, 0.75], 0.88, 0.0, 0.35),
-            Surface::FrameWhite => (Some("render"), [0.98, 0.98, 0.96], 0.62, 0.0, 0.45),
-            Surface::Door => (Some("wood"), [0.42, 0.30, 0.24], 0.70, 0.0, 0.4),
-            Surface::DoorGreen => (Some("wood"), [0.26, 0.40, 0.32], 0.70, 0.0, 0.4),
+            Surface::FrameWhite => (Some("render"), [0.98, 0.98, 0.96], 0.50, 0.0, 0.45),
+            Surface::Door => (Some("wood"), [0.42, 0.30, 0.24], 0.68, 0.0, 0.4),
+            Surface::DoorGreen => (Some("wood"), [0.26, 0.40, 0.32], 0.68, 0.0, 0.4),
             Surface::ChimneyPot => (Some("rooftile"), [0.72, 0.46, 0.34], 0.82, 0.0, 0.4),
             Surface::Bark => (Some("bark"), [0.52, 0.45, 0.38], 0.94, 0.0, 0.3),
-            Surface::Glass => (None, [0.035, 0.05, 0.06], 0.07, 0.55, 0.75),
-            Surface::HillWater => (None, [0.05, 0.12, 0.16], 0.06, 0.15, 0.6),
-            // Tunnel lining: very dark, fully rough and no specular, so strong
-            // direct sun never lights bright facets inside the bore.
-            Surface::TunnelSooth => (None, [0.06, 0.058, 0.055], 1.0, 0.0, 0.0),
+            // Glass is a dielectric: high reflectance comes from Fresnel, not
+            // from a metal base. The custom water/glass shader add reflection
+            // and refraction; these values keep the fallback material right.
+            Surface::Glass => (None, [0.035, 0.05, 0.06], 0.045, 0.0, 0.92),
+            Surface::HillWater => (None, [0.05, 0.12, 0.16], 0.06, 0.0, 0.6),
+            // Tunnel lining: very dark and fully rough, so strong direct sun
+            // never lights bright facets inside the bore.
+            Surface::TunnelSooth => (None, [0.06, 0.058, 0.055], 1.0, 0.0, 0.05),
         }
     }
 }
@@ -535,6 +540,15 @@ pub fn create_materials(
                 material.metallic = 0.0;
             }
         }
+        if matches!(
+            surface,
+            Surface::MetalClad | Surface::FrameWhite | Surface::Door | Surface::DoorGreen
+        ) {
+            // Painted metal and painted joinery carry a thin clear coat, so
+            // paint has a softer, broader highlight than bare polished metal.
+            material.clearcoat = 0.45;
+            material.clearcoat_perceptual_roughness = 0.18;
+        }
         if surface == Surface::Glass {
             material.cull_mode = None;
         }
@@ -631,6 +645,23 @@ mod tests {
             assert!(tex.is_some(), "{s:?} has a texture set");
             assert!(rough >= 0.6 && rough <= 1.0, "{s:?} rough {rough}");
         }
+    }
+
+    #[test]
+    fn glass_is_dielectric_and_painted_metal_is_not_bare_chrome() {
+        let (_, _, glass_rough, glass_metal, glass_refl) = Surface::Glass.spec();
+        assert!(glass_rough <= 0.08, "glass rough {glass_rough}");
+        assert!(glass_metal <= 0.05, "glass metal {glass_metal}");
+        assert!(glass_refl >= 0.85, "glass reflectance {glass_refl}");
+        let (_, _, clad_rough, clad_metal, _) = Surface::MetalClad.spec();
+        assert!(
+            (0.30..=0.55).contains(&clad_rough),
+            "painted metal rough {clad_rough}"
+        );
+        assert!(
+            clad_metal > 0.05 && clad_metal < 0.4,
+            "painted metal {clad_metal}"
+        );
     }
 
     #[test]

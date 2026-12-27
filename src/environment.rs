@@ -44,6 +44,29 @@ pub fn night_factor(time_of_day: f32) -> f32 {
     1.0 - smooth((sun_altitude(time_of_day) + 0.16) / 0.34)
 }
 
+/// How deep the train is inside a tunnel at route distance `s`:
+/// 0 in open air, 1 well inside the bore. The change is smoothed over the
+/// 18 m next to each portal so the cab light does not switch in one frame.
+pub fn tunnel_cover_at(
+    structures: &[crate::openworld::route_build::AlignStructure],
+    s: f32,
+) -> f32 {
+    const PORTAL_FADE_M: f32 = 18.0;
+    let mut cover: f32 = 0.0;
+    for st in structures {
+        if st.kind != crate::openworld::route_build::AlignStructureKind::Tunnel {
+            continue;
+        }
+        if st.s1 <= st.s0 || s < st.s0 || s > st.s1 {
+            continue;
+        }
+        let enter = ((s - st.s0) / PORTAL_FADE_M).clamp(0.0, 1.0);
+        let leave = ((st.s1 - s) / PORTAL_FADE_M).clamp(0.0, 1.0);
+        cover = cover.max(enter.min(leave));
+    }
+    cover
+}
+
 /// Everything the frame needs for lighting and weather, in one value.
 #[derive(Debug, Clone, Copy)]
 pub struct EnvironmentLook {
@@ -68,11 +91,33 @@ pub struct EnvironmentLook {
 }
 
 /// Values shared with other systems (headlights, wet track, cab light).
-#[derive(Resource, Debug, Clone, Copy, Default)]
+#[derive(Resource, Debug, Clone, Copy)]
 pub struct EnvironmentVisuals {
     pub night: f32,
     pub wet: f32,
     pub ev100: f32,
+    /// 1 in full daylight, 0 at night.
+    pub daylight: f32,
+    /// Direction towards the sun (or moon at night).
+    pub sun_dir: [f32; 3],
+    /// Colour of the sun (or moon) light.
+    pub sun_colour: [f32; 3],
+    /// 0 in open air, 1 inside a tunnel. Filled by `update_tunnel_cover`.
+    pub tunnel: f32,
+}
+
+impl Default for EnvironmentVisuals {
+    fn default() -> Self {
+        Self {
+            night: 0.0,
+            wet: 0.0,
+            ev100: 12.0,
+            daylight: 1.0,
+            sun_dir: [0.0, -1.0, 0.0],
+            sun_colour: [1.0, 1.0, 1.0],
+            tunnel: 0.0,
+        }
+    }
 }
 
 pub fn look(settings: &Settings, quality: Quality) -> EnvironmentLook {
@@ -309,6 +354,38 @@ pub fn apply_exposure(
         if (exposure.ev100 - ev100).abs() > 0.001 {
             exposure.ev100 = ev100;
         }
+    }
+}
+
+/// Track the train position against the route's tunnel structures. Open
+/// World routes carry their tunnel spans in the alignment; other routes
+/// have none, so the cab always sees open sky there.
+pub fn update_tunnel_cover(
+    kind: Option<Res<crate::openworld::SessionKind>>,
+    state: Option<Res<crate::train::TrainState>>,
+    data: Option<Res<crate::openworld::world::OwData>>,
+    mut visuals: Option<ResMut<EnvironmentVisuals>>,
+) {
+    let Some(state) = state else {
+        return;
+    };
+    let open_world = kind
+        .as_ref()
+        .is_some_and(|k| **k == crate::openworld::SessionKind::OpenWorld);
+    let cover = if open_world {
+        data.as_ref()
+            .and_then(|d| {
+                d.alignment
+                    .as_ref()
+                    .or_else(|| d.prepared.as_ref().map(|p| &p.alignment))
+            })
+            .map(|a| tunnel_cover_at(&a.structures, state.s_front))
+            .unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    if let Some(mut visuals) = visuals.as_mut() {
+        visuals.tunnel = cover;
     }
 }
 
@@ -631,6 +708,9 @@ pub fn update_environment(
         settings.quality,
         route_sky.as_ref().and_then(|r| r.environment.as_ref()),
     );
+    let tunnel_cover = visual_state.as_ref().map(|v| v.tunnel).unwrap_or(0.0);
+    let ambient_factor = 1.0 - 0.82 * tunnel_cover;
+    let sun_factor = 1.0 - 0.94 * tunnel_cover;
     let fog_colour = Color::srgb(look.fog_colour[0], look.fog_colour[1], look.fog_colour[2]);
     clear.0 = fog_colour;
     ambient.color = Color::srgb(
@@ -638,27 +718,36 @@ pub fn update_environment(
         look.ambient_colour[1],
         look.ambient_colour[2],
     );
-    ambient.brightness = look.ambient_brightness;
+    ambient.brightness = look.ambient_brightness * ambient_factor;
     if let Some(state) = visual_state.as_mut() {
         state.night = look.night;
+        state.daylight = (1.0 - look.night).clamp(0.0, 1.0);
+        state.sun_dir = [look.sun_to.x, look.sun_to.y, look.sun_to.z];
+        state.sun_colour = look.sun_colour;
         state.wet = look.wet;
         state.ev100 = look.ev100;
     }
 
-    // Foliage: OpenRails multiplies vegetation colour by a flat ambient
-    // modifier that falls at night. Scale the plant materials' emissive term
-    // so trees read as leaves in daylight and darken with the sun.
-    let plant_boost = 0.03 + 0.97 * (1.0 - look.night);
+    // Foliage: OpenRails stores leaf textures dark. Keep only a small
+    // daylight fill so the PBR sun and sky do the shading instead of a flat
+    // unlit glow.
+    let plant_boost = 0.03 + 0.97 * (1.0 - look.night) * (1.0 - tunnel_cover);
     for handle in crate::world::plant_materials() {
         if let Some(mut material) = materials.get_mut(&handle) {
-            material.emissive =
-                LinearRgba::new(4.0 * plant_boost, 4.3 * plant_boost, 3.6 * plant_boost, 1.0);
+            material.emissive = LinearRgba::new(
+                0.18 * plant_boost,
+                0.22 * plant_boost,
+                0.16 * plant_boost,
+                1.0,
+            );
         }
     }
     for (mut light, mut transform) in &mut suns {
         light.color = Color::srgb(look.sun_colour[0], look.sun_colour[1], look.sun_colour[2]);
-        light.illuminance = look.sun_illuminance;
-        light.shadow_maps_enabled = settings.quality != Quality::Low;
+        light.illuminance = look.sun_illuminance * sun_factor;
+        light.shadow_maps_enabled = true;
+        light.shadow_depth_bias = 0.03;
+        light.shadow_normal_bias = 1.4;
         *transform = Transform::from_xyz(0.0, 60.0, 0.0).looking_to(-look.sun_to, Vec3::Y);
     }
     if let Ok(handle) = skies.single() {
@@ -773,6 +862,73 @@ mod tests {
         let dusk = look(&dusk_settings, Quality::Medium);
         assert!(dusk.night > 0.05 && dusk.night < 0.98);
         assert!(dusk.sun_colour[0] > dusk.sun_colour[2]);
+    }
+
+    #[test]
+    fn night_ambient_is_dark_blue_not_black() {
+        let mut settings = Settings::default();
+        settings.time_of_day = 0.5;
+        let night = look(&settings, Quality::Medium);
+        assert!(
+            night.ambient_colour[2] > night.ambient_colour[0] * 1.5,
+            "night ambient must be blue: {:?}",
+            night.ambient_colour
+        );
+        assert!(
+            night.ambient_brightness > 200.0,
+            "night ambient must not be black: {}",
+            night.ambient_brightness
+        );
+        let mut noon_settings = Settings::default();
+        noon_settings.time_of_day = 12.0;
+        let noon = look(&noon_settings, Quality::Medium);
+        assert!(noon.ambient_brightness > night.ambient_brightness * 3.0);
+    }
+
+    #[test]
+    fn sun_direction_follows_morning_to_evening() {
+        use crate::openworld::route_build::{AlignStructure, AlignStructureKind};
+        let mut settings = Settings::default();
+        settings.weather = Weather::Clear;
+        settings.time_of_day = 8.0;
+        let morning = look(&settings, Quality::High);
+        settings.time_of_day = 12.0;
+        let noon = look(&settings, Quality::High);
+        settings.time_of_day = 16.0;
+        let evening = look(&settings, Quality::High);
+        assert!(
+            morning.sun_to.x > 0.2,
+            "morning sun east: {:?}",
+            morning.sun_to
+        );
+        assert!(
+            evening.sun_to.x < -0.2,
+            "evening sun west: {:?}",
+            evening.sun_to
+        );
+        assert!(noon.sun_to.y > 0.8, "noon sun high: {:?}", noon.sun_to);
+        assert!(noon.sun_to.y > morning.sun_to.y && noon.sun_to.y > evening.sun_to.y);
+
+        let tunnel = AlignStructure {
+            kind: AlignStructureKind::Tunnel,
+            s0: 100.0,
+            s1: 300.0,
+            height_m: 0.0,
+            name: "Proof Tunnel".into(),
+        };
+        let bridge = AlignStructure {
+            kind: AlignStructureKind::Bridge,
+            s0: 400.0,
+            s1: 500.0,
+            height_m: 8.0,
+            name: String::new(),
+        };
+        let spans = [tunnel, bridge];
+        assert_eq!(tunnel_cover_at(&spans, 50.0), 0.0);
+        assert_eq!(tunnel_cover_at(&spans, 450.0), 0.0);
+        assert!(tunnel_cover_at(&spans, 106.0) > 0.0 && tunnel_cover_at(&spans, 106.0) < 0.5);
+        assert!((tunnel_cover_at(&spans, 200.0) - 1.0).abs() < 1e-6);
+        assert!(tunnel_cover_at(&spans, 296.0) > 0.0 && tunnel_cover_at(&spans, 296.0) < 0.5);
     }
 
     #[test]

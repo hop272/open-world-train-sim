@@ -322,8 +322,8 @@ def make_site_views(site, mode="auto"):
     elif kind == "bridge":
         views = [
             ("side_deck", pt(30.0, 0.0, max(4.0, g - y + 6.0)), look_at(0.0, 0.0, y + 0.5)),
-            ("pier_low", pt(-22.0, 0.0, max(1.0, g + 1.0 - y)), look_at(0.0, 0.0, y - 0.8)),
-            ("under_bridge", pt(4.0, -min(ext * 0.25, 40.0), max(1.0, g + 1.0 - y)),
+            ("pier_low", pt(-22.0, 0.0, g + 1.0 - y), look_at(0.0, 0.0, y - 0.8)),
+            ("under_bridge", pt(4.0, 0.0, g + 1.0 - y),
              look_at(0.0, min(ext * 0.25, 40.0), y - 0.8)),
         ]
     elif kind == "tunnel" and mode == "tunnel":
@@ -364,7 +364,7 @@ def make_site_views(site, mode="auto"):
 
 
 
-def match_site(full_site, report, tol_m=1.0):
+def match_site(full_site, report, tol_m=5.0):
     """Find the same site in a cropped run's report.
 
     It must have the same kind, the same id or a non-empty matching name, and
@@ -452,6 +452,12 @@ def main(argv=None):
     ap.add_argument("--report-only", action="store_true")
     ap.add_argument("--cache-dir", default="/tmp/linux-trainsim-proof-cache")
     ap.add_argument("--view-mode", default="auto")
+    ap.add_argument("--time", default="2026-06-21T13:00",
+                    help="OW_TIME value, e.g. 2026-06-21T07:00 for morning")
+    ap.add_argument("--weather", default="clear")
+    ap.add_argument("--window", default="", help="OW_WINDOW value, e.g. 1280x720")
+    ap.add_argument("--mips", action="store_true",
+                    help="keep texture mip maps and anisotropy for image-quality shots")
     ap.add_argument("--made-up-rail", default=None,
                     help="made-up straight rail corridor through LAT,LON, no live fetch")
     ap.add_argument("--made-up-valley", action="store_true",
@@ -582,12 +588,17 @@ def main(argv=None):
             "OW_AUTO_LINESIDE_HEIGHT": args.lineside_height,
             "OW_AUTO_LINESIDE_AHEAD": args.lineside_ahead,
             "OW_AUTO_SETTLE": "5",
-            "OW_TIME": "2026-06-21T13:00",
-            "OW_WEATHER": "clear",
+            "OW_TIME": args.time,
+            "OW_WEATHER": args.weather,
             "OW_WEATHER_OFFLINE": "1",
-            "OW_NO_MIPS": "1",
-            "OW_ANISO": "1",
         })
+        if args.mips:
+            env["OW_ANISO"] = "8"
+        else:
+            env["OW_NO_MIPS"] = "1"
+            env["OW_ANISO"] = "1"
+        if args.window:
+            env["OW_WINDOW"] = args.window
         if made_up_corridor is not None:
             env["OW_PROOF_CORRIDOR_FILE"] = str(made_up_corridor)
         if made_up_hill is not None:

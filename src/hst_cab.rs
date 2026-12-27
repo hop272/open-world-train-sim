@@ -2875,6 +2875,11 @@ pub fn spawn_hst_cab(
                     shadow_maps_enabled: false,
                     ..default()
                 },
+                HstCabLight {
+                    base_intensity: light.intensity,
+                    base_color: [light.color[0], light.color[1], light.color[2]],
+                    day_fill: 0.22,
+                },
                 Transform::from_xyz(light.pos[0], light.pos[1], light.pos[2]),
             ));
         }
@@ -3224,6 +3229,57 @@ pub fn spawn_hst_cab(
         yaw_limit: def.rotation_limit[1].to_radians().abs().max(0.30),
         title: def.title,
     })
+}
+
+/// A point light defined in the HST cab file. `update_hst_cab_light`
+/// raises it at night and inside tunnels, and adds a small neutral fill in
+/// open daylight so the cab follows the sun.
+#[derive(Component, Clone, Copy)]
+pub struct HstCabLight {
+    pub base_intensity: f32,
+    pub base_color: [f32; 3],
+    /// Share of the base intensity used as daylight fill.
+    pub day_fill: f32,
+}
+
+/// Per-frame cab light response to the sun, night and tunnels.
+pub fn update_hst_cab_light(
+    visuals: Option<Res<crate::environment::EnvironmentVisuals>>,
+    mut lights: Query<(&HstCabLight, &mut PointLight)>,
+) {
+    let night = visuals
+        .as_ref()
+        .map(|v| v.night)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0);
+    let tunnel = visuals
+        .as_ref()
+        .map(|v| v.tunnel)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0);
+    let daylight = visuals
+        .as_ref()
+        .map(|v| v.daylight)
+        .unwrap_or(1.0 - night)
+        .clamp(0.0, 1.0);
+    let night_glow = ((night - 0.12) / 0.55).clamp(0.0, 1.0);
+    let night_glow = night_glow * night_glow * (3.0 - 2.0 * night_glow);
+    let lamp = night_glow.max(tunnel);
+    let open_day = daylight * (1.0 - tunnel);
+    let neutral = [0.96, 0.97, 1.0];
+    let mix = if lamp + open_day > 0.001 {
+        open_day / (lamp + open_day)
+    } else {
+        0.0
+    };
+    for (def, mut light) in &mut lights {
+        light.intensity = def.base_intensity * (lamp + def.day_fill * open_day);
+        light.color = Color::srgb(
+            def.base_color[0] + (neutral[0] - def.base_color[0]) * mix,
+            def.base_color[1] + (neutral[1] - def.base_color[1]) * mix,
+            def.base_color[2] + (neutral[2] - def.base_color[2]) * mix,
+        );
+    }
 }
 
 /// Per-frame update for HST needles, levers, lamps and readouts.

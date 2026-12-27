@@ -1,14 +1,15 @@
-// Open World foliage fragment stage. It is the standard PBR fragment path
-// with one change: the mirror sheen of the PBR material is removed.
-// Real leaves scatter light and have almost no specular reflection, but a
-// thin alpha card seen edge-on sits at a grazing angle to the eye. There the
-// PBR Fresnel term reflects the whole sky and a conifer in shade reads as a
-// white-grey cut-out. With zero reflectance, full roughness and no specular
-// occlusion term the card keeps its leaf colour, lit by sun and sky only.
+// Open World foliage fragment stage. It follows the standard PBR fragment
+// path with two leaf-specific tweaks: a low specular reflectance keeps a
+// thin card edge-on from mirroring the whole sky, and a little of the leaf
+// colour is kept as diffuse translucency so shaded crowns stay green. The
+// material roughness, normal map, shadows and distance fade stay active.
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
+    pbr_functions::{
+        alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing,
+        visibility_range_dither,
+    },
 };
 
 // Live weather: x = settled snow cover, y = rain wetness.
@@ -37,9 +38,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         pbr_input.material.alpha_cutoff,
         pbr_input.material.base_color,
     );
-    pbr_input.material.reflectance = vec3<f32>(0.0);
-    pbr_input.material.perceptual_roughness = 1.0;
-    pbr_input.specular_occlusion = 0.0;
+    visibility_range_dither(in.position, in.visibility_range_dither);
+    // Keep the PBR roughness from the material (0.82-0.86 for leaves) and
+    // use a low but non-zero dielectric specular so leaves catch a soft
+    // sheen without turning into white cards at grazing angles.
+    pbr_input.material.reflectance = vec3<f32>(0.04);
+    pbr_input.material.perceptual_roughness =
+        clamp(pbr_input.material.perceptual_roughness, 0.78, 1.0);
+    pbr_input.specular_occlusion = 0.30;
     // Leaves are translucent: a shaded card must stay green, not take the
     // pale colour of the sky light. Keep a strong share of the leaf colour
     // and a smaller share of the full PBR result (sun, shadows, fog stay).
@@ -59,9 +65,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // keep the added translucency modest. Scale down instead of clamping the
     // channels one by one: a per-channel clamp pushes a sunlit leaf to flat
     // white, which is what made the moor look covered in pale patches.
-    var colour = lit.rgb * 0.70 + leaf * 0.65;
+    var colour = lit.rgb * 0.80 + leaf * 0.42;
     let peak = max(colour.r, max(colour.g, colour.b));
-    colour *= min(1.0, 0.50 / max(peak, 0.0001));
+    colour *= min(1.0, 0.72 / max(peak, 0.0001));
     var out: FragmentOutput;
     out.color = vec4<f32>(colour, lit.a);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
