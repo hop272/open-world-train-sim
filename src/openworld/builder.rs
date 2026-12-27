@@ -2563,44 +2563,51 @@ fn turnout_route_zone(
     turnout: &OwTurnout,
     layout: &TurnoutLayout,
 ) -> Option<(f32, f32)> {
-    let _ = (track, turnout);
+    let _ = track;
     let node_s = nearest_s_continuous(alignment, layout.node);
     let len = alignment.length_m;
     if node_s < -1.0 || node_s > len + 1.0 {
         return None;
     }
-    let p0 = alignment.local_at(node_s.clamp(0.0, len)).0;
-    if p0.distance(layout.node) > 1.5 {
+    let (p0, _) = alignment.local_at(node_s.clamp(0.0, len));
+    if p0.distance(layout.node) > 1.8 {
         return None;
     }
-    let s_ahead = (node_s + 4.0).clamp(0.0, len);
-    let d = s_ahead - node_s.clamp(0.0, len);
-    let p1 = alignment.local_at(s_ahead).0;
-    let expected_through = layout.node + layout.through_dir * d;
-    let expected_div = layout.node + layout.div_dir * d;
-    let dt = p1.distance(expected_through);
-    let dd = p1.distance(expected_div);
-    let on_through = dt <= 1.8;
-    let on_div = dd <= 1.8;
-    if !on_through && !on_div {
+    let through_raw = resample_rail_line(&turnout.through, 2.0);
+    let div_raw = resample_rail_line(&turnout.diverging, 2.0);
+    let through_pts: Vec<Vec2> = through_raw.iter().map(|x| x.0).collect();
+    let div_pts: Vec<Vec2> = div_raw.iter().map(|x| x.0).collect();
+    if through_pts.len() < 2 || div_pts.len() < 2 {
         return None;
     }
-    let div_route = on_div && (!on_through || dd + 0.02 < dt);
-    let start = (node_s + layout.back_s - layout.toe_s).clamp(0.0, len);
-    let end = if div_route {
-        // The diverging road ends where its fitted link ends, converted to
-        // the driven alignment's arc coordinate.
-        let raw = resample_rail_line(&turnout.diverging, 2.0);
-        let end_arc = layout
-            .end_div
-            .min(raw.last().map(|x| x.2).unwrap_or(layout.end_div));
-        let end_pt = turnout_frame_at(&raw, end_arc).0;
-        nearest_s_continuous(alignment, end_pt).clamp(0.0, len)
-    } else {
-        (node_s + layout.end_through - layout.toe_s).clamp(0.0, len)
+    // Cover every part of the turnout that lies on the alignment: through
+    // bed ends and diverging road ends that are actually near the route.
+    // A route taking a branch can run on both roads (diverging road through
+    // the node, then the main road after the toe), so take the full span of
+    // all nearby road points rather than picking one road.
+    let mut lo = f32::INFINITY;
+    let mut hi = f32::NEG_INFINITY;
+    let mut consider = |p: Vec2| {
+        let cs = nearest_s_continuous(alignment, p).clamp(0.0, len);
+        let (q, _) = alignment.local_at(cs);
+        if q.distance(p) <= 1.5 {
+            lo = lo.min(cs);
+            hi = hi.max(cs);
+        }
     };
+    consider(turnout_frame_at(&through_raw, layout.back_s).0);
+    consider(turnout_frame_at(&through_raw, layout.end_through).0);
+    consider(div_pts[0]);
+    consider(*div_pts.last().unwrap());
+    if !lo.is_finite() || !hi.is_finite() {
+        return None;
+    }
+    let (start, end) = (lo, hi);
     if end > start + 0.5 {
         Some((start, end))
+    } else if start > end + 0.5 {
+        // The route runs in the opposite direction through the turnout.
+        Some((end, start))
     } else {
         None
     }
@@ -3307,20 +3314,40 @@ fn turnout_layout(turnout: &OwTurnout) -> Option<TurnoutLayout> {
     let div_pts: Vec<Vec2> = div_raw.iter().map(|x| x.0).collect();
     let through_total = through_raw[through_raw.len() - 1].2;
     let div_total = div_raw[div_raw.len() - 1].2;
-    let (toe_s, _, _) = turnout_nearest_arc(&through_pts, turnout.node);
+    // The toe is where the diverging centre line starts on the through
+    // line: the switch node for NWR links, or the toe point for a synthetic
+    // OSM turnout whose diverging line starts one lead before the node.
+    let div_start_pt = div_raw[0].0;
+    let (toe_s, toe_d) = {
+        let (arc, dist, _) = turnout_nearest_arc(&through_pts, div_start_pt);
+        if dist <= 1.5 {
+            (arc, dist)
+        } else {
+            let (arc, dist, _) = turnout_nearest_arc(&through_pts, turnout.node);
+            (arc, dist)
+        }
+    };
+    let _ = toe_d;
     let (toe_p, toe_right, _) = turnout_frame_at(&through_raw, toe_s);
     let (_, _, through_dir) = turnout_frame_at(&through_raw, (toe_s + 2.0).min(through_total));
-    let (_, _, mut div_dir) = turnout_frame_at(&div_raw, 0.25f32.min(div_total));
+    let probe = if div_total > 4.0 {
+        (25.0f32).min(div_total * 0.6)
+    } else {
+        div_total * 0.5
+    };
+    let (div_sample, _, mut div_dir) = turnout_frame_at(&div_raw, probe);
     if through_dir.length_squared() < 1e-8 || div_dir.length_squared() < 1e-8 {
         return None;
     }
     let through_dir = through_dir.normalize();
     div_dir = div_dir.normalize();
-    let angle = through_dir.dot(div_dir).clamp(-1.0, 1.0).acos();
+    let (th_probe, _, _) = turnout_nearest_arc(&through_pts, div_sample);
+    let (_, _, th_at_probe) = turnout_frame_at(&through_raw, th_probe.clamp(toe_s, through_total));
+    let th_at_probe = th_at_probe.normalize();
+    let angle = th_at_probe.dot(div_dir).clamp(-1.0, 1.0).acos();
     if angle < 0.5f32.to_radians() || angle > 89.0f32.to_radians() {
         return None;
     }
-    let div_sample = turnout_frame_at(&div_raw, 2.0f32.min(div_total)).0;
     let mut div_side = (div_sample - toe_p).dot(toe_right).signum();
     if div_side == 0.0 {
         div_side = 1.0;
@@ -3366,14 +3393,21 @@ fn turnout_layout(turnout: &OwTurnout) -> Option<TurnoutLayout> {
     let end_div = (check_end_div + TURNOUT_END_MARGIN_M).min(div_total);
     // Make sure the shared bed reaches under the far end of the diverging
     // check rails too.
+    // The shared through bed only needs to widen under the diverging road
+    // while the two centre lines are still close enough to share one
+    // formation. Beyond that the diverging road carries its own bed.
     let mut div_reach = 0.0f32;
     for (q, _, arc) in &div_raw {
         if *arc <= end_div {
-            div_reach = div_reach.max((*q - turnout.node).dot(through_dir));
+            let (_, d, _) = turnout_nearest_arc(&through_pts, *q);
+            if d <= super::track_look::BED_JOIN_MAX_M {
+                div_reach = div_reach.max((*q - toe_p).dot(through_dir));
+            }
         }
     }
+    let node_back = (turnout.node - toe_p).dot(through_dir).max(0.0);
     end_through = end_through
-        .max(toe_s + div_reach + TURNOUT_END_MARGIN_M)
+        .max(toe_s + node_back + div_reach + TURNOUT_END_MARGIN_M)
         .min(through_total - 0.05);
     let back_s = (toe_s - TURNOUT_BACK_M).max(0.0);
     // Check rail side on each road is opposite the frog (away from the
@@ -3545,12 +3579,19 @@ fn emit_turnout(
     if node_s < s0 || node_s >= s1 {
         return;
     }
+    // Do not draw a turnout that is far from the driven alignment at an
+    // unrelated route point with the same nearest arc coordinate.
+    let (node_on_route, _) = alignment.local_at(node_s.clamp(0.0, alignment.length_m));
+    if node_on_route.distance(layout.node) > 1.8 {
+        return;
+    }
     let through_raw = resample_rail_line(&turnout.through, 2.5);
     let div_raw = resample_rail_line(&turnout.diverging, 2.5);
     if through_raw.len() < 2 || div_raw.len() < 2 {
         return;
     }
     let len = alignment.length_m;
+    let through_pts: Vec<Vec2> = through_raw.iter().map(|x| x.0).collect();
     let mut rail_point = |p: Vec2| -> (Vec2, f32) {
         let cs = nearest_s_continuous(alignment, p).clamp(0.0, len);
         let shift = frame_shift(alignment, track, cs);
@@ -3581,16 +3622,17 @@ fn emit_turnout(
         let (_, _, near_div) = turnout_nearest_arc(&div_pts, p);
         let lat = (near_div - p).dot(right);
         let spread = lat.abs().max(0.0);
-        let edge_r = if lat >= 0.0 {
-            (BALLAST_HALF_W + spread).min(BALLAST_HALF_W + 3.0)
+        // Widen the shared bed to the far shoulder of the diverging road
+        // while both roads still share one formation. No fixed cap: a short
+        // cap leaves ballast missing under the diverging rails.
+        let joined = spread <= super::track_look::BED_JOIN_MAX_M;
+        let wide = if joined {
+            BALLAST_HALF_W + spread
         } else {
             BALLAST_HALF_W
         };
-        let edge_l = if lat < 0.0 {
-            (BALLAST_HALF_W + spread).min(BALLAST_HALF_W + 3.0)
-        } else {
-            BALLAST_HALF_W
-        };
+        let edge_r = if lat >= 0.0 { wide } else { BALLAST_HALF_W };
+        let edge_l = if lat < 0.0 { wide } else { BALLAST_HALF_W };
         let (q, rail_y) = rail_point(p);
         let _ = tangent;
         bed_samples.push(TrackBedSample {
@@ -3611,14 +3653,30 @@ fn emit_turnout(
     super::track_look::emit_track_bed_no_sleepers(chunk, &bed_samples);
 
     // Diverging running rails from the heel of the switch blades onward.
+    // For a synthetic OSM turnout the diverging road runs all the way to the
+    // join on the true branch way, and carries its own bed once it has
+    // separated from the shared formation.
     let div_start = layout.heel_div.min(div_total);
-    let div_end = layout.end_div.clamp(div_start + 0.05, div_total);
+    let div_end = if turnout.full_diverging {
+        div_total
+    } else {
+        layout.end_div
+    }
+    .clamp(div_start + 0.05, div_total);
     let dn = (((div_end - div_start) / 2.5).ceil() as usize).max(1);
     let mut div_samples: Vec<TrackBedSample> = Vec::with_capacity(dn + 1);
     for k in 0..=dn {
         let s = div_start + (div_end - div_start) * k as f32 / dn as f32;
         let (p, right, _) = turnout_frame_at(&div_raw, s);
         let (q, rail_y) = rail_point(p);
+        let own_bed = if turnout.full_diverging {
+            let (_, d, _) = turnout_nearest_arc(&through_pts, p);
+            // Small overlap into the shared bed end is avoided by keeping the
+            // through bed full width there; this road takes over beyond it.
+            d > super::track_look::BED_JOIN_MAX_M + 0.2
+        } else {
+            false
+        };
         div_samples.push(TrackBedSample {
             p: Vec3::new(q.x, rail_y, q.y),
             right: Vec3::new(right.x, 0.0, right.y),
@@ -3629,7 +3687,7 @@ fn emit_turnout(
             nb_r: 0.0,
             join_l: false,
             join_r: false,
-            bed: false,
+            bed: own_bed,
             look: 0,
         });
     }
@@ -3643,13 +3701,18 @@ fn emit_turnout(
     let blade_segs = 20usize;
     let heel_div = layout.heel_div.min(div_total);
     for side in [-RAIL_HALF_SPACING_M, RAIL_HALF_SPACING_M] {
+        // A switch rail lies just inside its stock rail at the toe, then
+        // moves out to full gauge at the heel, so it never draws on top of
+        // the through rail at the toe.
+        let blade_offset = |frac: f32| side.signum() * (side.abs() - 0.07 * (1.0 - frac));
         let (p0, r0, _) = turnout_frame_at(&div_raw, 0.0);
-        let mut prev = p0 + r0 * side;
+        let mut prev = p0 + r0 * blade_offset(0.0);
         let mut prev_y = rail_point(prev).1;
         for k in 1..=blade_segs {
-            let s = heel_div * k as f32 / blade_segs as f32;
+            let frac = k as f32 / blade_segs as f32;
+            let s = heel_div * frac;
             let (dp, dr, _) = turnout_frame_at(&div_raw, s);
-            let cur = dp + dr * side;
+            let cur = dp + dr * blade_offset(frac);
             let cy = rail_point(cur).1;
             let d = cur - prev;
             let seg_len = d.length();
@@ -3745,7 +3808,13 @@ fn emit_turnout(
     );
 
     // Frog block where the through and diverging rails cross.
-    let (fp, ry_f) = rail_point(layout.frog_pos);
+    // The crossing nose sits where the gauge face of the diverging inner
+    // rail crosses the through inner rail: half gauge toward the diverging
+    // side from the through centre line, not on the centre line itself.
+    let (fp_c, ry_f) = rail_point(layout.frog_pos);
+    let through_right = Vec2::new(layout.through_dir.y, -layout.through_dir.x);
+    let frog_pt = layout.frog_pos + through_right * (layout.div_side * RAIL_HALF_SPACING_M);
+    let (fp, _) = rail_point(frog_pt);
     let frog_yaw = layout.through_dir.x.atan2(layout.through_dir.y);
     emit_turnout_box(
         chunk,
@@ -3755,6 +3824,7 @@ fn emit_turnout(
         frog_yaw,
         [0.32, 0.31, 0.30, 1.0],
     );
+    let _ = fp_c;
 
     // Long bearers under the full switch area, spaced at the standard
     // sleeper spacing, from behind the toe to beyond the frog and check rails.
@@ -15239,6 +15309,7 @@ mod tests {
             links: vec![back.clone(), forward.clone(), div.clone()],
             s: 300.0,
             radius: 200.0,
+            full_diverging: false,
         };
         for link in [back, forward, div] {
             features.rails.push(super::super::world::OwRail {
@@ -16991,5 +17062,112 @@ mod tests {
             "OS Open Zoomstack water must not draw with OS off"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn osm_synthetic_turnout_builds_full_assembly_from_toe_to_join() {
+        let (alignment, track, mut dem, mut features) = sample_alignment();
+        let node = alignment.local_at(300.0).0;
+        let ahead = alignment.local_at(350.0).0;
+        let dir = (ahead - node).normalize_or_zero();
+        let right = Vec2::new(-dir.y, dir.x);
+        let mut main_before: Vec<Vec2> = (0..=40).map(|i| node - dir * (i as f32 * 5.0)).collect();
+        main_before.reverse();
+        let main_after: Vec<Vec2> = (0..=40).map(|i| node + dir * (i as f32 * 5.0)).collect();
+        let ang = 10.0f32.to_radians();
+        let branch_dir = (dir * ang.cos() + right * ang.sin()).normalize();
+        let branch: Vec<Vec2> = (0..=60)
+            .map(|i| node + branch_dir * (i as f32 * 4.0))
+            .collect();
+        let spec = super::super::turnout::TURNOUT_1_9;
+        let t = super::super::turnout::build_turnout(
+            &main_before,
+            &main_after,
+            &branch,
+            node,
+            spec,
+            0.0,
+        )
+        .expect("synthetic turnout");
+        assert!(t.toe.distance(t.branch_line[0]) < 0.02);
+        let turnout = OwTurnout {
+            node,
+            through: t.main_line.clone(),
+            diverging: t.branch_line.clone(),
+            links: vec![
+                main_before.iter().rev().copied().collect(),
+                main_after.clone(),
+                branch.clone(),
+            ],
+            s: 300.0,
+            radius: 200.0,
+            full_diverging: true,
+        };
+        features.turnouts.push(turnout.clone());
+        let layout = turnout_layout(&turnout).expect("OSM turnout layout");
+        assert!(
+            layout.toe_s + 20.0 < nearest_s_continuous(&alignment, layout.node),
+            "toe is one lead before the node: toe {} node {}",
+            layout.toe_s,
+            nearest_s_continuous(&alignment, layout.node)
+        );
+        assert!(layout.frog_through > layout.toe_s + 5.0);
+        assert!(layout.heel_div < layout.frog_div);
+        let chunk = build_photo_chunk(
+            &alignment,
+            &features,
+            &mut dem,
+            &track,
+            0.0,
+            600.0,
+            Quality::Low,
+        );
+        let head = mesh_of(&chunk, Surface::RailSteel).expect("rail steel");
+        assert!(
+            head.boxes.len() > 25,
+            "switch blades, frog and check rails are built"
+        );
+        let ballast = mesh_of(&chunk, Surface::Ballast).expect("ballast");
+        assert!(!ballast.positions.is_empty());
+        // The full diverging road, including past the frog to the join, is
+        // covered by ballast and rails, with no gap in the shared bed.
+        let raw_dv = resample_rail_line(&turnout.diverging, 2.0);
+        let dv_total = raw_dv.last().unwrap().2;
+        let mut checked = 0usize;
+        let mut s = layout.frog_div;
+        while s <= dv_total - 0.5 {
+            let (p, _, _) = turnout_frame_at(&raw_dv, s);
+            let cs = nearest_s_continuous(&alignment, p).clamp(0.0, alignment.length_m);
+            let shift = frame_shift(&alignment, &track, cs);
+            let world = p + shift;
+            let top = track.sample(cs).position.y - BALLAST_DEPTH_M;
+            let mut covered = false;
+            for tri in ballast.indices.chunks(3) {
+                let ps: Vec<Vec3> = tri
+                    .iter()
+                    .map(|&i| Vec3::from_array(ballast.positions[i as usize]))
+                    .collect();
+                let (a, b, c) = (ps[0], ps[1], ps[2]);
+                let d = (b.x - a.x) * (c.z - a.z) - (c.x - a.x) * (b.z - a.z);
+                if d.abs() < 1e-9 {
+                    continue;
+                }
+                let u = ((b.x - world.x) * (c.z - world.y) - (c.x - world.x) * (b.z - world.y)) / d;
+                let v = ((c.x - world.x) * (a.z - world.y) - (a.x - world.x) * (c.z - world.y)) / d;
+                let w = 1.0 - u - v;
+                if u < -1e-4 || v < -1e-4 || w < -1e-4 {
+                    continue;
+                }
+                let y = a.y * u + b.y * v + c.y * w;
+                if (y - top).abs() < 0.2 {
+                    covered = true;
+                    break;
+                }
+            }
+            assert!(covered, "ballast gap on diverging road at arc {s}");
+            checked += 1;
+            s += 5.0;
+        }
+        assert!(checked >= 3, "diverging road extends past the frog");
     }
 }
