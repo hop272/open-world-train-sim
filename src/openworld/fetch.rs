@@ -24,7 +24,7 @@ use crate::openworld::map_data::{
 };
 
 pub const USER_AGENT: &str =
-    "linux-trainsim/0.2.0 (Open World Mode; https://github.com/hop272/linux-trainsim-)";
+    "OpenWorldTrainSim/0.2.0 (Open World Mode; https://github.com/hop272/open-world-train-sim)";
 /// Overpass mirrors in the order they are tried. Measured from this
 /// machine: the German mirror answers a small tile in about a second but
 /// often says "at capacity" (HTTP 502) on a second request in a row; the

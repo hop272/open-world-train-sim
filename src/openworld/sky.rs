@@ -412,9 +412,9 @@ pub fn sky_look(pos: SolarPos) -> SkyLook {
 pub fn ow_shadow_config(quality: crate::settings::Quality) -> CascadeShadowConfig {
     let (num_cascades, first_cascade_far_bound, maximum_distance, overlap_proportion) =
         match quality {
-            crate::settings::Quality::Low => (2, 24.0, 420.0, 0.20),
-            crate::settings::Quality::Medium => (4, 32.0, 1000.0, 0.28),
-            crate::settings::Quality::High => (4, 36.0, 1400.0, 0.30),
+            crate::settings::Quality::Low => (2, 24.0, 520.0, 0.20),
+            crate::settings::Quality::Medium => (4, 32.0, 1150.0, 0.28),
+            crate::settings::Quality::High => (4, 40.0, 1500.0, 0.30),
         };
     CascadeShadowConfigBuilder {
         num_cascades,
@@ -533,7 +533,7 @@ pub fn setup_ow_sky(
     };
     commands.insert_resource(DirectionalLightShadowMap { size: shadow_size });
     for (entity, mut light) in &mut suns {
-        light.shadow_maps_enabled = settings.quality != crate::settings::Quality::Low;
+        light.shadow_maps_enabled = true;
         light.shadow_depth_bias = 0.03;
         light.shadow_normal_bias = 1.4;
         commands
@@ -616,8 +616,9 @@ pub fn setup_ow_sky(
     ));
     for (camera, mut fog) in &mut cameras {
         fog.color = Color::linear_rgb(look.horizon.x, look.horizon.y, look.horizon.z);
-        fog.falloff = FogFalloff::ExponentialSquared {
-            density: super::weather::CLEAR_HAZE_DENSITY,
+        fog.falloff = FogFalloff::Linear {
+            start: super::weather::SCENERY_HAZE_START_M,
+            end: super::weather::SCENERY_HAZE_END_M,
         };
         commands.entity(camera).insert((
             Bloom::NATURAL,
@@ -723,6 +724,12 @@ pub fn update_ow_sky(
         .as_ref()
         .map(|w| w.thunder_visual())
         .unwrap_or((0.0, 0.0, 0.0, 0.0));
+    // Inside a tunnel the sun is cut off by the bore roof. Dim the sun and
+    // sky ambient by the same portal-smoothed factor as the cab so the tunnel
+    // walls, track and cab all darken together.
+    let tunnel_cover = visuals.tunnel.clamp(0.0, 1.0);
+    let sun_factor = 1.0 - 0.94 * tunnel_cover;
+    let ambient_factor = 1.0 - 0.82 * tunnel_cover;
     for (mut light, mut tf) in &mut suns {
         tf.translation = Vec3::ZERO;
         *tf = Transform::from_translation(Vec3::ZERO).looking_to(-look.sun_to, Vec3::Y);
@@ -731,25 +738,33 @@ pub fn update_ow_sky(
             (look.sun_colour.y + 0.62 * flash_amt).min(1.0),
             (look.sun_colour.z + 0.85 * flash_amt).min(1.0),
         );
-        light.illuminance = look.sun_illuminance + flash_amt * 9_000.0;
+        light.illuminance = (look.sun_illuminance + flash_amt * 9_000.0) * sun_factor;
+        light.shadow_maps_enabled = true;
+        light.shadow_depth_bias = 0.03;
+        light.shadow_normal_bias = 1.4;
     }
     ambient.color = Color::linear_rgb(
         look.ambient_colour.x,
         look.ambient_colour.y,
         look.ambient_colour.z,
     );
-    ambient.brightness = look.ambient_brightness + flash_amt * 190.0;
+    ambient.brightness = (look.ambient_brightness + flash_amt * 190.0) * ambient_factor;
     // Camera exposure: EV 12.1 on a bright day, less at night. `apply_exposure`
     // copies this value to the camera each frame.
     visuals.ev100 = 12.1 - 1.15 * (1.0 - look.day) + wl.ev_adjust;
     visuals.night = 1.0 - look.day;
+    visuals.daylight = look.day.clamp(0.0, 1.0);
+    visuals.sun_dir = [look.sun_to.x, look.sun_to.y, look.sun_to.z];
+    visuals.sun_colour = [look.sun_colour.x, look.sun_colour.y, look.sun_colour.z];
     visuals.wet = wl.wet;
     let haze = Color::linear_rgb(wl.fog_colour.x, wl.fog_colour.y, wl.fog_colour.z);
     clear.0 = haze;
+    let (fog_start, fog_end) = super::weather::openworld_fog_range(wstate.visibility_m);
     for mut fog in &mut fogs {
         fog.color = haze;
-        fog.falloff = FogFalloff::ExponentialSquared {
-            density: wl.fog_density,
+        fog.falloff = FogFalloff::Linear {
+            start: fog_start,
+            end: fog_end,
         };
     }
     if let Some(mut m) = sky_mats.get_mut(&state.material) {
@@ -781,6 +796,21 @@ pub fn update_ow_sky(
             w.extension.water.sun_colour = look.sun_colour.extend(1.0);
             w.extension.water.sky_zenith = look.zenith.extend(1.0);
             w.extension.water.sky_horizon = look.horizon.extend(0.5);
+            // Calm water in light air, short chop when the wind picks up.
+            // The proof harness can pin the wind with OW_AUTO_WIND_MS so a
+            // calm and a windy water shot share one camera.
+            let mut wind = weather.as_ref().map(|w| w.shown.wind_ms).unwrap_or(2.0);
+            if let Ok(v) = std::env::var("OW_AUTO_WIND_MS") {
+                if let Ok(ms) = v.trim().parse::<f32>() {
+                    wind = ms.max(0.0);
+                }
+            }
+            let (speed, strength, micro, wind_norm, foam) = super::water::water_wind_look(wind);
+            w.extension.water.params.y = speed;
+            w.extension.water.params.z = strength;
+            w.extension.water.look.w = micro;
+            w.extension.water.sun_dir.w = wind_norm;
+            w.extension.water.sun_colour.w = foam;
         }
     }
 }

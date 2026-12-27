@@ -3,9 +3,9 @@ name = "linux-trainsim"
 version = "0.4.0"
 edition = "2024"
 rust-version = "1.97.1"
-description = "A Linux train simulator in Rust and Bevy, with OpenRails routes and an Open World built from open map data"
+description = "Open World Train Sim: a Linux train simulator in Rust and Bevy, with OpenRails routes and an Open World built from open map data"
 license = "Anti-Capitalist Software License 1.4"
-repository = "https://github.com/hop272/linux-trainsim-"
+repository = "https://github.com/hop272/open-world-train-sim"
 publish = false
 
 [dependencies]
@@ -37,7 +37,7 @@ serde_json = "=1.0.157"
 ureq = { version = "=2.12.1", default-features = false, features = ["tls"] }
 # Copernicus DEM GLO-30 GeoTIFF sub-tiles are deflate compressed.
 flate2 = "=1.1.11"
-# JPEG decode for the Open World texture set (Bevy's image loader has no JPEG).
+# JPEG/PNG decode for map tiles and Open World basemap images.
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }

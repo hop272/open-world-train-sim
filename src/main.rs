@@ -1,4 +1,4 @@
-//! linux-trainsim, stage 3: a small, open-ended train simulator for Linux.
+//! Open World Train Sim: a small, open-ended train simulator for Linux.
 //!
 //! The player picks a route, a train and a drive mode in the menu, then just
 //! drives. Speed limits warn and never stop the train. Nothing forces a
@@ -467,7 +467,7 @@ fn main() {
     content::info(
         "Session",
         format!(
-            "linux-trainsim stage 6, config {}",
+            "Open World Train Sim, config {}",
             settings::Settings::config_path().display()
         ),
     );
@@ -482,7 +482,13 @@ fn main() {
     if let Some(dir) = openworld::asset_file("openbve/SampleTrain") {
         openbve::add_bundled(&mut trains, &dir);
     }
-    let openrails_folder = settings.openrails_folder.trim().to_string();
+    // A real-route auto proof run can point `OR_AUTO_DIR` at a folder
+    // outside the repository without changing the saved settings.
+    let openrails_folder = std::env::var("OR_AUTO_DIR")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| settings.openrails_folder.trim().to_string());
     if !openrails_folder.is_empty() {
         let path = Path::new(&openrails_folder);
         let findings = openrails::load_folder(path, &mut routes, &mut trains);
@@ -522,7 +528,6 @@ fn main() {
         .add_plugins(MaterialPlugin::<terrain_overlay::TerrainMaterial>::default())
         .add_plugins(bevy_slippy_tiles::SlippyTilesPlugin)
         .insert_resource(openworld::tiles::slippy_settings())
-        .init_asset_loader::<openworld::textures::JpegLoader>()
         .add_plugins((
             MaterialPlugin::<openworld::materials::OwGroundMaterial>::default(),
             MaterialPlugin::<openworld::materials::OwFoliageMaterial>::default(),
@@ -752,6 +757,8 @@ fn main() {
                     signals::update_signal_lamps,
                     signals::update_signal_glow,
                     cabview::update_cab_view,
+                    environment::update_tunnel_cover,
+                    hst_cab::update_hst_cab_light,
                     hst_cab::update_hst_cab,
                     cab::update_cab,
                     cab::update_cab_controls,

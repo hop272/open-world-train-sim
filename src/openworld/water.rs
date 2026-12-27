@@ -82,8 +82,22 @@ pub fn default_water_params() -> WaterParams {
         sky_horizon: Vec4::new(0.62, 0.72, 0.82, 0.5),
         sky_zenith: Vec4::new(0.16, 0.34, 0.66, 1.0),
         sun_dir: Vec4::new(0.0, 1.0, 0.0, 0.0),
-        sun_colour: Vec4::new(1.0, 0.95, 0.86, 1.0),
+        sun_colour: Vec4::new(1.0, 0.95, 0.86, 0.0),
     }
+}
+
+/// Ripple speed, ripple strength, micro roughness, wind strength (0..1) and
+/// whitecap amount (0..1) for a wind speed in metres per second. Light air
+/// gives slow, gentle ripples; a fresh wind gives short chop, a rougher and
+/// paler surface and breaking whitecaps.
+pub fn water_wind_look(wind_ms: f32) -> (f32, f32, f32, f32, f32) {
+    let w = (wind_ms.max(0.0) / 10.0).clamp(0.0, 1.4);
+    let wind = (wind_ms.max(0.0) / 14.0).clamp(0.0, 1.0);
+    let speed = 0.10 + 0.62 * w;
+    let strength = 0.24 + 1.18 * w.powf(0.85);
+    let micro = 0.020 + 0.150 * w;
+    let foam = ((wind - 0.28) / 0.72).clamp(0.0, 1.0).powf(1.25);
+    (speed, strength, micro, wind, foam)
 }
 
 pub fn make_water_material(
@@ -124,7 +138,7 @@ pub fn glass_params() -> WaterParams {
         sky_horizon: Vec4::new(0.62, 0.72, 0.82, 0.5),
         sky_zenith: Vec4::new(0.16, 0.34, 0.66, 1.0),
         sun_dir: Vec4::new(0.0, 1.0, 0.0, 0.0),
-        sun_colour: Vec4::new(1.0, 0.95, 0.86, 1.0),
+        sun_colour: Vec4::new(1.0, 0.95, 0.86, 0.0),
     }
 }
 
@@ -232,5 +246,21 @@ mod tests {
         assert!(p.look.w <= 0.06, "micro roughness {}", p.look.w);
         assert!((p.params.w - 0.02).abs() < 1e-4, "water F0 {}", p.params.w);
         assert!(p.tint.z > p.tint.x, "water body stays blue-green");
+    }
+
+    #[test]
+    fn calm_and_windy_water_differ() {
+        let calm = water_wind_look(0.5);
+        let windy = water_wind_look(11.0);
+        let gale = water_wind_look(18.0);
+        assert!(calm.0 < windy.0, "windy ripple speed");
+        assert!(calm.1 < windy.1, "windy ripple strength");
+        assert!(calm.2 < windy.2, "windy roughness");
+        assert!(calm.3 < windy.3 && windy.3 < gale.3, "wind strength rises");
+        assert!(calm.0 < 0.2 && calm.1 < 0.4, "calm water stays near mirror");
+        assert!(windy.1 > 1.2, "windy water gets strong chop");
+        assert!(windy.2 > calm.2 * 3.0, "windy water turns rough");
+        assert!(calm.4 < 0.02, "calm water has no whitecaps");
+        assert!(windy.4 > 0.55 && gale.4 > 0.95, "wind raises whitecaps");
     }
 }

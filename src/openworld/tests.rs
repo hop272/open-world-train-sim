@@ -2639,7 +2639,7 @@ fn road_over_rail_by_bridge_tag_builds_a_clear_bridge() {
     // Road profile: flat at the deck over the span, smooth ramps on both sides.
     let mut road_y = |along: f32| -> f32 {
         let p = cr.pos + cr.dir * along;
-        road_profile_y(&alignment, &mut dem, &[], &[], road, shift, p + shift)
+        road_profile_y(&alignment, &mut dem, &[], &[], &[], road, shift, p + shift)
     };
     let centre = road_y(0.0);
     assert!(
@@ -2798,7 +2798,7 @@ fn road_bridge_raises_a_low_tagged_height_and_ramps_up() {
     let deck_top = cr.rail_y + cr.clearance_m + ROAD_DECK_SLAB_M;
     let mut road_y = |along: f32| -> f32 {
         let p = cr.pos + cr.dir * along + shift;
-        road_profile_y(&alignment, &mut dem, &[], &[], road, shift, p)
+        road_profile_y(&alignment, &mut dem, &[], &[], &[], road, shift, p)
     };
     let centre = road_y(0.0);
     assert!(
@@ -3134,7 +3134,7 @@ fn road_over_rail_has_one_clean_deck_parapets_abutments_and_zero_step_ramps() {
     // a flat join with the ground where each ramp ends.
     let mut road_y = |along: f32| {
         let p = cr.pos + dir * along + shift;
-        road_profile_y(&alignment, &mut dem, &[], &[], road, shift, p)
+        road_profile_y(&alignment, &mut dem, &[], &[], &[], road, shift, p)
     };
     assert!((road_y(0.0) - (deck_top + 0.02)).abs() < 0.05);
     for a in [-cr.half_span_m + 0.2, cr.half_span_m - 0.2] {
@@ -3331,7 +3331,7 @@ fn road_over_rail_at_an_angle_keeps_clean_geometry_and_ramps() {
     let par_top = deck_top + ROAD_PARAPET_HEIGHT_M;
     let mut road_y = |along: f32| {
         let p = cr.pos + dir * along + shift;
-        road_profile_y(&alignment, &mut dem, &[], &[], road, shift, p)
+        road_profile_y(&alignment, &mut dem, &[], &[], &[], road, shift, p)
     };
     assert!((road_y(0.0) - (deck_top + 0.02)).abs() < 0.05);
     for sign in [-1.0f32, 1.0] {
@@ -3512,7 +3512,7 @@ fn road_over_rail_on_a_slope_has_smooth_ramps_and_grounded_abutments() {
     let deck_hw = cr.road_half_width + ROAD_PARAPET_THICK_M + 0.12;
     let mut road_y = |along: f32| {
         let p = cr.pos + dir * along + shift;
-        road_profile_y(&alignment, &mut dem, &[], &[], road, shift, p)
+        road_profile_y(&alignment, &mut dem, &[], &[], &[], road, shift, p)
     };
     assert!((road_y(0.0) - (deck_top + 0.02)).abs() < 0.05);
     assert!(

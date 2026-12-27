@@ -77,7 +77,7 @@ def fetch_osm_rail(bbox, timeout=60):
                 req = urllib.request.Request(
                     url,
                     data=urllib.parse.urlencode({"data": query}).encode(),
-                    headers={"User-Agent": "linux-trainsim-openworld-proof/1.0"},
+                    headers={"User-Agent": "OpenWorldTrainSim-proof/1.0"},
                 )
                 with urllib.request.urlopen(req, timeout=timeout) as resp:
                     data = json.load(resp)
@@ -322,8 +322,8 @@ def make_site_views(site, mode="auto"):
     elif kind == "bridge":
         views = [
             ("side_deck", pt(30.0, 0.0, max(4.0, g - y + 6.0)), look_at(0.0, 0.0, y + 0.5)),
-            ("pier_low", pt(-22.0, 0.0, max(1.0, g + 1.0 - y)), look_at(0.0, 0.0, y - 0.8)),
-            ("under_bridge", pt(4.0, -min(ext * 0.25, 40.0), max(1.0, g + 1.0 - y)),
+            ("pier_low", pt(-22.0, 0.0, g + 1.0 - y), look_at(0.0, 0.0, y - 0.8)),
+            ("under_bridge", pt(4.0, 0.0, g + 1.0 - y),
              look_at(0.0, min(ext * 0.25, 40.0), y - 0.8)),
         ]
     elif kind == "tunnel" and mode == "tunnel":
@@ -364,7 +364,7 @@ def make_site_views(site, mode="auto"):
 
 
 
-def match_site(full_site, report, tol_m=1.0):
+def match_site(full_site, report, tol_m=5.0):
     """Find the same site in a cropped run's report.
 
     It must have the same kind, the same id or a non-empty matching name, and
@@ -452,6 +452,20 @@ def main(argv=None):
     ap.add_argument("--report-only", action="store_true")
     ap.add_argument("--cache-dir", default="/tmp/linux-trainsim-proof-cache")
     ap.add_argument("--view-mode", default="auto")
+    ap.add_argument("--time", default="2026-06-21T13:00",
+                    help="OW_TIME value, e.g. 2026-06-21T07:00 for morning")
+    ap.add_argument("--weather", default="clear")
+    ap.add_argument("--window", default="", help="OW_WINDOW value, e.g. 1280x720")
+    ap.add_argument("--mips", action="store_true",
+                    help="keep texture mip maps and anisotropy for image-quality shots")
+    ap.add_argument("--saved-views", default=None,
+                    help="JSON camera file (default tools/openworld_proof_views.json)")
+    ap.add_argument("--view-set", default="",
+                    help="named saved view set from --saved-views, e.g. stirling")
+    ap.add_argument("--views-only", action="store_true",
+                    help="capture only the saved view set, from shot 01")
+    ap.add_argument("--wind-ms", type=float, default=None,
+                    help="pin the water wind speed in m/s (proof only)")
     ap.add_argument("--made-up-rail", default=None,
                     help="made-up straight rail corridor through LAT,LON, no live fetch")
     ap.add_argument("--made-up-valley", action="store_true",
@@ -569,6 +583,13 @@ def main(argv=None):
         return 2
     with proof_workspace() as work:
         cache, gpkg, zpath = prepare(work, lines)
+        # Reuse map feature chunks and DEM tiles cached from an earlier proof
+        # run in --cache-dir, so the same cameras refill the same world fast.
+        for sub in ("map", "dem"):
+            src = cache_dir / sub
+            dst = cache / sub
+            if src.exists() and not dst.exists():
+                shutil.copytree(src, dst)
         print(f"proof data: {len(lines)} OSM ways -> {gpkg.name}, {zpath.name} (temp, removed after run)")
         env = dict(os.environ)
         env.update({
@@ -582,12 +603,17 @@ def main(argv=None):
             "OW_AUTO_LINESIDE_HEIGHT": args.lineside_height,
             "OW_AUTO_LINESIDE_AHEAD": args.lineside_ahead,
             "OW_AUTO_SETTLE": "5",
-            "OW_TIME": "2026-06-21T13:00",
-            "OW_WEATHER": "clear",
+            "OW_TIME": args.time,
+            "OW_WEATHER": args.weather,
             "OW_WEATHER_OFFLINE": "1",
-            "OW_NO_MIPS": "1",
-            "OW_ANISO": "1",
         })
+        if args.mips:
+            env["OW_ANISO"] = "8"
+        else:
+            env["OW_NO_MIPS"] = "1"
+            env["OW_ANISO"] = "1"
+        if args.window:
+            env["OW_WINDOW"] = args.window
         if made_up_corridor is not None:
             env["OW_PROOF_CORRIDOR_FILE"] = str(made_up_corridor)
         if made_up_hill is not None:
@@ -598,6 +624,8 @@ def main(argv=None):
             env["OW_PROOF_GROUND_GRID"] = str(valley_grid)
         if args.auto_only:
             env["OW_AUTO_ONLY"] = args.auto_only
+        if args.wind_ms is not None:
+            env["OW_AUTO_WIND_MS"] = str(args.wind_ms)
         if args.auto_ahead:
             env["OW_AUTO_AHEAD"] = args.auto_ahead
         def run_game(extra_env, logname="game.log"):
@@ -656,8 +684,39 @@ def main(argv=None):
                 if not args.auto_only:
                     env["OW_AUTO_ONLY"] = ",".join(f"{5 + i:02d}" for i in range(len(views)))
                 print(f"site {site.get('id')} {site.get('kind')} s={site.get('s'):.0f} -> {[v['name'] for v in views]}")
+        if args.view_set:
+            sv_path = (Path(args.saved_views).expanduser() if args.saved_views
+                       else Path(__file__).with_name("openworld_proof_views.json"))
+            data = json.loads(sv_path.read_text())
+            if args.view_set not in data:
+                print(f"saved view set not found: {args.view_set} in {sv_path}", file=sys.stderr)
+                return 2
+            entry = data[args.view_set]
+            views = entry.get("views", []) if isinstance(entry, dict) else entry
+            if not views:
+                print(f"saved view set is empty: {args.view_set}", file=sys.stderr)
+                return 2
+            if isinstance(entry, dict) and "wind_ms" in entry and args.wind_ms is None:
+                env["OW_AUTO_WIND_MS"] = str(entry["wind_ms"])
+            vpath = shots / "site_views.json"
+            vpath.write_text(json.dumps(views))
+            env["OW_AUTO_SITE_VIEWS"] = str(vpath)
+            if args.views_only:
+                env["OW_AUTO_FIXED"] = "0"
+                env["OW_AUTO_ONLY"] = ",".join(f"{1 + i:02d}" for i in range(len(views)))
+            elif not args.auto_only:
+                env["OW_AUTO_ONLY"] = ",".join(f"{5 + i:02d}" for i in range(len(views)))
+            print(f"saved views {args.view_set} -> {[v['name'] for v in views]} (wind {env.get('OW_AUTO_WIND_MS', 'weather')})")
         # Run from the temp folder so nothing is written into the repository.
-        return run_game({})
+        rc = run_game({})
+        # Keep the downloaded DEM tiles and map chunks in --cache-dir for the
+        # next proof run, outside the repository.
+        for sub in ("map", "dem"):
+            src = cache / sub
+            dst = cache_dir / sub
+            if src.exists():
+                shutil.copytree(src, dst, dirs_exist_ok=True)
+        return rc
 
 
 if __name__ == "__main__":

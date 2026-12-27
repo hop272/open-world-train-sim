@@ -3,7 +3,7 @@
 Status: plan only. No code changes. This document was written on branch
 `renderer-plan`, cut from `main` at `b3365ae`.
 
-Goal (Struan): a better renderer for linux-trainsim. The game is Rust, Bevy
+Goal (Struan): a better renderer for Open World Train Sim. The game is Rust, Bevy
 0.20.1 and Vulkan on Linux. It must load real OpenRails / MSTS routes and
 trains (`.s` shapes, `.ace` textures, `.w` world files, `.t` terrain) and must
 look close to real life, to keep up with Train Sim World. It must hold 60 fps

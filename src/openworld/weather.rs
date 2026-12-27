@@ -47,8 +47,26 @@ pub const WEATHER_BLEND_SECS: f32 = 8.0;
 /// fog: a hill 3 km away keeps about three quarters of its contrast, so it
 /// fades gently instead of vanishing into a flat grey wall.
 pub const CLEAR_HAZE_DENSITY: f32 = 0.00018;
+/// Distance from the camera where the streamed-scenery haze fade starts, in
+/// metres. Everything nearer keeps its full colour.
+pub const SCENERY_HAZE_START_M: f32 = 750.0;
+/// Distance from the camera where streamed scenery is fully in the haze, in
+/// metres. Chunks are prefetched far enough ahead and kept far enough behind
+/// that they are fully hazed before they appear or are pruned.
+pub const SCENERY_HAZE_END_M: f32 = 1050.0;
 /// How far the player must move before a new location is fetched, in metres.
 pub const LOCATION_REFRESH_M: f64 = 15_000.0;
+
+/// Linear haze fade range for Open World, in metres from the camera. Clear air
+/// uses the streamed-scenery fade (near scenery clear, far scenery fully in
+/// haze before a chunk is added or pruned). Poor visibility pulls the fade in
+/// so the reported visibility still closes the view down.
+pub fn openworld_fog_range(visibility_m: f32) -> (f32, f32) {
+    let vis = visibility_m.clamp(40.0, 40_000.0);
+    let end = vis.min(SCENERY_HAZE_END_M);
+    let start = (vis * 0.4).min(SCENERY_HAZE_START_M).min(end);
+    (start, end)
+}
 
 /// Weather type, chosen from the Open-Meteo WMO weather code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1319,8 +1337,8 @@ pub fn weather_look(base: SkyLook, w: &WeatherState) -> WeatherLook {
     horizon = horizon.lerp(snow_hor, snow * 0.55);
     zenith = zenith.lerp(snow_zen, snow * 0.5);
 
-    // Fog distance from visibility. Exponential squared fog: transmittance
-    // falls to about 5 percent at the reported visibility.
+    // Fog distance from visibility. Kept for the weather look tests; Open
+    // World renders a linear haze fade via openworld_fog_range.
     let vis = w.visibility_m.clamp(40.0, 40_000.0);
     let vis_density = 1.75 / vis;
     let mut fog_density = vis_density.max(CLEAR_HAZE_DENSITY);
@@ -1843,14 +1861,20 @@ fn push_weather_materials(
     let blow_angle = -(q_dir.to_radians() + std::f32::consts::FRAC_PI_2);
     let speed_scale = (0.75 + wind_level * 0.05).clamp(0.6, 1.8);
     let params = Vec4::new(q_snow, q_wet, q_fog, q_strength);
+    let season = season_amounts();
     for (handle, base) in [
         (&mats.foliage_broad, super::materials::WIND_BROADLEAF),
         (&mats.foliage_conifer, super::materials::WIND_CONIFER),
         (&mats.bush, super::materials::WIND_BUSH),
         (&mats.grass, super::materials::WIND_GRASS),
+        (&mats.flowers, super::materials::WIND_FLOWER),
+        (&mats.reeds, super::materials::WIND_REED),
     ] {
         if let Some(mut m) = foliage_mats.get_mut(handle) {
             m.extension.weather = params;
+            m.extension.season.x = season.x;
+            m.extension.season.y = season.y;
+            m.extension.season.z = season.z;
             m.extension.wind = Vec4::new(
                 base.x * speed_scale,
                 base.y * q_strength,
@@ -1861,6 +1885,21 @@ fn push_weather_materials(
     }
     // Wet sheen and snow on ballast, platforms, roofs, metal and rail heads.
     super::materials::apply_surface_weather(standard_mats, mats, q_wet, q_snow);
+}
+
+/// Season amounts from the day of year: x winter, y autumn, z spring.
+/// Each is 0 out of season and 1 at its peak, smooth in between. The proof
+/// date hook `OW_TIME` sets the day; otherwise the real UTC date is used.
+fn season_amounts() -> Vec4 {
+    let doy = parse_ow_time_env()
+        .map(|(d, _)| d)
+        .unwrap_or_else(|| utc_doy_hour(unix_now()).0);
+    let wave = |peak: f32| ((doy - peak) / 365.0 * std::f32::consts::TAU).cos();
+    let ramp = |x: f32| smooth(((x - 0.5) / 0.4).clamp(0.0, 1.0));
+    let winter = ramp(-wave(200.0));
+    let autumn = ramp(wave(290.0));
+    let spring = ramp(wave(110.0));
+    Vec4::new(winter, autumn, spring, 0.0)
 }
 
 /// Seed the shared materials from the resolved time and weather before the
@@ -2382,6 +2421,20 @@ mod tests {
         // contrast, but far ridges do fade.
         let t3 = (-(CLEAR_HAZE_DENSITY * 3_000.0).powi(2)).exp();
         assert!(t3 > 0.65 && t3 < 0.90, "3 km clear transmittance {t3}");
+    }
+
+    #[test]
+    fn openworld_fog_fades_far_scenery_into_haze() {
+        let (start, end) = openworld_fog_range(24_000.0);
+        assert_eq!(start, SCENERY_HAZE_START_M);
+        assert_eq!(end, SCENERY_HAZE_END_M);
+        assert!(start < end);
+        // Poor visibility closes the fade in, still ending before streamed
+        // chunks are pruned.
+        let (fog_start, fog_end) = openworld_fog_range(180.0);
+        assert!(fog_start < fog_end);
+        assert!(fog_end <= SCENERY_HAZE_END_M);
+        assert!(fog_start > 0.0);
     }
 
     #[test]

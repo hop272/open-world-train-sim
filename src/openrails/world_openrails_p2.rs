@@ -408,6 +408,103 @@ pub(super) fn shape_materials(
         .collect()
 }
 
+/// PBR values chosen from a route shape's texture and shape name. OpenRails
+/// shapes carry no material table of their own, so the file name is the
+/// general clue: ballast is rough, rail and steel are metallic, brick and
+/// stone are matte, glass is smooth dielectric, foliage is rough with low
+/// reflectance, and painted stock gets a soft painted-metal response.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ShapeLook {
+    pub roughness: f32,
+    pub metallic: f32,
+    pub reflectance: f32,
+    pub plant: bool,
+    pub painted: bool,
+}
+
+pub(super) fn shape_look(shape_name: &str, texture: &str) -> ShapeLook {
+    let key = format!(
+        "{} {}",
+        shape_name.to_ascii_lowercase(),
+        texture.to_ascii_lowercase()
+    );
+    let has = |words: &[&str]| words.iter().any(|w| key.contains(w));
+    let base = ShapeLook {
+        roughness: 0.78,
+        metallic: 0.0,
+        reflectance: 0.45,
+        plant: false,
+        painted: false,
+    };
+    if has(&["glass", "window", "windscreen", "glazing"]) {
+        ShapeLook {
+            roughness: 0.07,
+            metallic: 0.0,
+            reflectance: 0.90,
+            plant: false,
+            painted: false,
+        }
+    } else if has(&[
+        "leaf", "leaves", "foliage", "plant", "tree", "bush", "grass", "hedge", "conifer",
+        "shrub", "fern", "reed",
+    ]) || is_plant_texture(texture)
+    {
+        ShapeLook {
+            roughness: 0.84,
+            metallic: 0.0,
+            reflectance: 0.16,
+            plant: true,
+            painted: false,
+        }
+    } else if has(&["ballast", "gravel", "trackbed"]) {
+        ShapeLook {
+            roughness: 0.93,
+            reflectance: 0.35,
+            ..base
+        }
+    } else if has(&["rail", "steel", "metal", "iron", "girder", "mast"]) {
+        ShapeLook {
+            roughness: 0.38,
+            metallic: 0.55,
+            reflectance: 0.55,
+            ..base
+        }
+    } else if has(&["sleeper", "timber", "wood", "plank", "fence", "door"]) {
+        ShapeLook {
+            roughness: 0.86,
+            ..base
+        }
+    } else if has(&["asphalt", "road", "tarmac"]) {
+        ShapeLook {
+            roughness: 0.82,
+            ..base
+        }
+    } else if has(&["brick"]) {
+        ShapeLook {
+            roughness: 0.82,
+            ..base
+        }
+    } else if has(&["stone", "wall", "concrete", "masonry", "render", "roof", "slate"]) {
+        ShapeLook {
+            roughness: 0.86,
+            ..base
+        }
+    } else if has(&[
+        "paint", "body", "coach", "wagon", "loco", "tender", "pannier", "boiler", "cab",
+        "panel",
+    ]) {
+        ShapeLook {
+            roughness: 0.40,
+            metallic: 0.18,
+            reflectance: 0.55,
+            painted: true,
+            ..base
+        }
+    } else {
+        base
+    }
+}
+
 /// One material for one route texture, shared by every shape (and dynamic
 /// track piece) that names the same texture in the same route folder.
 pub(super) fn shape_material_for_texture(
@@ -427,14 +524,16 @@ pub(super) fn shape_material_for_texture(
             return entry.clone();
         }
     }
-    let mut no_shadow = is_plant_texture(texture)
-        || shape_name.to_ascii_lowercase().contains("road");
+    // Only flat road ribbons skip shadow casting. Trees, fences, walls,
+    // signals and alpha-cutout shapes cast shadows; the alpha-mask material
+    // lets the shadow pass discard the transparent card pixels.
+    let no_shadow = shape_name.to_ascii_lowercase().contains("road");
+    let look = shape_look(shape_name, texture);
     let handled = match shapes::load_route_texture(folder, texture) {
         Ok(Some((width, height, pixels))) => {
-            let is_plant = is_plant_texture(texture);
+            let is_plant = look.plant;
             let clear = pixels.chunks_exact(4).filter(|p| p[3] < 128).count();
             let has_alpha_cutout = clear > 0;
-            no_shadow = no_shadow || has_alpha_cutout;
             // Mip maps are essential for alpha tested foliage and
             // fine shape textures: without them minified leaf cards
             // alias into solid dark blobs and masonry shimmers.
@@ -456,25 +555,27 @@ pub(super) fn shape_material_for_texture(
                 format!("{shape_name}: {texture} loaded ({width}x{height})"),
             );
             let material = materials.add(StandardMaterial {
-                // Msts foliage textures are stored very dark (about
-                // 50/255 green) for a gamma space renderer. OpenRails
-                // lights vegetation with a flat ambient colour instead
-                // of sun shading; the emissive texture reproduces that
-                // and the environment system scales it by day and night.
+                // MSTS foliage textures are stored very dark (about 50/255
+                // green) for a gamma-space renderer. Lift the tint and keep
+                // only a low emissive fill; the sun and sky now shade the
+                // leaves instead of a flat unlit glow.
                 base_color: if is_plant {
-                    Color::srgb(0.5, 0.56, 0.45)
+                    Color::srgb(0.68, 0.74, 0.62)
                 } else {
                     Color::WHITE
                 },
                 emissive: if is_plant {
-                    LinearRgba::new(4.0, 4.3, 3.6, 1.0)
+                    LinearRgba::new(0.18, 0.22, 0.16, 1.0)
                 } else {
                     LinearRgba::BLACK
                 },
                 emissive_texture: if is_plant { Some(handle.clone()) } else { None },
                 base_color_texture: Some(handle),
-                perceptual_roughness: if is_plant { 0.82 } else { 0.76 },
-                metallic: 0.0,
+                perceptual_roughness: look.roughness,
+                metallic: look.metallic,
+                reflectance: look.reflectance,
+                clearcoat: if look.painted { 0.35 } else { 0.0 },
+                clearcoat_perceptual_roughness: 0.20,
                 cull_mode: None,
                 // Alpha test threshold; soft edges with mips keep leaf
                 // cards from breaking into solid dark cores at range.

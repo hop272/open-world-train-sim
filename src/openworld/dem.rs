@@ -23,7 +23,7 @@ use super::data_dir;
 pub const DEM_BUCKET: &str = "https://copernicus-dem-30m.s3.amazonaws.com";
 
 /// A small user agent is required by the bucket. No contact data is sent.
-pub const DEM_USER_AGENT: &str = "linux-trainsim/0.2.0 (Open World Mode DEM fetch)";
+pub const DEM_USER_AGENT: &str = "OpenWorldTrainSim/0.2.0 (Open World Mode DEM fetch)";
 
 /// Bytes of the TIFF header that are read first. This also holds the tile
 /// offset and byte-count tables for GLO-30 tiles.

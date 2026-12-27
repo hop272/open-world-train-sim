@@ -1,6 +1,6 @@
 # Third-party notices
 
-`linux-trainsim` is released under the Anti-Capitalist Software License v1.4.
+Open World Train Sim is released under the Anti-Capitalist Software License v1.4.
 See [LICENSE](LICENSE) and [CREDITS.md](CREDITS.md).
 
 Some parts come from third parties and keep their own licences. Their
@@ -39,16 +39,9 @@ Liberation is a trademark of Red Hat, Inc. The full licence text is in
 - `src/shaders/fsr.wesl`: derived from AMD FidelityFX FSR1 `ffx_fsr1.h`.
   Licence: MIT. Copyright (C) 2021 Advanced Micro Devices, Inc.
 
-## VasTexture PBR texture sets
+## Open World textures
 
-`assets/openworld/textures/*.jpg` and `*.png` are optimised copies (512 px,
-resized and recompressed) of CC0 PBR materials from the VasTexture dataset
-(https://sites.google.com/view/infinitexture/home). Licence: CC0 1.0
-Universal, https://creativecommons.org/publicdomain/zero/1.0/. Sources:
-Hugging Face `FlyingFrog/VastTextures` and Zenodo record 12629301. The exact
-archive and folder for each committed set is listed in `CREDITS.md`. The
-alpha cards are cut from the same CC0 photos with our own mask. No zips or
-unpacked sets are included.
+All Open World surface textures, normal maps, roughness maps and foliage/grass alpha cards are our own work. The game generates them at load time in `src/openworld/procedural.rs`; no texture image files are shipped and no third-party texture packs, photo scans or GPL assets are used.
 
 ## Sample route texture marker
 

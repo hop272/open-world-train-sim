@@ -310,10 +310,39 @@ pub fn update_cab_light(
         .as_ref()
         .map(|v| v.night)
         .unwrap_or_else(|| crate::environment::night_factor(settings.time_of_day));
-    let glow = ((night - 0.12) / 0.55).clamp(0.0, 1.0);
-    let glow = glow * glow * (3.0 - 2.0 * glow);
+    let tunnel = visuals
+        .as_ref()
+        .map(|v| v.tunnel)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0);
+    let daylight = visuals
+        .as_ref()
+        .map(|v| v.daylight)
+        .unwrap_or(1.0 - night)
+        .clamp(0.0, 1.0);
+    // Lamp on at night or in a tunnel; a soft neutral fill in open day so
+    // the desk stays readable when the sun is high. Inside a tunnel the fill
+    // falls away and the warm cab lamp takes over.
+    let lamp_night = ((night - 0.12) / 0.55).clamp(0.0, 1.0);
+    let lamp_glow = lamp_night.max(tunnel);
+    let lamp_glow = lamp_glow * lamp_glow * (3.0 - 2.0 * lamp_glow);
+    let open_day = daylight * (1.0 - tunnel);
+    let warm = [1.0, 0.86, 0.68];
+    let neutral = [0.96, 0.97, 1.0];
+    let mix = if lamp_glow + open_day > 0.001 {
+        open_day / (lamp_glow + open_day)
+    } else {
+        0.0
+    };
+    let colour = Color::srgb(
+        warm[0] + (neutral[0] - warm[0]) * mix,
+        warm[1] + (neutral[1] - warm[1]) * mix,
+        warm[2] + (neutral[2] - warm[2]) * mix,
+    );
+    let intensity = 65.0 * lamp_glow + 26.0 * open_day;
     for mut light in &mut lamps {
-        light.intensity = 65.0 * glow;
+        light.intensity = intensity;
+        light.color = colour;
         light.range = 7.5;
     }
 }

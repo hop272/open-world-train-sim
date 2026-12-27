@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use super::builder::{Receiver as RtReceiver, build_photo_chunk};
 use super::clearance;
-use super::corridor::{CorridorData, TreeKind};
+use super::corridor::{CorridorData, TreeKind, TreeSpecies};
 use super::corridor_stream::{
     CORRIDOR_CACHE_VERSION, CORRIDOR_CHUNK_LEN_M, CORRIDOR_HALF_WIDTH_M, CORRIDOR_SOURCE_OVERPASS,
     ChunkFetchOutcome, CorridorChunkSpec, fetch_corridor_reply, load_corridor_chunk_cached,
@@ -61,13 +61,15 @@ const EXTEND_TRIGGER_M: f32 = 2200.0;
 /// Install budget while the loading screen is up (larger batches).
 const LOADING_INSTALL_MAX_PIECES: usize = 48;
 const LOADING_INSTALL_BUDGET_MS: u64 = 12;
-/// How far ahead of the train chunks are kept built. About two 500 m chunks
-/// ahead of the current one, which is enough for the worker pool to finish a
-/// chunk before it comes into view without keeping several extra chunks' mesh
-/// buffers resident.
-pub const AHEAD_M: f32 = 1100.0;
-/// How far behind the train a chunk stays.
-pub const BEHIND_M: f32 = 200.0;
+/// How far ahead of the train chunks are kept built. New chunks enter this
+/// window at 2000 m, leaving nearly a kilometre for the worker to fetch, build
+/// and install them while they are still fully inside the haze fade (ends at
+/// 1050 m).
+pub const AHEAD_M: f32 = 2000.0;
+/// How far behind the train a chunk stays. Pruning happens at the far edge of
+/// the oldest kept chunk, at least this far behind, beyond the 1050 m haze
+/// end (and clear of the chase camera offset) so it is invisible when freed.
+pub const BEHIND_M: f32 = 1150.0;
 /// Half width of the terrain built around the track.
 pub const TERRAIN_HALF_WIDTH_M: f32 = 360.0;
 /// Lateral distance from the track within which OSM features are built.
@@ -713,8 +715,27 @@ pub struct OwArea {
 pub struct OwTree {
     pub pos: Vec2,
     pub kind: super::corridor::TreeKind,
+    pub species: super::corridor::TreeSpecies,
     pub height: f32,
     pub s: f32,
+}
+
+/// Typical UK height in metres for a species whose OpenStreetMap node has no
+/// `height` tag. `seed` is 0..1 so trees of one species still vary.
+fn default_tree_height(kind: TreeKind, species: TreeSpecies, seed: f32) -> f32 {
+    let (lo, hi) = match (species, kind) {
+        (TreeSpecies::Oak, _) => (13.0, 20.0),
+        (TreeSpecies::Ash, _) => (14.0, 22.0),
+        (TreeSpecies::Beech, _) => (15.0, 24.0),
+        (TreeSpecies::Birch, _) => (8.0, 14.0),
+        (TreeSpecies::ScotsPine, _) => (13.0, 20.0),
+        (TreeSpecies::Willow, _) => (7.0, 13.0),
+        (TreeSpecies::Sycamore, _) => (14.0, 22.0),
+        (TreeSpecies::OtherConifer, _) => (12.0, 21.0),
+        (TreeSpecies::Unknown, TreeKind::Conifer) => (13.0, 21.0),
+        (TreeSpecies::Unknown, _) => (9.0, 16.0),
+    };
+    lo + (hi - lo) * seed.clamp(0.0, 1.0)
 }
 
 #[derive(Debug, Clone)]
@@ -2051,7 +2072,7 @@ pub struct OwChunk(pub i32);
 /// At 140 mph (62.6 m/s) 60 s is about 3.8 km.
 const PREFETCH_SECONDS: f32 = 20.0;
 /// Upper limit on adaptive lookahead, to keep memory bounded.
-const PREFETCH_MAX_M: f32 = 1100.0;
+const PREFETCH_MAX_M: f32 = AHEAD_M;
 /// Most chunks that may be building or waiting for upload at the same time.
 /// Three covers one installing, one finished and one building, which is enough
 /// to prefetch a dense chunk before it enters the kept window.
@@ -2059,9 +2080,9 @@ const MAX_OUTSTANDING_CHUNKS: usize = 2;
 /// Most jobs queued to the builder pool at once.
 const MAX_PENDING_JOBS: usize = 2;
 /// Mesh buffers admitted to the scene per frame (the work is spread over frames).
-const INSTALL_MAX_PIECES: usize = 2;
+const INSTALL_MAX_PIECES: usize = 8;
 /// Time budget for admitting mesh buffers per frame.
-const INSTALL_BUDGET_MS: u64 = 2;
+const INSTALL_BUDGET_MS: u64 = 3;
 /// A missing chunk this close to the train is needed now: build it on the
 /// render thread rather than draw a hole. Normal play prefetches long before.
 const URGENT_BEHIND_M: f32 = 80.0;
@@ -2133,6 +2154,8 @@ enum PieceKind {
     Conifer,
     Bush,
     Grass,
+    Flower,
+    Reed,
     Water,
 }
 
@@ -2211,6 +2234,7 @@ pub struct ChunkStreamer {
     stale: HashSet<i32>,
     last_dir: f32,
     snapshot: Option<(u64, Arc<Alignment>, Arc<OwFeatures>)>,
+    quality: Quality,
 }
 
 impl Drop for ChunkStreamer {
@@ -2332,6 +2356,7 @@ fn spawn_chunk_pool(inputs: Arc<ChunkInputs>) -> ChunkStreamer {
         stale: HashSet::new(),
         last_dir: 1.0,
         snapshot: None,
+        quality: inputs.quality,
     }
 }
 
@@ -2551,6 +2576,8 @@ fn build_chunk_off_thread(inputs: &ChunkInputs, dem: &mut DemCache, job: &ChunkJ
         (chunk.broad, PieceKind::Broad, "broad"),
         (chunk.conifer, PieceKind::Conifer, "conifer"),
         (chunk.bush, PieceKind::Bush, "bush"),
+        (chunk.flowers, PieceKind::Flower, "flower"),
+        (chunk.reeds, PieceKind::Reed, "reed"),
     ] {
         let probe = photo_mesh_probe(
             &proof_sources,
@@ -2566,10 +2593,11 @@ fn build_chunk_off_thread(inputs: &ChunkInputs, dem: &mut DemCache, job: &ChunkJ
             false,
         );
         if let Some(mesh) = buf.into_mesh(false) {
+            let shadow = !matches!(kind, PieceKind::Flower | PieceKind::Reed);
             pieces.push(InstallPiece {
                 kind,
                 mesh,
-                shadow: true,
+                shadow,
                 probe,
             });
         }
@@ -2762,6 +2790,26 @@ fn spawn_chunk_piece(
             .spawn((
                 Mesh3d(mesh),
                 MeshMaterial3d(mats.grass.clone()),
+                Transform::IDENTITY,
+                NotShadowCaster,
+                OwChunk(idx),
+                SessionEntity,
+            ))
+            .id(),
+        PieceKind::Flower => commands
+            .spawn((
+                Mesh3d(mesh),
+                MeshMaterial3d(mats.flowers.clone()),
+                Transform::IDENTITY,
+                NotShadowCaster,
+                OwChunk(idx),
+                SessionEntity,
+            ))
+            .id(),
+        PieceKind::Reed => commands
+            .spawn((
+                Mesh3d(mesh),
+                MeshMaterial3d(mats.reeds.clone()),
                 Transform::IDENTITY,
                 NotShadowCaster,
                 OwChunk(idx),
@@ -6290,12 +6338,25 @@ fn project_features_indexed(
             b.roof_shape.as_str(),
             "gabled" | "hipped" | "pyramidal" | "half-hipped" | "skillion" | "gambrel" | "mansard"
         );
+        // An untagged pitched roof gets a sensible rise for its building kind
+        // with a small fixed variation, so terraces and streets do not all
+        // share one roof line. A tagged roof:height still wins.
+        let seed = (c.x * 13.0) as i32 + (c.y * 7.0) as i32 * 31;
+        let fallback_roof = if kind == "bungalow" {
+            1.8 + 0.5 * super::mesh::hash01(seed, 3, 41)
+        } else if kind == "garage" || kind == "garages" || kind == "shed" || kind == "hut" {
+            1.2 + 0.4 * super::mesh::hash01(seed, 3, 42)
+        } else if is_pitched_roof_kind(&kind) {
+            2.0 + 0.9 * super::mesh::hash01(seed, 3, 43)
+        } else {
+            2.4
+        };
         let roof = if shape_flat {
             0.0
         } else {
             b.roof_height_m
                 .unwrap_or(if shape_pitched || is_pitched_roof_kind(&kind) {
-                    2.4
+                    fallback_roof
                 } else {
                     0.0
                 })
@@ -6580,7 +6641,13 @@ fn project_features_indexed(
         if !route_index.is_near(l, FEATURE_RANGE_M) {
             continue;
         }
-        let height = t.height_m.unwrap_or(11.0).clamp(3.0, 30.0);
+        let seed = ((l.x * 12.9898 + l.y * 78.233).sin() * 43758.5453)
+            .fract()
+            .abs();
+        let height = t
+            .height_m
+            .unwrap_or_else(|| default_tree_height(t.kind, t.species, seed))
+            .clamp(3.0, 30.0);
         // A tree whose crown would enter the track clearance zone is left
         // out: nothing stands in the track area or on the ballast.
         if clearance::track_lateral_distance(alignment, &rails, l)
@@ -6591,6 +6658,7 @@ fn project_features_indexed(
         out.trees.push(OwTree {
             pos: l,
             kind: t.kind,
+            species: t.species,
             height,
             s: nearest_s_index(&route_index, l),
         });
@@ -6618,6 +6686,7 @@ fn project_features_indexed(
                 out.trees.push(OwTree {
                     pos: p,
                     kind: super::corridor::TreeKind::Broadleaf,
+                    species: TreeSpecies::Unknown,
                     height: 9.0,
                     s: nearest_s_index(&route_index, p),
                 });
@@ -7155,10 +7224,9 @@ fn range_limits(speed_mps: f32) -> (f32, f32) {
         .ok()
         .and_then(|v| v.parse::<f32>().ok());
     if let Some(ahead) = ahead_env {
-        let behind = if near { 20.0 } else { BEHIND_M };
-        (ahead.max(0.0), behind)
+        (ahead.max(0.0), BEHIND_M)
     } else if near {
-        (1100.0, 20.0)
+        (AHEAD_M, BEHIND_M)
     } else {
         let ahead = (AHEAD_M.max(speed_mps.abs() * PREFETCH_SECONDS)).min(PREFETCH_MAX_M);
         (ahead, BEHIND_M)
@@ -7362,6 +7430,8 @@ fn spawn_chunk(
         (chunk.broad, mats.foliage_broad.clone(), "broad"),
         (chunk.conifer, mats.foliage_conifer.clone(), "conifer"),
         (chunk.bush, mats.bush.clone(), "bush"),
+        (chunk.flowers, mats.flowers.clone(), "flower"),
+        (chunk.reeds, mats.reeds.clone(), "reed"),
     ] {
         let probe = photo_mesh_probe(
             &proof_sources,
@@ -7380,13 +7450,16 @@ fn spawn_chunk(
             continue;
         };
         log_probe(probe);
-        commands.spawn((
+        let mut entity = commands.spawn((
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(material),
             Transform::IDENTITY,
             OwChunk(idx),
             SessionEntity,
         ));
+        if matches!(name, "flower" | "reed") {
+            entity.insert(NotShadowCaster);
+        }
     }
     let grass_probe = photo_mesh_probe(
         &proof_sources,
@@ -9195,7 +9268,9 @@ pub fn stream_openworld(
     // Safety fallback: a chunk already at the train must not be missing for
     // the frame. Normal play prefetches long before this can trigger.
     let urgent_lo = ((centre - URGENT_BEHIND_M).max(0.0) / CHUNK_LEN_M).floor() as i32;
-    let urgent_hi = ((centre + URGENT_AHEAD_M) / CHUNK_LEN_M).ceil() as i32;
+    // Only a chunk whose near edge is inside the urgent ahead window; `ceil`
+    // pulled in the whole next chunk while it was still far down the line.
+    let urgent_hi = ((centre + URGENT_AHEAD_M) / CHUNK_LEN_M).floor() as i32;
     for idx in urgent_lo..=urgent_hi.min(max_idx) {
         if idx < 0 || data.chunks.contains(&idx) || !chunk_buildable(&data, idx) {
             continue;
@@ -9382,12 +9457,14 @@ mod stream_tests {
             OwTree {
                 pos: Vec2::ZERO,
                 kind: TreeKind::Broadleaf,
+                species: TreeSpecies::Unknown,
                 height: 8.0,
                 s: 100.0,
             },
             OwTree {
                 pos: Vec2::X,
                 kind: TreeKind::Broadleaf,
+                species: TreeSpecies::Unknown,
                 height: 8.0,
                 s: 1_500.0,
             },
@@ -9912,6 +9989,10 @@ mod stream_tests {
         // Reverse: long range toward smaller s, short tail toward larger s.
         let (lo, hi) = chunk_range_dir(1000.0, 2600.0, 300.0, -1.0);
         assert_eq!((lo, hi), (0, 2));
+        // Streamed chunks are fully inside the haze fade before they are
+        // added or pruned.
+        assert!(AHEAD_M >= super::super::weather::SCENERY_HAZE_END_M + 300.0);
+        assert!(BEHIND_M >= super::super::weather::SCENERY_HAZE_END_M + 50.0);
         // Chunks outside the kept range are freed; there is no extra slack
         // chunk beyond either end.
         assert!(in_keep(1, 1, 8));
@@ -10164,6 +10245,7 @@ mod stream_tests {
             stale: HashSet::new(),
             last_dir: 1.0,
             snapshot: None,
+            quality: Quality::Low,
         };
         let partial_entity = Entity::PLACEHOLDER;
         stream
@@ -10294,6 +10376,7 @@ mod stream_tests {
             stale: HashSet::new(),
             last_dir: 1.0,
             snapshot: None,
+            quality: Quality::Low,
         });
         invalidate_chunk(&mut data, 0);
         assert_eq!(
@@ -10389,7 +10472,7 @@ mod stream_tests {
         let right = Vec2::new(right3.x, right3.z);
         let to_latlon = |p: Vec2| from_local(alignment.origin, p);
 
-        let building_centre = centre + right * 40.0;
+        let building_centre = centre + right * 55.0;
         let building = Building {
             id: 1,
             outline: [
@@ -10418,7 +10501,7 @@ mod stream_tests {
             id: 2,
             points: vec![
                 to_latlon(centre - right * 35.0),
-                to_latlon(centre + right * 35.0),
+                to_latlon(centre + right * 25.0),
             ],
             kind: RoadKind::Residential,
             name: "Test Road".into(),
@@ -10447,6 +10530,7 @@ mod stream_tests {
                             + Vec2::new(right.x, right.z) * 18.0,
                     ),
                     kind: super::super::corridor::TreeKind::Broadleaf,
+                    species: super::super::corridor::TreeSpecies::Unknown,
                     height_m: Some(12.0),
                 }
             })
@@ -10556,7 +10640,12 @@ mod stream_tests {
             rebuilt.pieces.iter().any(|p| {
                 matches!(
                     p.kind,
-                    PieceKind::Surface(Surface::TileRoof | Surface::SlateRoof)
+                    PieceKind::Surface(
+                        Surface::TileRoof
+                            | Surface::SlateRoof
+                            | Surface::RustClad
+                            | Surface::FlatRoof
+                    )
                 )
             }),
             "rebuilt chunk must contain the building"
@@ -11064,8 +11153,8 @@ mod stream_tests {
             .collect();
         assert_eq!(
             initial.len(),
-            3,
-            "the real load has 3 initial chunks: the current 500 m chunk and the 1100 m lookahead window"
+            5,
+            "the real load has 5 initial chunks: the current 500 m chunk and the 2000 m lookahead window"
         );
         let inputs = Arc::new(ChunkInputs {
             track: Arc::new(std::sync::RwLock::new(track.clone())),

@@ -149,7 +149,7 @@ impl<'a> Reader<'a> {
 impl Basemap {
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
         if bytes.len() < 5 || &bytes[..5] != b"LTBM1" {
-            return Err("not a linux-trainsim basemap file".to_string());
+            return Err("not an Open World Train Sim basemap file".to_string());
         }
         let mut r = Reader {
             data: bytes,
