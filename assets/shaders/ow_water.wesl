@@ -41,12 +41,45 @@ fn sky_radiance(dir: vec3<f32>) -> vec3<f32> {
     return col;
 }
 
-fn ripple_normal(uv: vec2<f32>, t: f32, strength: f32) -> vec3<f32> {
+fn ripple_normal(uv: vec2<f32>, t: f32, strength: f32, wind: f32) -> vec3<f32> {
     let a = textureSampleLevel(normal_map, normal_sampler, uv + vec2<f32>(t * 0.031, t * 0.017), 0.0).xyz * 2.0 - vec3<f32>(1.0);
     let b = textureSampleLevel(normal_map, normal_sampler, uv * 1.73 - vec2<f32>(t * 0.023, -t * 0.029), 0.0).xyz * 2.0 - vec3<f32>(1.0);
     let c = textureSampleLevel(normal_map, normal_sampler, uv * 0.41 + vec2<f32>(t * 0.011, -t * 0.009), 0.0).xyz * 2.0 - vec3<f32>(1.0);
-    let n = normalize(vec3<f32>((a.xy + b.xy * 0.65 + c.xy * 0.9) * strength, 1.0));
+    // Long wind waves: a stretched, slowly moving swell and a shorter chop.
+    // The swell grows with wind, so a fresh breeze breaks the calm mirror
+    // into broad light and dark bands instead of thin ripple streaks.
+    let swell_uv = vec2<f32>(uv.x * 0.36 + uv.y * 0.14, uv.y * 0.82 - uv.x * 0.11);
+    let d = textureSampleLevel(normal_map, normal_sampler, swell_uv + vec2<f32>(t * 0.014, t * 0.009), 0.0).xyz * 2.0 - vec3<f32>(1.0);
+    let e = textureSampleLevel(normal_map, normal_sampler, uv * 2.25 - vec2<f32>(t * 0.055, -t * 0.041), 0.0).xyz * 2.0 - vec3<f32>(1.0);
+    let small = a.xy + b.xy * 0.65 + c.xy * 0.9;
+    let big = d.xy * 0.95 + e.xy * 0.42;
+    let slopes = small * (0.72 + 0.18 * wind) + big * (0.42 + 1.05 * wind);
+    let n = normalize(vec3<f32>(slopes * strength, 1.0));
     return n;
+}
+
+fn water_hash(p: vec2<f32>) -> f32 {
+    let q = fract(p * vec2<f32>(0.1031, 0.1030));
+    let r = q + vec2<f32>(dot(q, q + vec2<f32>(33.33)));
+    return fract((r.x + r.y) * r.x);
+}
+
+fn water_noise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = water_hash(i);
+    let b = water_hash(i + vec2<f32>(1.0, 0.0));
+    let c = water_hash(i + vec2<f32>(0.0, 1.0));
+    let d = water_hash(i + vec2<f32>(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+fn water_fbm(p: vec2<f32>) -> f32 {
+    let a = water_noise(p);
+    let b = water_noise(p * 2.03 + vec2<f32>(11.7, 5.3));
+    let c = water_noise(p * 4.11 + vec2<f32>(3.1, 17.9));
+    return a * 0.55 + b * 0.30 + c * 0.15;
 }
 
 @fragment
@@ -58,16 +91,18 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         pbr_input.material.base_color,
     );
 
+    let wind = clamp(w.sun_dir.w, 0.0, 1.0);
+    let foam_amt = clamp(w.sun_colour.w, 0.0, 1.0);
     let t = globals.time * w.params.y;
     let world = pbr_input.world_position.xz;
     let uv = world * w.params.x;
-    let rip = ripple_normal(uv, t, w.params.z);
+    let rip = ripple_normal(uv, t, w.params.z, wind);
 
     let n_world = normalize(pbr_input.world_normal);
     let t1 = normalize(cross(n_world, vec3<f32>(0.0, 0.0, 1.0)) + vec3<f32>(0.001));
     let t2 = cross(n_world, t1);
     let n_pert = normalize(t1 * rip.x + t2 * rip.y + n_world * max(rip.z, 0.25));
-    pbr_input.N = normalize(mix(n_world, n_pert, 0.85));
+    pbr_input.N = normalize(mix(n_world, n_pert, 0.82 + 0.13 * wind));
 
     let V = normalize(pbr_input.V);
     let NdotV = max(dot(pbr_input.N, V), 0.001);
@@ -93,8 +128,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let tile = min(tx + ty * cols, tiles - 1.0);
         let origin = vec2<f32>(tile % cols, floor(tile / cols)) / vec2<f32>(cols, rows);
         let local = fract(vec2<f32>(screen.x * cols, screen.y * rows));
-        // Ripple normals shift the lookup inside the tile.
-        let distort = (rip.xy * 0.16) * vec2<f32>(1.0, 0.7);
+        // Ripple normals shift the lookup inside the tile; wind spreads the
+        // distortion so reflected banks and sky break into moving patches.
+        let distort = (rip.xy * (0.16 + 0.22 * wind)) * vec2<f32>(1.0, 0.7);
         let rt_uv = origin + clamp(local + distort, vec2<f32>(0.004), vec2<f32>(0.996)) / vec2<f32>(cols, rows);
         let rt = textureSampleLevel(reflection_map, reflection_sampler, rt_uv, 0.0);
         if (rt.a > 0.5) {
@@ -113,19 +149,44 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     if (has_trace) {
         body = traced_refr;
     }
+    // Wind lifts the body colour toward a paler grey-green and breaks the
+    // sky reflection, so rough water reads lighter and less mirror-like.
+    body = mix(body, vec3<f32>(0.085, 0.140, 0.158), 0.34 * wind);
     // Grazing light reflects more: Schlick with a slight boost for sun glint.
     var surface = mix(body, reflection, clamp(fresnel, 0.0, 1.0));
     // Ripples tilt the surface everywhere: each slope catches a little more
-    // or less of the reflected sky. Keep the base sheen low so calm water
-    // shows the reflected sky and banks, not a flat blue ribbon.
-    let sheen = clamp(0.05 + 0.30 * length(rip.xy), 0.0, 0.48);
+    // or less of the reflected sky. Wind adds a broader sky sheen.
+    let sheen = clamp(0.05 + 0.30 * length(rip.xy) + 0.14 * wind, 0.0, 0.64);
     surface = mix(surface, reflection, sheen);
-    // Sun glitter: a tight highlight where the rippled normal mirrors the
-    // sun toward the eye. This stays visible with or without the RT atlas.
+    // Sun glitter widens with wind: a sharp sparkle in light air grows into
+    // a broad bright path when the surface is rough.
     let sun_d = normalize(w.sun_dir.xyz);
     let sun_dot = max(dot(normalize(R), sun_d), 0.0);
-    let sparkle = pow(sun_dot, 260.0) * 0.8 + pow(sun_dot, 36.0) * 0.05;
-    surface += w.sun_colour.rgb * sparkle * w.look.z * clamp(w.params.z, 0.0, 1.0);
+    let tight = mix(300.0, 38.0, wind);
+    let broad = mix(40.0, 7.0, wind);
+    let glitter = pow(sun_dot, tight) * (0.8 + 0.5 * wind)
+        + pow(sun_dot, broad) * (0.05 + 0.14 * wind + 0.42 * wind * wind);
+    surface += w.sun_colour.rgb * glitter * w.look.z * clamp(w.params.z, 0.0, 1.7);
+    // Whitecap crests: patchy foam appears when the wind carries enough
+    // energy, strongest on steep wave faces. Calm water has none.
+    let slope = length(rip.xy);
+    let patch_p = vec2<f32>(world.x * 0.048 + t * 0.032, world.y * 0.095 - t * 0.018);
+    let streak_p = vec2<f32>(world.x * 0.150 - t * 0.055, world.y * 0.310 + t * 0.024);
+    // The ripple normal map also makes a reliable low-cost patch pattern:
+    // stretch two samples across the wind direction so whitecaps form long
+    // torn crests with clear water between them.
+    let cap_a = textureSampleLevel(normal_map, normal_sampler, patch_p, 0.0).x;
+    let cap_b = textureSampleLevel(normal_map, normal_sampler, streak_p, 0.0).y;
+    let patches = cap_a * 0.62 + cap_b * 0.38;
+    let crest = smoothstep(0.10, 0.56, slope + 0.20 * foam_amt);
+    // The normal map stays close to 0.5, so use a narrow band and a steep
+    // gain: whitecaps cover about a quarter of the water and break up cleanly.
+    let threshold = mix(0.56, 0.499, wind);
+    let body_caps = clamp((patches - threshold) * 42.0, 0.0, 1.0);
+    let caps = foam_amt * body_caps * (0.75 + 0.25 * crest);
+    // Slightly over-range foam keeps crests white after fog and tone mapping.
+    let foam_colour = vec3<f32>(2.10, 2.16, 2.22);
+    surface = mix(surface, foam_colour, clamp(caps * 0.95, 0.0, 0.95));
 
     pbr_input.material.base_color = vec4<f32>(surface, 1.0);
     pbr_input.material.perceptual_roughness = clamp(w.look.w, 0.02, 1.0);

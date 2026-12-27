@@ -482,7 +482,13 @@ fn main() {
     if let Some(dir) = openworld::asset_file("openbve/SampleTrain") {
         openbve::add_bundled(&mut trains, &dir);
     }
-    let openrails_folder = settings.openrails_folder.trim().to_string();
+    // A real-route auto proof run can point `OR_AUTO_DIR` at a folder
+    // outside the repository without changing the saved settings.
+    let openrails_folder = std::env::var("OR_AUTO_DIR")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| settings.openrails_folder.trim().to_string());
     if !openrails_folder.is_empty() {
         let path = Path::new(&openrails_folder);
         let findings = openrails::load_folder(path, &mut routes, &mut trains);

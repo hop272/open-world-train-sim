@@ -4779,6 +4779,30 @@ fn is_house(kind: &str) -> bool {
     )
 }
 
+/// Roof shape for a pitched building when OSM has no `roof:shape` tag.
+/// Most British houses are gabled; bungalows and some terraces hips, with a
+/// few half-hipped roofs to break up a long street of identical gables.
+fn fallback_roof_shape(kind: &str, seed: i32) -> &'static str {
+    let r = hash01(seed, 23, 41);
+    if kind == "bungalow" {
+        if r < 0.30 { "gabled" } else { "hipped" }
+    } else if is_house(kind) || kind == "apartments" || kind == "dormitory" || kind == "yes" {
+        if r < 0.50 {
+            "gabled"
+        } else if r < 0.76 {
+            "hipped"
+        } else if r < 0.91 {
+            "half-hipped"
+        } else {
+            "gabled"
+        }
+    } else if kind.is_empty() {
+        if r < 0.72 { "gabled" } else { "hipped" }
+    } else {
+        "gabled"
+    }
+}
+
 /// Add one window (frame + glass pane) at a point on a wall.
 /// `origin` is the bottom corner of the wall, `dir` the unit wall direction,
 /// `out` the unit outward normal.
@@ -4795,11 +4819,40 @@ fn add_window(
 ) {
     let border = 0.075;
     let at = |t: f32, y: f32, push: f32| origin + dir * t + Vec3::Y * y + out * push;
-    // Frame (slightly proud of the wall).
-    let f0 = at(t0 - border, y0 - border, 0.035);
-    let f1 = at(t1 + border, y0 - border, 0.035);
-    let f2 = at(t1 + border, y1 + border, 0.035);
-    let f3 = at(t0 - border, y1 + border, 0.035);
+    // Recess: a dark shadow reveal sits on the wall line around the whole
+    // opening, with the frame and glass stepped out in front of it. At range
+    // this reads as a hole cut into the facade, not a pasted-on white card.
+    let r0 = at(t0 - 0.20, y0 - 0.17, 0.012);
+    let r1 = at(t1 + 0.20, y0 - 0.17, 0.012);
+    let r2 = at(t1 + 0.20, y1 + 0.22, 0.012);
+    let r3 = at(t0 - 0.20, y1 + 0.22, 0.012);
+    chunk.solid(Surface::Concrete).quad_n(
+        [r0, r1, r2, r3],
+        [Vec2::ZERO; 4],
+        out,
+        [0.22, 0.22, 0.24, 1.0],
+    );
+    // Stone lintel over the recess.
+    let l0 = at(t0 - 0.24, y1 + 0.22, 0.055);
+    let l1 = at(t1 + 0.24, y1 + 0.22, 0.055);
+    let l2 = at(t1 + 0.24, y1 + 0.34, 0.055);
+    let l3 = at(t0 - 0.24, y1 + 0.34, 0.055);
+    chunk.solid(Surface::Concrete).quad_n(
+        [l0, l1, l2, l3],
+        [
+            Vec2::new(0.0, 0.0),
+            Vec2::new(t1 - t0 + 0.48, 0.0),
+            Vec2::new(t1 - t0 + 0.48, 0.12),
+            Vec2::new(0.0, 0.12),
+        ],
+        out,
+        WHITE,
+    );
+    // Frame (slightly proud of the wall, inside the shadow reveal).
+    let f0 = at(t0 - border, y0 - border, 0.030);
+    let f1 = at(t1 + border, y0 - border, 0.030);
+    let f2 = at(t1 + border, y1 + border, 0.030);
+    let f3 = at(t0 - border, y1 + border, 0.030);
     let uv = [
         Vec2::new(0.0, 0.0),
         Vec2::new(t1 - t0 + 2.0 * border, 0.0),
@@ -4814,16 +4867,16 @@ fn add_window(
     let bar = 0.035;
     for (a, b, c, d) in [
         (
-            at(tm - bar, y0, 0.05),
-            at(tm + bar, y0, 0.05),
-            at(tm + bar, y1, 0.05),
-            at(tm - bar, y1, 0.05),
+            at(tm - bar, y0, 0.044),
+            at(tm + bar, y0, 0.044),
+            at(tm + bar, y1, 0.044),
+            at(tm - bar, y1, 0.044),
         ),
         (
-            at(t0, y1 - 0.25, 0.05),
-            at(t1, y1 - 0.25, 0.05),
-            at(t1, y1, 0.05),
-            at(t0, y1, 0.05),
+            at(t0, y1 - 0.25, 0.044),
+            at(t1, y1 - 0.25, 0.044),
+            at(t1, y1, 0.044),
+            at(t0, y1, 0.044),
         ),
     ] {
         let w = (b - a).length();
@@ -4844,10 +4897,10 @@ fn add_window(
     let pane = |chunk: &mut PhotoChunk, ta: f32, tb: f32| {
         chunk.solid(Surface::Glass).quad_n(
             [
-                at(ta + g, y0 + g, 0.055),
-                at(tb - g, y0 + g, 0.055),
-                at(tb - g, y1 - 0.25 - g, 0.055),
-                at(ta + g, y1 - 0.25 - g, 0.055),
+                at(ta + g, y0 + g, 0.050),
+                at(tb - g, y0 + g, 0.050),
+                at(tb - g, y1 - 0.25 - g, 0.050),
+                at(ta + g, y1 - 0.25 - g, 0.050),
             ],
             [Vec2::ZERO; 4],
             out,
@@ -4870,7 +4923,7 @@ fn add_window(
             .quad_n([a, b, c, d], [Vec2::ZERO; 4], out, WHITE);
     }
     // Glass receiver for the ray-traced pass (one per window).
-    let centre = at(tm, (y0 + y1) * 0.5, 0.06);
+    let centre = at(tm, (y0 + y1) * 0.5, 0.055);
     let half_w = ((t1 - t0) * 0.5).max(0.05);
     let half_h = ((y1 - y0) * 0.5).max(0.05);
     // right = dir, up = +Y, normal = dir x Y = -out ... keep normal = out.
@@ -5295,6 +5348,172 @@ fn add_building(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Add gabled dormers on the roof slope that faces the railway. Each dormer
+/// is a small wall box breaking through the pitch with its own gable, roof
+/// slopes and recessed window, so a distant roof line has scale and shadow.
+#[allow(clippy::too_many_arguments)]
+fn add_dormers(
+    chunk: &mut PhotoChunk,
+    c3: Vec3,
+    u3: Vec3,
+    v3: Vec3,
+    hu: f32,
+    hv: f32,
+    eaves: f32,
+    roof_rise: f32,
+    shape: &str,
+    side: f32,
+    roof: Surface,
+    roof_t: f32,
+    roof_tint: [f32; 4],
+    wall: Surface,
+    wall_t: f32,
+    wall_tint: [f32; 4],
+    seed: i32,
+) {
+    let y_ridge = eaves + roof_rise;
+    let ridge_half = match shape {
+        "gabled" => hu,
+        "hipped" | "half-hipped" => (hu - hv).max(0.0),
+        _ => return,
+    };
+    let reach = ridge_half - 0.85;
+    if reach < 0.55 || hv < 2.45 || roof_rise < 0.85 {
+        return;
+    }
+    let count = if reach > 2.0 && hash01(seed, 61, 3) > 0.30 {
+        2
+    } else {
+        1
+    };
+    let positions: Vec<f32> = if count == 2 {
+        vec![-reach * 0.58, reach * 0.58]
+    } else {
+        vec![(hash01(seed, 61, 4) - 0.5) * reach * 0.45]
+    };
+    let p = |a: f32, b: f32, y: f32| c3 + u3 * a + v3 * b + Vec3::Y * y;
+    let dw = 0.58;
+    for cu in positions {
+        if cu.abs() + dw > ridge_half + 0.05 {
+            continue;
+        }
+        let cv_f = side * hv * 0.60;
+        let cv_b = side * (0.60 * hv - 1.55).max(0.35);
+        let yb = eaves + roof_rise * 0.40;
+        let y_ftop = (yb + 1.28).min(y_ridge - 0.05);
+        if y_ftop < yb + 0.80 {
+            continue;
+        }
+        let y_peak = (y_ftop + 0.44).min(y_ridge + 0.10);
+        let out_front = v3 * side;
+        let dir_front = -u3 * side;
+        // dir_front = -u3 * side: the wall runs from centre - dir_front*dw
+        // to centre + dir_front*dw.
+        let (ua, ub) = if side > 0.0 {
+            (cu + dw, cu - dw)
+        } else {
+            (cu - dw, cu + dw)
+        };
+        // Front wall.
+        let bs = p(ua, cv_f, yb - 0.28);
+        let ts = p(ua, cv_f, y_ftop);
+        let te = p(ub, cv_f, y_ftop);
+        let be = p(ub, cv_f, yb - 0.28);
+        let front_h = y_ftop - (yb - 0.28);
+        chunk.solid(wall).quad_n(
+            [bs, ts, te, be],
+            [
+                Vec2::new(0.0, 0.0),
+                Vec2::new(0.0, front_h / wall_t),
+                Vec2::new(2.0 * dw / wall_t, front_h / wall_t),
+                Vec2::new(2.0 * dw / wall_t, 0.0),
+            ],
+            out_front,
+            wall_tint,
+        );
+        // Gable triangle.
+        let peak = p(cu, cv_f, y_peak);
+        chunk.solid(wall).tri_n(
+            ts,
+            peak,
+            te,
+            [
+                Vec2::new(0.0, 0.0),
+                Vec2::new(dw / wall_t, (y_peak - y_ftop) / wall_t),
+                Vec2::new(2.0 * dw / wall_t, 0.0),
+            ],
+            out_front,
+            wall_tint,
+        );
+        // Side cheeks running into the parent roof.
+        let (blo, bhi) = if cv_b < cv_f {
+            (cv_b, cv_f)
+        } else {
+            (cv_f, cv_b)
+        };
+        for us in [-1.0f32, 1.0f32] {
+            let uu = cu + us * dw;
+            let out_side = u3 * us;
+            let (b0, b1) = if us > 0.0 { (blo, bhi) } else { (bhi, blo) };
+            let depth = (cv_f - cv_b).abs();
+            chunk.solid(wall).quad_n(
+                [
+                    p(uu, b0, yb - 0.28),
+                    p(uu, b0, y_ftop),
+                    p(uu, b1, y_ftop),
+                    p(uu, b1, yb - 0.28),
+                ],
+                [
+                    Vec2::new(0.0, 0.0),
+                    Vec2::new(0.0, front_h / wall_t),
+                    Vec2::new(depth / wall_t, front_h / wall_t),
+                    Vec2::new(depth / wall_t, 0.0),
+                ],
+                out_side,
+                wall_tint,
+            );
+        }
+        // Small gabled roof, ridge along the dormer depth.
+        let cv_out = cv_f + side * 0.16;
+        let cv_back = cv_b;
+        for us in [-1.0f32, 1.0f32] {
+            let eave_u = cu + us * (dw + 0.15);
+            let rf = p(cu, cv_out, y_peak);
+            let rb = p(cu, cv_back, y_peak);
+            let ef = p(eave_u, cv_out, y_ftop - 0.04);
+            let eb = p(eave_u, cv_back, y_ftop - 0.04);
+            let mut pts = [rf, rb, eb, ef];
+            let mut uv = [
+                Vec2::new(0.0, 0.0),
+                Vec2::new((cv_out - cv_back).abs() / roof_t, 0.0),
+                Vec2::new((cv_out - cv_back).abs() / roof_t, 0.85 / roof_t),
+                Vec2::new(0.0, 0.85 / roof_t),
+            ];
+            if (pts[1] - pts[0]).cross(pts[3] - pts[0]).y < 0.0 {
+                pts.reverse();
+                uv.reverse();
+            }
+            chunk.solid(roof).quad(pts, uv, roof_tint);
+        }
+        // Recessed dormer window in the front wall.
+        let origin = p(ua, cv_f, yb - 0.28);
+        let win_h = (y_ftop - (yb - 0.28) - 0.32).min(0.95);
+        if win_h > 0.45 {
+            add_window(
+                chunk,
+                origin,
+                dir_front,
+                out_front,
+                dw - 0.34,
+                dw + 0.34,
+                0.24,
+                0.24 + win_h,
+                true,
+            );
+        }
+    }
+}
+
 fn add_building_grounded(
     chunk: &mut PhotoChunk,
     alignment: &Alignment,
@@ -5568,25 +5787,37 @@ fn add_building_grounded(
         // Windows and the door sit from this wall's local ground upward.
         let pa = Vec3::new(a.x, ga, a.y);
 
-        // Windows per storey on this wall.
+        // Windows per storey on this wall. Storey heights come from the real
+        // wall height and the tagged/derived storey count, so a tall ground
+        // floor and shallow upper floors read differently from an even grid.
         let dir3 = Vec3::new(dir.x, 0.0, dir.y);
         let out3 = Vec3::new(out.x, 0.0, out.y);
-        let storeys = b.levels.min(6);
-        let bays = (len / 3.3).floor().max(1.0) as usize;
+        let storeys = b.levels.clamp(1, 6);
+        // Measure the real wall rise from this wall's local ground so windows,
+        // lintels and recesses stay under the eaves even on a steep slope.
+        let wall_rise = (eaves - ga).max(2.0);
+        let storey_h = (wall_rise / storeys as f32).max(2.15);
+        let bay_step = if is_commercial(&b.kind) || b.shop {
+            3.6
+        } else {
+            3.05 + 0.55 * hash01(seed, 13, 31)
+        };
+        let bays = (len / bay_step).floor().max(1.0) as usize;
         let commercial_ground =
             is_commercial(&b.kind) || b.kind == "station" || b.kind == "train_station";
+        let house_front = (is_house(&b.kind) || b.kind == "apartments") && i == 0 && len >= 3.0;
         for storey in 0..storeys {
-            let y_floor = ground_ref + storey as f32 * 3.0;
             if storey == 0 {
                 if commercial_ground {
                     // Shopfront: wide panes across most of the wall.
                     let t0 = (len * 0.12).max(0.5);
                     let t1 = len - t0;
-                    if t1 - t0 > 1.4 && len > 3.0 {
-                        add_window(chunk, pa, dir3, out3, t0, t1, 0.75, 2.55, false);
+                    let shop_top = 2.55f32.min(storey_h - 0.38).max(1.9);
+                    if t1 - t0 > 1.4 && len > 3.0 && shop_top > 1.4 {
+                        add_window(chunk, pa, dir3, out3, t0, t1, 0.75, shop_top, false);
                     }
-                } else if is_house(&b.kind) && i == 0 {
-                    // Front door on the first wall of a house.
+                } else if house_front {
+                    // Recessed front door on the first wall of a house.
                     let t_door = len * 0.5;
                     let d0 = t_door - 0.5;
                     let d1 = t_door + 0.5;
@@ -5596,12 +5827,48 @@ fn add_building_grounded(
                         Surface::Door
                     };
                     let at = |t: f32, y: f32, push: f32| pa + dir3 * t + Vec3::Y * y + out3 * push;
+                    // Shadow reveal around the door opening.
+                    chunk.solid(Surface::Concrete).quad_n(
+                        [
+                            at(d0 - 0.22, -0.05, 0.012),
+                            at(d1 + 0.22, -0.05, 0.012),
+                            at(d1 + 0.22, 2.38, 0.012),
+                            at(d0 - 0.22, 2.38, 0.012),
+                        ],
+                        [Vec2::ZERO; 4],
+                        out3,
+                        [0.22, 0.22, 0.24, 1.0],
+                    );
+                    // Stone lintel over the door.
+                    chunk.solid(Surface::Concrete).quad_n(
+                        [
+                            at(d0 - 0.26, 2.38, 0.06),
+                            at(d1 + 0.26, 2.38, 0.06),
+                            at(d1 + 0.26, 2.52, 0.06),
+                            at(d0 - 0.26, 2.52, 0.06),
+                        ],
+                        [Vec2::ZERO; 4],
+                        out3,
+                        WHITE,
+                    );
+                    // Stone step under the door.
+                    chunk.solid(Surface::Concrete).quad_n(
+                        [
+                            at(d0 - 0.24, -0.02, 0.30),
+                            at(d1 + 0.24, -0.02, 0.30),
+                            at(d1 + 0.24, 0.06, 0.30),
+                            at(d0 - 0.24, 0.06, 0.30),
+                        ],
+                        [Vec2::ZERO; 4],
+                        out3,
+                        WHITE,
+                    );
                     chunk.solid(Surface::FrameWhite).quad_n(
                         [
-                            at(d0 - 0.09, 0.0, 0.03),
-                            at(d1 + 0.09, 0.0, 0.03),
-                            at(d1 + 0.09, 2.2 + 0.09, 0.03),
-                            at(d0 - 0.09, 2.2 + 0.09, 0.03),
+                            at(d0 - 0.09, 0.0, 0.030),
+                            at(d1 + 0.09, 0.0, 0.030),
+                            at(d1 + 0.09, 2.2 + 0.09, 0.030),
+                            at(d0 - 0.09, 2.2 + 0.09, 0.030),
                         ],
                         [Vec2::ZERO; 4],
                         out3,
@@ -5609,10 +5876,10 @@ fn add_building_grounded(
                     );
                     chunk.solid(door_mat).quad_n(
                         [
-                            at(d0, 0.0, 0.045),
-                            at(d1, 0.0, 0.045),
-                            at(d1, 2.2, 0.045),
-                            at(d0, 2.2, 0.045),
+                            at(d0, 0.0, 0.042),
+                            at(d1, 0.0, 0.042),
+                            at(d1, 2.2, 0.042),
+                            at(d0, 2.2, 0.042),
                         ],
                         [
                             Vec2::new(0.0, 0.0),
@@ -5635,18 +5902,34 @@ fn add_building_grounded(
                 if tc < 1.0 || len - tc < 1.0 {
                     continue;
                 }
-                if is_house(&b.kind) && i == 0 && (tc - len * 0.5).abs() < 1.1 {
+                if house_front && (tc - len * 0.5).abs() < 1.1 {
                     continue;
                 }
-                let (w, hgt, sill) = if commercial_ground {
+                let v_hash = hash01(seed, 29 + storey as i32, bay as u32);
+                let (w, hgt, sill) = if commercial_ground && storey == 0 {
                     (1.25, 1.45, false)
+                } else if commercial_ground {
+                    (1.05 + 0.15 * v_hash, 1.25 + 0.15 * v_hash, true)
                 } else {
-                    (0.95, 1.30, storey > 0)
+                    // Victorian and Georgian fronts mix sash windows with
+                    // slightly narrower upper lights; keep the glass tall
+                    // enough to read as a window at range.
+                    (
+                        0.88 + 0.22 * v_hash,
+                        (1.20 + 0.18 * v_hash).min(storey_h - 0.52).max(0.9),
+                        storey > 0 || hash01(seed, 31, bay as u32) > 0.35,
+                    )
                 };
+                let floor_base = storey as f32 * storey_h;
+                let top_limit = storey_h * (storey as f32 + 1.0) - 0.38;
                 let y0 = if storey == 0 {
-                    0.95
+                    (floor_base + 0.86)
+                        .min(top_limit - hgt)
+                        .max(floor_base + 0.25)
                 } else {
-                    3.0 * storey as f32 + 0.75
+                    (floor_base + 0.76)
+                        .min(top_limit - hgt)
+                        .max(floor_base + 0.25)
                 };
                 add_window(
                     chunk,
@@ -5707,7 +5990,17 @@ fn add_building_grounded(
     let (eu, ev) = (hu + ov, hv + ov);
     let slope = if hv > 0.2 { roof_rise / hv } else { 0.0 };
     let pt = |a: f32, b: f32, y: f32| c3 + u3 * a + v3 * b + Vec3::Y * y;
-    let shape = b.roof_shape.as_str();
+    let tagged_shape = b.roof_shape.trim().to_ascii_lowercase();
+    let fallback_shape = fallback_roof_shape(&b.kind, seed);
+    let shape: &str = if tagged_shape.is_empty() {
+        fallback_shape
+    } else {
+        match tagged_shape.as_str() {
+            // We build the closest standard form for these rare shapes.
+            "gambrel" | "mansard" => "gabled",
+            other => other,
+        }
+    };
     let fp_area = polygon_area2(&poly).abs() * 0.5;
     let custom_roof = !holes.is_empty() || fp_area < 4.0 * hu * hv * 0.90;
     let mut chimneys: Vec<(f32, f32)> = Vec::new();
@@ -5874,8 +6167,12 @@ fn add_building_grounded(
             };
             chunk.solid(roof).tri_n(e_a, e_b, r, uv, nrm, roof_tint);
         }
-        if shape == "hipped" {
-            chimneys.push((0.0, 0.0));
+        if shape != "skillion" {
+            let jitter = (hash01(seed, 37, 6) - 0.5) * hu * 0.36;
+            chimneys.push((jitter, 0.0));
+            if shape == "hipped" && hu > 7.5 && hash01(seed, 37, 7) > 0.55 {
+                chimneys.push((-jitter * 0.9, 0.0));
+            }
         }
     } else {
         // Gabled roof with the ridge along u (the longest side).
@@ -5940,8 +6237,14 @@ fn add_building_grounded(
             roof_t,
             [0.82, 0.84, 0.88, 1.0],
         );
-        chimneys.push((-hu * 0.42, 0.0));
-        chimneys.push((hu * 0.42, 0.0));
+        let ch_hash = hash01(seed, 37, 8);
+        if hu > 4.2 && ch_hash > 0.32 {
+            chimneys.push((-hu * (0.34 + 0.12 * ch_hash), 0.0));
+            chimneys.push((hu * (0.34 + 0.12 * ch_hash), 0.0));
+        } else {
+            let off = hu * (0.18 + 0.28 * ch_hash);
+            chimneys.push((if ch_hash > 0.16 { off } else { -off }, 0.0));
+        }
     }
 
     // Chimney stacks on pitched roofs.
@@ -5953,12 +6256,13 @@ fn add_building_grounded(
             }
             _ => Surface::BrickDark,
         };
-        for (cu, cv) in chimneys {
+        for (ci, (cu, cv)) in chimneys.into_iter().enumerate() {
             if hu < 1.6 {
                 continue;
             }
             let cpos = pt(cu, cv, 0.0);
-            let top = y_ridge + 1.05;
+            let c_hash = hash01(seed, 52 + ci as i32, 73);
+            let top = y_ridge + 0.78 + 0.42 * c_hash;
             let bottom = y_ridge - roof_rise * 0.35;
             let mid = (top + bottom) * 0.5;
             let half_h = (top - bottom) * 0.5;
@@ -5966,7 +6270,7 @@ fn add_building_grounded(
             let centre = Vec3::new(cpos.x, mid, cpos.z);
             chunk.solid(chim_mat).box_yaw(
                 centre,
-                Vec3::new(0.30, half_h, 0.36),
+                Vec3::new(0.27 + 0.07 * c_hash, half_h, 0.34 + 0.05 * c_hash),
                 -yaw,
                 1.8,
                 [0.88, 0.85, 0.82, 1.0],
@@ -5992,6 +6296,26 @@ fn add_building_grounded(
             }
         }
     }
+    // Dormers and roof-line detail on houses facing the line.
+    if pitched
+        && !irregular
+        && !custom_roof
+        && holes.is_empty()
+        && (is_house(&b.kind)
+            || b.kind == "apartments"
+            || b.kind == "dormitory"
+            || b.kind == "yes"
+            || b.kind.is_empty())
+    {
+        let smp = track.sample(b.s.clamp(0.0, track.length));
+        let to_track = Vec2::new(smp.position.x - rc.x, smp.position.z - rc.y);
+        let side = if to_track.dot(v) >= 0.0 { 1.0 } else { -1.0 };
+        add_dormers(
+            chunk, c3, u3, v3, hu, hv, eaves, roof_rise, shape, side, roof, roof_t, roof_tint,
+            wall, wall_t, wall_tint, seed,
+        );
+    }
+
     // Camera blocker: the whole footprint from the pad to the roof top. An
     // over-track shed is left out: the line and the chase camera run through
     // it, so a box over the track would push the camera out of the shed.
@@ -6010,7 +6334,7 @@ fn add_building_grounded(
         }
         chunk.obstacles.push((
             Vec3::new(x0, pad_y - 0.5, z0),
-            Vec3::new(x1, (eaves + roof_rise + 1.3).max(eaves + 1.5), z1),
+            Vec3::new(x1, (eaves + roof_rise + 1.9).max(eaves + 1.5), z1),
         ));
     }
     let _ = (flat, rc, seed);
@@ -10341,6 +10665,92 @@ mod tests {
             pad_y + 7.0
         );
         assert!(chunk.receivers.iter().any(|r| r.kind == 1));
+    }
+
+    #[test]
+    fn fallback_roof_shapes_vary_across_untagged_houses() {
+        let mut house = std::collections::BTreeSet::new();
+        let mut bungalow = std::collections::BTreeSet::new();
+        for seed in 0..160 {
+            house.insert(fallback_roof_shape("house", seed));
+            bungalow.insert(fallback_roof_shape("bungalow", seed));
+        }
+        assert!(house.contains("gabled"));
+        assert!(house.contains("hipped"));
+        assert!(house.contains("half-hipped"));
+        assert!(bungalow.is_subset(&std::collections::BTreeSet::from(["gabled", "hipped"])));
+        assert_eq!(
+            fallback_roof_shape("house", 42),
+            fallback_roof_shape("house", 42)
+        );
+    }
+
+    #[test]
+    fn house_has_chimneys_dormers_and_recessed_openings() {
+        let (alignment, track, mut dem, mut features) = sample_alignment();
+        let shift = frame_shift(&alignment, &track, 30.0);
+        let outline = vec![
+            Vec2::new(20.0, 10.0),
+            Vec2::new(32.0, 10.0),
+            Vec2::new(32.0, 18.0),
+            Vec2::new(20.0, 18.0),
+        ];
+        let shifted: Vec<Vec2> = outline.iter().map(|p| *p + shift).collect();
+        let (_g_min, g_max) = footprint_ground_range(&alignment, &mut dem, &shifted, shift);
+        features.buildings.push(super::super::world::OwBuilding {
+            source: "OpenStreetMap Overpass",
+            layer: "building",
+            outline,
+            holes: Vec::new(),
+            height: 8.0,
+            kind: "house".to_string(),
+            roof: 2.5,
+            // Empty roof:shape exercises the sensible fallback path.
+            roof_shape: String::new(),
+            wall_colour: None,
+            roof_colour: None,
+            levels: 2,
+            name: String::new(),
+            s: 30.0,
+            shed: false,
+            shop: false,
+            radius: 14.0,
+        });
+        let chunk = build_photo_chunk(
+            &alignment,
+            &features,
+            &mut dem,
+            &track,
+            0.0,
+            120.0,
+            Quality::High,
+        );
+        assert!(
+            chunk
+                .solid
+                .iter()
+                .any(|(s, m)| *s == Surface::ChimneyPot && !m.is_empty()),
+            "pitched house gets clay chimney pots"
+        );
+        assert!(
+            chunk
+                .solid
+                .iter()
+                .any(|(s, m)| *s == Surface::Concrete && !m.is_empty()),
+            "recess reveals, lintels and sills are present"
+        );
+        assert!(
+            chunk
+                .solid
+                .iter()
+                .any(|(s, m)| matches!(s, Surface::Door | Surface::DoorGreen) && !m.is_empty()),
+            "recessed house door is present"
+        );
+        let glass_receivers = chunk.receivers.iter().filter(|r| r.kind == 1).count();
+        assert!(
+            glass_receivers >= 18,
+            "facade windows plus dormer windows: {glass_receivers} receivers"
+        );
     }
 
     #[test]

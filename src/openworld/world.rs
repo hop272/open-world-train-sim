@@ -6290,12 +6290,25 @@ fn project_features_indexed(
             b.roof_shape.as_str(),
             "gabled" | "hipped" | "pyramidal" | "half-hipped" | "skillion" | "gambrel" | "mansard"
         );
+        // An untagged pitched roof gets a sensible rise for its building kind
+        // with a small fixed variation, so terraces and streets do not all
+        // share one roof line. A tagged roof:height still wins.
+        let seed = (c.x * 13.0) as i32 + (c.y * 7.0) as i32 * 31;
+        let fallback_roof = if kind == "bungalow" {
+            1.8 + 0.5 * super::mesh::hash01(seed, 3, 41)
+        } else if kind == "garage" || kind == "garages" || kind == "shed" || kind == "hut" {
+            1.2 + 0.4 * super::mesh::hash01(seed, 3, 42)
+        } else if is_pitched_roof_kind(&kind) {
+            2.0 + 0.9 * super::mesh::hash01(seed, 3, 43)
+        } else {
+            2.4
+        };
         let roof = if shape_flat {
             0.0
         } else {
             b.roof_height_m
                 .unwrap_or(if shape_pitched || is_pitched_roof_kind(&kind) {
-                    2.4
+                    fallback_roof
                 } else {
                     0.0
                 })
