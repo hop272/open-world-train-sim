@@ -13,6 +13,10 @@ jobs:
   windows:
     name: Windows x86_64
     runs-on: windows-latest
+    # Link the C runtime into the exe so a clean Windows machine needs no
+    # Visual C++ redistributable. This applies only to the Windows job.
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
