@@ -497,6 +497,40 @@ pub fn vehicle_physics_from_root(
         .or_else(|| first_distance(root, "DriverWheelRadius"))
         .unwrap_or(physics::WHEEL_RADIUS_M)
         .clamp(0.1, 1.5);
+    let wheel_tags = parse_wheel_radius_tags(root, p.wheel_radius_m);
+    let axles_per_bogie = if p.bogie_count > 0 {
+        (p.axle_offsets_m.len() / p.bogie_count.max(1)).max(1)
+    } else {
+        p.axle_offsets_m.len().max(1)
+    };
+    let mut axle_radii = vec![p.wheel_radius_m; p.axle_offsets_m.len()];
+    let named = wheel_tags.iter().any(|tag| tag.name.is_some());
+    for (i, tag) in wheel_tags.iter().enumerate() {
+        let radius = tag.radius_m.clamp(0.1, 1.5);
+        if named {
+            if let Some((bogie, axle)) = tag.name.as_deref().and_then(wheel_tag_bogie_axle) {
+                let index = bogie * axles_per_bogie + axle;
+                if index < axle_radii.len() {
+                    axle_radii[index] = radius;
+                }
+            }
+        } else if i < axle_radii.len() {
+            axle_radii[i] = radius;
+        }
+    }
+    p.wheel_radii_m = if wheel_tags.is_empty() {
+        Vec::new()
+    } else {
+        axle_radii
+    };
+    p.wheel_tag_radii = wheel_tags
+        .iter()
+        .filter_map(|tag| {
+            tag.name
+                .clone()
+                .map(|name| (name, tag.radius_m.clamp(0.1, 1.5)))
+        })
+        .collect();
     p.powered_axles = if is_engine { p.axle_offsets_m.len() } else { 0 };
 
     // Davis values: explicit OpenRails fields or the bearing-based formula.
@@ -569,6 +603,176 @@ pub fn vehicle_physics_from_root(
     p
 }
 
+fn wheel_name(text: &str) -> Option<String> {
+    let upper = text.trim().trim_matches('"').to_ascii_uppercase();
+    let rest = upper
+        .strip_prefix("WHEELS")
+        .or_else(|| upper.strip_prefix("WHEEL"))?;
+    if rest.is_empty() {
+        return Some("WHEELS".to_string());
+    }
+    let digits: String = rest.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() || digits.len() > 3 {
+        None
+    } else {
+        Some(format!("WHEELS{digits}"))
+    }
+}
+
+/// Map a `WHEELS11` style tag to zero-based bogie and axle numbers.
+fn wheel_tag_bogie_axle(name: &str) -> Option<(usize, usize)> {
+    let digits: String = name
+        .to_ascii_uppercase()
+        .strip_prefix("WHEELS")?
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .collect();
+    if digits.len() >= 2 {
+        let bytes = digits.as_bytes();
+        let bogie = (bytes[digits.len() - 2] as char).to_digit(10)? as usize;
+        let axle = (bytes[digits.len() - 1] as char).to_digit(10)? as usize;
+        Some((bogie.saturating_sub(1), axle.saturating_sub(1)))
+    } else {
+        let bogie = digits.chars().next()?.to_digit(10)? as usize;
+        Some((bogie.saturating_sub(1), 0))
+    }
+}
+
+#[derive(Debug, Clone)]
+struct WheelRadiusTag {
+    name: Option<String>,
+    radius_m: f32,
+}
+
+fn radius_token(text: &str, default: f32) -> Option<f32> {
+    let value = distance_m(text).or_else(|| leading_number(text))?;
+    if value.is_finite() && (0.05..=2.5).contains(&value) {
+        Some(value)
+    } else {
+        let _ = default;
+        None
+    }
+}
+
+/// Read OpenRails wheel tags: `Wheels ( WHEELS11 0.46 ... )`, `WHEELS`
+/// lines, and `Axle` / `AnimatedParts` blocks with `ORTSRadius`. A file
+/// with no tags returns an empty list; every axle then uses `WheelRadius`.
+fn parse_wheel_radius_tags(root: &Node, default_radius: f32) -> Vec<WheelRadiusTag> {
+    fn walk(node: &Node, default_radius: f32, out: &mut Vec<WheelRadiusTag>) {
+        if node.name.eq_ignore_ascii_case("_Skip") {
+            return;
+        }
+        let name_upper = node.name.to_ascii_uppercase();
+        let is_set =
+            name_upper == "WHEELS" || name_upper == "WHEELSET" || name_upper == "WHEELSETS";
+        let is_axle = name_upper == "AXLE" || name_upper == "WHEELSET";
+        if is_axle {
+            let mut animated: Vec<&Node> = Vec::new();
+            node.collect("AnimatedParts", &mut animated);
+            let mut names: Vec<String> = Vec::new();
+            for part in animated {
+                for arg in &part.args {
+                    if let Some(name) = wheel_name(arg) {
+                        names.push(name);
+                    }
+                }
+            }
+            if !names.is_empty() {
+                let radius = node
+                    .find("ORTSRadius")
+                    .or_else(|| node.find("WheelRadius"))
+                    .or_else(|| node.find("Radius"))
+                    .and_then(|n| n.first_arg())
+                    .and_then(|a| radius_token(a, default_radius))
+                    .unwrap_or(default_radius);
+                for name in names {
+                    out.push(WheelRadiusTag {
+                        name: Some(name),
+                        radius_m: radius,
+                    });
+                }
+            }
+        }
+        if is_set {
+            let mut found_name = false;
+            for (i, arg) in node.args.iter().enumerate() {
+                if let Some(name) = wheel_name(arg) {
+                    let radius = node
+                        .args
+                        .get(i + 1)
+                        .and_then(|a| radius_token(a, default_radius))
+                        .or_else(|| {
+                            i.checked_sub(1)
+                                .and_then(|p| node.args.get(p))
+                                .and_then(|a| radius_token(a, default_radius))
+                        })
+                        .unwrap_or(default_radius);
+                    out.push(WheelRadiusTag {
+                        name: Some(name),
+                        radius_m: radius,
+                    });
+                    found_name = true;
+                }
+            }
+            if !found_name {
+                for arg in &node.args {
+                    if let Some(radius) = radius_token(arg, default_radius) {
+                        out.push(WheelRadiusTag {
+                            name: None,
+                            radius_m: radius,
+                        });
+                    }
+                }
+            }
+            for child in &node.children {
+                if let Some(name) = wheel_name(&child.name) {
+                    let radius = child
+                        .find("ORTSRadius")
+                        .or_else(|| child.find("WheelRadius"))
+                        .or_else(|| child.find("Radius"))
+                        .and_then(|n| n.first_arg())
+                        .or_else(|| child.first_arg())
+                        .and_then(|a| radius_token(a, default_radius))
+                        .unwrap_or(default_radius);
+                    out.push(WheelRadiusTag {
+                        name: Some(name),
+                        radius_m: radius,
+                    });
+                }
+            }
+        } else if let Some(name) = wheel_name(&node.name) {
+            let radius = node
+                .find("ORTSRadius")
+                .or_else(|| node.find("WheelRadius"))
+                .or_else(|| node.find("Radius"))
+                .and_then(|n| n.first_arg())
+                .or_else(|| node.first_arg())
+                .and_then(|a| radius_token(a, default_radius))
+                .unwrap_or(default_radius);
+            out.push(WheelRadiusTag {
+                name: Some(name),
+                radius_m: radius,
+            });
+        }
+        for child in &node.children {
+            walk(child, default_radius, out);
+        }
+    }
+    let mut tags = Vec::new();
+    walk(root, default_radius, &mut tags);
+    // Drop duplicates while keeping file order.
+    let mut out: Vec<WheelRadiusTag> = Vec::new();
+    for tag in tags {
+        if !out
+            .iter()
+            .any(|t| t.name == tag.name && (t.radius_m - tag.radius_m).abs() < 1e-6)
+        {
+            out.push(tag);
+        }
+    }
+    out
+}
+
 /// Parse one `.eng` or `.wag` file into vehicle physics (Job 1 public entry).
 pub fn parse_vehicle_physics(path: &Path, kind: VehicleKind) -> Result<VehiclePhysics, String> {
     let nodes = parse_file(path)?;
@@ -601,6 +805,16 @@ pub fn physics_to_spec(p: &VehiclePhysics) -> VehiclePhysicsSpec {
         axle_offsets_m: Some(p.axle_offsets_m.clone()),
         powered_axles: Some(p.powered_axles),
         wheel_radius_m: Some(p.wheel_radius_m),
+        wheel_radii_m: if p.wheel_radii_m.is_empty() {
+            None
+        } else {
+            Some(p.wheel_radii_m.clone())
+        },
+        wheel_tag_radii: if p.wheel_tag_radii.is_empty() {
+            None
+        } else {
+            Some(p.wheel_tag_radii.clone())
+        },
         rigid_wheelbase_m: Some(p.rigid_wheelbase_m),
         tilting: Some(p.tilting),
         electric: Some(p.electric),

@@ -237,5 +237,13 @@ mod tests {
         assert_eq!(bogies, 2, "two bogie parts on the first car");
         let mut cab_query = app.world_mut().query::<&Cab3DRoot>();
         assert_eq!(cab_query.iter(app.world()).count(), 1);
+        let mut wheel_query = app.world_mut().query::<&spawn::BveWheelSpin>();
+        let wheels = wheel_query.iter(app.world()).count();
+        assert!(wheels >= 4, "sample bogie wheel meshes spin: {wheels}");
+        assert!(
+            wheel_query
+                .iter(app.world())
+                .all(|w| w.radius_m > 0.25 && w.radius_m < 0.9)
+        );
     }
 }

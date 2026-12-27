@@ -1,4 +1,5 @@
 use super::track::section_from_node;
+use super::trains::parse_vehicle_physics;
 use super::*;
 use bevy::prelude::Vec3;
 use std::collections::HashMap;
@@ -935,6 +936,94 @@ fn trackside_clearance_removes_plants_and_rocks_from_ballast() {
         exact[0].lateral
     );
     assert_eq!(classify_shape("trestle_wood_ns_long.s"), SceneryKind::Box);
+}
+
+#[test]
+fn parses_wheel_tags_and_gives_each_axle_its_own_radius() {
+    let dir = std::env::temp_dir().join(format!("lts_wheel_tags_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let wag = "SIMISA@@@@@@@@@@JINX0W1t______\n\
+Wagon ( \"Tagged Wagon\"\n\
+  Size ( 3.0m 4.0m 20.0m )\n\
+  Mass ( 60t )\n\
+  WheelRadius ( 0.46m )\n\
+  Wheels ( WHEELS11 0.45m WHEELS12 0.47m WHEELS21 0.50m WHEELS22 0.52m )\n\
+)\n";
+    let path = dir.join("tagged.wag");
+    fs::write(&path, wag).unwrap();
+    let physics = parse_vehicle_physics(&path, VehicleKind::Wagon).expect("wagon parses");
+    assert_eq!(physics.wheel_radii_m.len(), physics.axle_offsets_m.len());
+    assert!((physics.wheel_radii_m[0] - 0.45).abs() < 1e-4);
+    assert!((physics.wheel_radii_m[1] - 0.47).abs() < 1e-4);
+    assert!((physics.wheel_radii_m[2] - 0.50).abs() < 1e-4);
+    assert!((physics.wheel_radii_m[3] - 0.52).abs() < 1e-4);
+    assert!(
+        physics
+            .wheel_tag_radii
+            .iter()
+            .any(|(name, r)| name == "WHEELS11" && (*r - 0.45).abs() < 1e-4)
+    );
+
+    // OpenRails Axle blocks with AnimatedParts and ORTSRadius work too.
+    let eng = "SIMISA@@@@@@@@@@JINX0E1t______\n\
+Engine ( \"Tagged Engine\" Type ( Diesel )\n\
+  Size ( 3.0m 4.0m 20.0m )\n\
+  Mass ( 100t )\n\
+  ORTSAdhesion (\n\
+    Wheelset (\n\
+      Axle ( ORTSRadius ( 0.60m ) AnimatedParts ( WHEELS11 WHEELS12 ) )\n\
+      Axle ( ORTSRadius ( 0.55m ) AnimatedParts ( WHEELS21 WHEELS22 ) )\n\
+    )\n\
+  )\n\
+)\n";
+    let eng_path = dir.join("tagged.eng");
+    fs::write(&eng_path, eng).unwrap();
+    let loco = parse_vehicle_physics(&eng_path, VehicleKind::Loco).expect("engine parses");
+    // Engine bogies have three axles by default, so bogie 2 starts at axle 3.
+    assert!((loco.wheel_radius_for_axle(0) - 0.60).abs() < 1e-4);
+    assert!((loco.wheel_radius_for_axle(1) - 0.60).abs() < 1e-4);
+    assert!((loco.wheel_radius_for_axle(3) - 0.55).abs() < 1e-4);
+    assert!((loco.wheel_radius_for_axle(4) - 0.55).abs() < 1e-4);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn train_file_without_wheel_tags_still_drives_no_panic() {
+    let dir = std::env::temp_dir().join(format!("lts_no_wheel_tags_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let wag = "SIMISA@@@@@@@@@@JINX0W1t______\n\
+Wagon ( \"Plain Wagon\"\n\
+  Size ( 3.0m 4.0m 18.0m )\n\
+  Mass ( 50t )\n\
+)\n";
+    let path = dir.join("plain.wag");
+    fs::write(&path, wag).unwrap();
+    let physics = parse_vehicle_physics(&path, VehicleKind::Wagon).expect("wagon parses");
+    assert!(physics.wheel_radii_m.is_empty());
+    assert!(physics.wheel_tag_radii.is_empty());
+    assert!((physics.wheel_radius_m - crate::physics::WHEEL_RADIUS_M).abs() < 1e-6);
+    let mut runtime = crate::physics::TrainRuntime::new(vec![physics]);
+    let track = crate::route::TrackPath::from_parts(
+        "wheel-flat".to_string(),
+        "synthetic".to_string(),
+        vec![("flat".to_string(), 5_000.0, 0.0, 0.0)],
+    )
+    .unwrap();
+    runtime.cars[0].s_m = 500.0;
+    runtime.cars[0].speed_mps = 5.0;
+    for _ in 0..10 {
+        runtime.step(0.05, &track, 0.0, 1.0, 0.0);
+    }
+    assert!(runtime.cars[0].wheel_distance_m > 1.0);
+    assert!(
+        runtime
+            .wheel_spin_rad(0, runtime.cars[0].physics.wheel_radius_m)
+            .abs()
+            > 1.0
+    );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

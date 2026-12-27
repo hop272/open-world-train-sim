@@ -748,6 +748,7 @@ fn main() {
                     audio::update_audio,
                     sound_engine::update_sms_audio,
                     update_vehicle_transforms,
+                    openbve::spawn::update_bve_wheel_spins,
                     graphics::update_effects,
                     environment::environment_input,
                 )

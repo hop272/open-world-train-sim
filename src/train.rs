@@ -298,6 +298,23 @@ pub struct RollingPart {
     /// Rotation of a builder parent group that wraps the part (for example
     /// a reversed vehicle). The other fields are in the vehicle-root frame.
     pub group_rot: Quat,
+    /// Wheel radius when this part is a wheel that spins with travel.
+    /// Bogie frames, axles, brake blocks and other non-wheel parts are None.
+    pub wheel_radius_m: Option<f32>,
+}
+
+impl RollingPart {
+    /// Mark this part as a wheel with its own rolling radius.
+    pub fn as_wheel(mut self, radius_m: f32) -> Self {
+        self.wheel_radius_m = Some(radius_m);
+        self
+    }
+
+    /// Clear the wheel marker for a non-wheel part that shares an axle.
+    pub fn no_wheel(mut self) -> Self {
+        self.wheel_radius_m = None;
+        self
+    }
 }
 
 /// Place every vehicle on the track every frame.
@@ -339,6 +356,28 @@ pub fn update_vehicle_transforms(
         let body_rot = frame.body_rotation();
         let root_origin = frame.root_origin();
         if let Some(pivot) = part.root_pivot {
+            let inv_group = part.group_rot.inverse();
+            if let Some(axle_index) = part.axle {
+                // Shape wheelset: turn its mesh around the wheel pivot as the
+                // vehicle moves. The pivot stays at its rest position in the
+                // body frame; the spin uses this wheel's own radius.
+                let Some(axle) = frame.axles.get(axle_index) else {
+                    continue;
+                };
+                let axle_rot =
+                    Quat::from_rotation_y(axle.heading) * Quat::from_rotation_z(-axle.roll_rad);
+                let spin = part
+                    .wheel_radius_m
+                    .map(|r| crate::physics::sim::wheel_spin_rad(car.wheel_distance_m, r))
+                    .unwrap_or(0.0);
+                let delta = body_rot.inverse()
+                    * axle_rot
+                    * part.rest_rot.inverse()
+                    * Quat::from_rotation_x(spin);
+                transform.translation = inv_group * (pivot - delta * pivot);
+                transform.rotation = inv_group * (delta * part.base_rot);
+                continue;
+            }
             let Some(bogie) = frame.bogies.get(part.bogie).or_else(|| frame.bogies.last()) else {
                 continue;
             };
@@ -353,7 +392,6 @@ pub fn update_vehicle_transforms(
             // matrix instead of adding to it). The pivot stays at its rest
             // position in the body frame.
             let delta = body_rot.inverse() * bogie_rot * part.rest_rot.inverse();
-            let inv_group = part.group_rot.inverse();
             transform.translation = inv_group * (pivot - delta * pivot);
             transform.rotation = inv_group * (delta * part.base_rot);
             continue;
@@ -377,9 +415,15 @@ pub fn update_vehicle_transforms(
             (bogie.position, rot)
         };
         let desired = anchor_pos + anchor_rot * part.local_offset;
+        let spin = part
+            .wheel_radius_m
+            .map(|r| crate::physics::sim::wheel_spin_rad(car.wheel_distance_m, r))
+            .unwrap_or(0.0);
+        let spin_rot = Quat::from_rotation_x(spin);
         let inv_group = part.group_rot.inverse();
         transform.translation = inv_group * (body_rot.inverse() * (desired - root_origin));
-        transform.rotation = inv_group * (body_rot.inverse() * anchor_rot * part.base_rot);
+        transform.rotation =
+            inv_group * (body_rot.inverse() * anchor_rot * spin_rot * part.base_rot);
     }
 }
 
@@ -558,6 +602,7 @@ fn wheels(
             root_pivot: None,
             rest_rot: Quat::IDENTITY,
             group_rot: Quat::IDENTITY,
+            wheel_radius_m: None,
         };
         // Bogie frame and side frames.
         rolling_cub(
@@ -595,6 +640,7 @@ fn wheels(
                     root_pivot: None,
                     rest_rot: Quat::IDENTITY,
                     group_rot: Quat::IDENTITY,
+                    wheel_radius_m: Some(0.46),
                 };
                 rolling_cyl(
                     p,
@@ -637,7 +683,8 @@ fn wheels(
                             axle.signum() * 0.42,
                         ),
                         ..wheel_part
-                    },
+                    }
+                    .no_wheel(),
                 );
             }
         }
