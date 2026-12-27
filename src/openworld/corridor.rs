@@ -556,10 +556,33 @@ pub enum TreeKind {
     Unknown,
 }
 
+/// The tree species recognised from OpenStreetMap `species`, `genus` and
+/// `leaf_type` tags. Unknown means the tags did not name a species; the
+/// builder then picks a sensible UK species from the site and a seed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TreeSpecies {
+    Oak,
+    Ash,
+    Beech,
+    Birch,
+    ScotsPine,
+    Willow,
+    Sycamore,
+    OtherConifer,
+    Unknown,
+}
+
+impl TreeSpecies {
+    pub fn is_conifer(self) -> bool {
+        matches!(self, TreeSpecies::ScotsPine | TreeSpecies::OtherConifer)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tree {
     pub pos: LatLon,
     pub kind: TreeKind,
+    pub species: TreeSpecies,
     pub height_m: Option<f32>,
 }
 
@@ -1152,16 +1175,81 @@ pub fn parse_osm_colour(text: Option<&str>) -> Option<[u8; 3]> {
     Some(rgb)
 }
 
+/// Species named by the tags, or Unknown when the tags only give a broad
+/// class or give nothing useful.
+fn tree_species(tags: &serde_json::Map<String, serde_json::Value>) -> TreeSpecies {
+    let mut hay = String::new();
+    for key in ["species", "species:en", "genus", "taxon"] {
+        if let Some(v) = tag(tags, key) {
+            hay.push_str(&v.to_ascii_lowercase());
+            hay.push(' ');
+        }
+    }
+    let mut has = |names: &[&str]| -> bool {
+        hay.split(|c: char| !c.is_ascii_alphabetic())
+            .any(|word| !word.is_empty() && names.contains(&word))
+    };
+    if has(&["quercus", "oak"]) {
+        return TreeSpecies::Oak;
+    }
+    if has(&["fraxinus", "ash"]) {
+        return TreeSpecies::Ash;
+    }
+    if has(&["fagus", "beech"]) {
+        return TreeSpecies::Beech;
+    }
+    if has(&["betula", "birch"]) {
+        return TreeSpecies::Birch;
+    }
+    if has(&["pinus", "pine"]) {
+        return TreeSpecies::ScotsPine;
+    }
+    if has(&["salix", "willow", "sallow"]) {
+        return TreeSpecies::Willow;
+    }
+    if has(&["acer", "sycamore", "maple"]) {
+        return TreeSpecies::Sycamore;
+    }
+    if has(&[
+        "picea",
+        "abies",
+        "larix",
+        "tsuga",
+        "cupressus",
+        "thuja",
+        "cedrus",
+        "taxus",
+        "spruce",
+        "fir",
+        "larch",
+        "cypress",
+        "yew",
+        "conifer",
+    ]) {
+        return TreeSpecies::OtherConifer;
+    }
+    TreeSpecies::Unknown
+}
+
 fn tree_kind(tags: &serde_json::Map<String, serde_json::Value>) -> TreeKind {
+    let species = tree_species(tags);
     match tag(tags, "leaf_type") {
         Some("broadleaved") | Some("broadleaf") => TreeKind::Broadleaf,
         Some("needleleaved") | Some("needleleaf") => TreeKind::Conifer,
-        _ => match tag(tags, "genus") {
-            Some("Pinus") | Some("Picea") | Some("Abies") | Some("Larix") | Some("Tsuga")
-            | Some("Cupressus") | Some("Thuja") => TreeKind::Conifer,
-            Some(_) => TreeKind::Broadleaf,
-            None => TreeKind::Unknown,
-        },
+        _ => {
+            if species.is_conifer() {
+                TreeKind::Conifer
+            } else if species != TreeSpecies::Unknown {
+                TreeKind::Broadleaf
+            } else {
+                match tag(tags, "genus") {
+                    Some("Pinus") | Some("Picea") | Some("Abies") | Some("Larix")
+                    | Some("Tsuga") | Some("Cupressus") | Some("Thuja") => TreeKind::Conifer,
+                    Some(_) => TreeKind::Broadleaf,
+                    None => TreeKind::Unknown,
+                }
+            }
+        }
     }
 }
 
@@ -1361,6 +1449,7 @@ impl CorridorParser {
                 self.data.trees.push(Tree {
                     pos,
                     kind: tree_kind(tags),
+                    species: tree_species(tags),
                     height_m: parse_metres(tag(tags, "height")),
                 });
             }
@@ -1775,6 +1864,52 @@ impl CorridorParser {
 #[cfg(test)]
 mod rail_window_tests {
     use super::*;
+
+    #[test]
+    fn osm_species_tags_map_to_uk_tree_species() {
+        let tags = |raw: &str| -> serde_json::Map<String, serde_json::Value> {
+            serde_json::from_str(raw).expect("tags json")
+        };
+        for (raw, want, conifer) in [
+            (r#"{"species":"Quercus robur"}"#, TreeSpecies::Oak, false),
+            (r#"{"species:en":"ash tree"}"#, TreeSpecies::Ash, false),
+            (r#"{"genus":"Fagus"}"#, TreeSpecies::Beech, false),
+            (r#"{"species":"Betula pendula"}"#, TreeSpecies::Birch, false),
+            (
+                r#"{"species":"Pinus sylvestris"}"#,
+                TreeSpecies::ScotsPine,
+                true,
+            ),
+            (r#"{"genus":"Salix"}"#, TreeSpecies::Willow, false),
+            (
+                r#"{"species":"Acer pseudoplatanus"}"#,
+                TreeSpecies::Sycamore,
+                false,
+            ),
+            (
+                r#"{"species":"Picea abies"}"#,
+                TreeSpecies::OtherConifer,
+                true,
+            ),
+            (
+                r#"{"leaf_type":"needleleaved"}"#,
+                TreeSpecies::Unknown,
+                false,
+            ),
+        ] {
+            let t = tags(raw);
+            let got = tree_species(&t);
+            assert_eq!(
+                std::mem::discriminant(&got),
+                std::mem::discriminant(&want),
+                "{raw}"
+            );
+            assert_eq!(got.is_conifer(), conifer, "{raw}");
+        }
+        // A named conifer is a conifer even with no leaf_type tag.
+        let pine = tags(r#"{"species":"Pinus sylvestris"}"#);
+        assert!(matches!(tree_kind(&pine), TreeKind::Conifer));
+    }
 
     #[test]
     fn rail_window_query_and_parser_work_outside_britain() {

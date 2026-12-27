@@ -22,7 +22,7 @@ use bevy::prelude::*;
 use super::LatLon;
 use super::clearance;
 use super::corridor::{
-    AreaKind, BarrierKind, FurnitureKind, RoadKind, Sidewalk, TreeKind, WaterKind,
+    AreaKind, BarrierKind, FurnitureKind, RoadKind, Sidewalk, TreeKind, TreeSpecies, WaterKind,
 };
 use super::dem::DemCache;
 use super::materials::Surface;
@@ -393,6 +393,8 @@ pub struct PhotoChunk {
     pub conifer: PhotoMesh,
     pub bush: PhotoMesh,
     pub grass: PhotoMesh,
+    pub flowers: PhotoMesh,
+    pub reeds: PhotoMesh,
     pub water: PhotoMesh,
     pub receivers: Vec<Receiver>,
     /// Boxes (min, max, world axis) that a camera eye must stay out of:
@@ -446,6 +448,8 @@ impl PhotoChunk {
             + self.conifer.tri_count()
             + self.bush.tri_count()
             + self.grass.tri_count()
+            + self.flowers.tri_count()
+            + self.reeds.tri_count()
             + self.water.tri_count()
     }
 }
@@ -9039,6 +9043,7 @@ fn add_solid_card(
     uv_flip: (bool, bool),
     sway_base: f32,
     sway_top: f32,
+    tint: [f32; 3],
 ) {
     let r = right.normalize_or_zero() * (w * 0.5);
     let u = up.normalize_or_zero() * (h * 0.5);
@@ -9060,11 +9065,22 @@ fn add_solid_card(
         Vec2::new(u0, v0),
     ];
     let n = normal.normalize_or_zero();
-    // The sway weight lives in vertex colour alpha, but StandardMaterial
-    // multiplies leaf texture alpha by it. Keep the stored alpha in 0.5..1
-    // so an opaque leaf texel is never cut away at the root of the plant.
-    let c0 = [1.0, 1.0, 1.0, 0.5 + 0.5 * sway_base.clamp(0.0, 1.0)];
-    let c1 = [1.0, 1.0, 1.0, 0.5 + 0.5 * sway_top.clamp(0.0, 1.0)];
+    // Vertex colour RGB carries the species and self-shading tint; vertex
+    // colour alpha carries the sway weight. StandardMaterial multiplies leaf
+    // texture alpha by alpha, so keep the stored alpha in 0.5..1 and an
+    // opaque leaf texel is never cut away at the root of a plant.
+    let c0 = [
+        tint[0],
+        tint[1],
+        tint[2],
+        0.5 + 0.5 * sway_base.clamp(0.0, 1.0),
+    ];
+    let c1 = [
+        tint[0],
+        tint[1],
+        tint[2],
+        0.5 + 0.5 * sway_top.clamp(0.0, 1.0),
+    ];
     let i0 = mesh.vertex(p[0], n, uvs[0], c0);
     let i1 = mesh.vertex(p[1], n, uvs[1], c0);
     let i2 = mesh.vertex(p[2], n, uvs[2], c1);
@@ -9126,8 +9142,248 @@ fn rot_y(v: Vec3, ang: f32) -> Vec3 {
     Vec3::new(v.x * c - v.z * s, v.y, v.x * s + v.z * c)
 }
 
-/// One broadleaf tree: trunk, three or four main limbs and a crown of leaf
-/// cards. `base` at ground level, `h` total height.
+/// Crown, trunk and foliage form of one UK species. Ratios are relative to
+/// the tree height `h` and the crown width `width` chosen by the builder.
+#[derive(Clone, Copy)]
+struct TreeForm {
+    width_ratio: f32,
+    trunk_frac: f32,
+    trunk_r: f32,
+    crown_lo: f32,
+    crown_hi: f32,
+    clumps: usize,
+    cards: usize,
+    limbs: usize,
+    droop: f32,
+    card_scale: f32,
+    leaf: [f32; 3],
+    bark: [f32; 4],
+}
+
+fn species_form(species: TreeSpecies) -> TreeForm {
+    match species {
+        // Spreading heavy limbs, rounded dome and a thick dark trunk.
+        TreeSpecies::Oak => TreeForm {
+            width_ratio: 0.78,
+            trunk_frac: 0.34,
+            trunk_r: 0.044,
+            crown_lo: 0.32,
+            crown_hi: 0.99,
+            clumps: 7,
+            cards: 5,
+            limbs: 5,
+            droop: 0.10,
+            card_scale: 0.76,
+            leaf: [0.84, 0.94, 0.80],
+            bark: [0.76, 0.69, 0.60, 1.0],
+        },
+        // Tall, slimmer crown with limbs that sweep upward; lighter leaves.
+        TreeSpecies::Ash => TreeForm {
+            width_ratio: 0.50,
+            trunk_frac: 0.42,
+            trunk_r: 0.032,
+            crown_lo: 0.40,
+            crown_hi: 1.00,
+            clumps: 6,
+            cards: 5,
+            limbs: 4,
+            droop: -0.18,
+            card_scale: 0.64,
+            leaf: [1.04, 1.07, 0.90],
+            bark: [0.94, 0.92, 0.86, 1.0],
+        },
+        // Tall smooth grey trunk and a dense oval crown.
+        TreeSpecies::Beech => TreeForm {
+            width_ratio: 0.66,
+            trunk_frac: 0.40,
+            trunk_r: 0.032,
+            crown_lo: 0.34,
+            crown_hi: 0.99,
+            clumps: 7,
+            cards: 5,
+            limbs: 4,
+            droop: 0.05,
+            card_scale: 0.70,
+            leaf: [0.88, 0.96, 0.82],
+            bark: [1.04, 1.00, 0.94, 1.0],
+        },
+        // Slender pale trunk, small airy crown and drooping fine twigs.
+        TreeSpecies::Birch => TreeForm {
+            width_ratio: 0.38,
+            trunk_frac: 0.48,
+            trunk_r: 0.020,
+            crown_lo: 0.40,
+            crown_hi: 1.00,
+            clumps: 5,
+            cards: 4,
+            limbs: 5,
+            droop: 0.36,
+            card_scale: 0.52,
+            leaf: [1.16, 1.08, 0.80],
+            bark: [1.40, 1.36, 1.26, 1.0],
+        },
+        // Short thick trunk, broad spreading crown and weeping outer cards.
+        TreeSpecies::Willow => TreeForm {
+            width_ratio: 0.84,
+            trunk_frac: 0.28,
+            trunk_r: 0.040,
+            crown_lo: 0.28,
+            crown_hi: 0.96,
+            clumps: 6,
+            cards: 5,
+            limbs: 4,
+            droop: 0.78,
+            card_scale: 0.68,
+            leaf: [1.02, 1.05, 0.94],
+            bark: [0.88, 0.81, 0.70, 1.0],
+        },
+        // Big bold round crown, wide strong limbs and deep green leaves.
+        TreeSpecies::Sycamore => TreeForm {
+            width_ratio: 0.76,
+            trunk_frac: 0.38,
+            trunk_r: 0.040,
+            crown_lo: 0.36,
+            crown_hi: 0.98,
+            clumps: 7,
+            cards: 5,
+            limbs: 5,
+            droop: 0.12,
+            card_scale: 0.78,
+            leaf: [0.90, 1.00, 0.86],
+            bark: [0.92, 0.88, 0.80, 1.0],
+        },
+        TreeSpecies::ScotsPine => TreeForm {
+            width_ratio: 0.58,
+            trunk_frac: 0.60,
+            trunk_r: 0.030,
+            crown_lo: 0.56,
+            crown_hi: 1.00,
+            clumps: 5,
+            cards: 5,
+            limbs: 3,
+            droop: 0.16,
+            card_scale: 0.72,
+            leaf: [0.84, 0.94, 0.93],
+            bark: [1.12, 0.78, 0.60, 1.0],
+        },
+        TreeSpecies::OtherConifer => TreeForm {
+            width_ratio: 0.44,
+            trunk_frac: 0.46,
+            trunk_r: 0.026,
+            crown_lo: 0.10,
+            crown_hi: 1.00,
+            clumps: 4,
+            cards: 4,
+            limbs: 3,
+            droop: 0.22,
+            card_scale: 0.66,
+            leaf: [0.88, 1.00, 0.90],
+            bark: [0.82, 0.76, 0.68, 1.0],
+        },
+        TreeSpecies::Unknown => TreeForm {
+            width_ratio: 0.62,
+            trunk_frac: 0.38,
+            trunk_r: 0.034,
+            crown_lo: 0.36,
+            crown_hi: 0.99,
+            clumps: 6,
+            cards: 5,
+            limbs: 4,
+            droop: 0.12,
+            card_scale: 0.68,
+            leaf: [0.94, 1.00, 0.86],
+            bark: [0.90, 0.84, 0.76, 1.0],
+        },
+    }
+}
+
+/// Width of a crown as a fraction of tree height for a species. Used by the
+/// woodland scatter so tall narrow species do not get broad crowns.
+fn species_width_ratio(species: TreeSpecies) -> f32 {
+    species_form(species).width_ratio
+}
+
+/// Typical height range in metres for a species in a mixed UK wood.
+fn species_height_range(species: TreeSpecies) -> (f32, f32) {
+    match species {
+        TreeSpecies::Oak => (12.0, 19.0),
+        TreeSpecies::Ash => (14.0, 22.0),
+        TreeSpecies::Beech => (15.0, 24.0),
+        TreeSpecies::Birch => (7.5, 14.0),
+        TreeSpecies::ScotsPine => (12.0, 20.0),
+        TreeSpecies::Willow => (7.0, 12.0),
+        TreeSpecies::Sycamore => (14.0, 22.0),
+        TreeSpecies::OtherConifer => (12.0, 21.0),
+        TreeSpecies::Unknown => (9.0, 16.0),
+    }
+}
+
+/// Countryside species mix for a broadleaf tree whose OSM tags name no
+/// species. OSM tags win where they exist; this only fills the gaps.
+fn fallback_species(seed: i32) -> TreeSpecies {
+    let r = hash01(seed, 77, 211);
+    if r < 0.24 {
+        TreeSpecies::Oak
+    } else if r < 0.44 {
+        TreeSpecies::Ash
+    } else if r < 0.60 {
+        TreeSpecies::Beech
+    } else if r < 0.74 {
+        TreeSpecies::Birch
+    } else if r < 0.90 {
+        TreeSpecies::Sycamore
+    } else {
+        TreeSpecies::Willow
+    }
+}
+
+fn fallback_conifer(seed: i32) -> TreeSpecies {
+    if hash01(seed, 71, 223) < 0.42 {
+        TreeSpecies::ScotsPine
+    } else {
+        TreeSpecies::OtherConifer
+    }
+}
+
+/// Pick the shape to draw from the OSM kind, species tag and seed.
+fn resolved_species(kind: TreeKind, species: TreeSpecies, seed: i32) -> TreeSpecies {
+    match (kind, species) {
+        (TreeKind::Conifer, TreeSpecies::Unknown) => fallback_conifer(seed),
+        (TreeKind::Broadleaf, TreeSpecies::Unknown) => fallback_species(seed),
+        (TreeKind::Unknown, TreeSpecies::Unknown) => {
+            if hash01(seed, 79, 227) < 0.22 {
+                fallback_conifer(seed)
+            } else {
+                fallback_species(seed)
+            }
+        }
+        (_, TreeSpecies::Unknown) => fallback_species(seed),
+        _ => species,
+    }
+}
+
+/// Draw any tree of a chunk. Returns the species drawn, for tests and logs.
+fn add_tree(
+    chunk: &mut PhotoChunk,
+    base: Vec3,
+    h: f32,
+    width: f32,
+    seed: i32,
+    kind: TreeKind,
+    species: TreeSpecies,
+) -> TreeSpecies {
+    let species = resolved_species(kind, species, seed);
+    if kind == TreeKind::Conifer || species.is_conifer() {
+        add_conifer(chunk, base, h, width, seed, species);
+    } else {
+        add_broadleaf(chunk, base, h, width, seed, species);
+    }
+    species
+}
+
+/// One broadleaf tree: species-shaped trunk and limbs with a layered crown of
+/// leaf cards in several lobes. `base` is at ground level, `h` is the total
+/// height and `width` the full crown width.
 #[allow(clippy::too_many_arguments)]
 fn add_broadleaf(
     chunk: &mut PhotoChunk,
@@ -9135,139 +9391,337 @@ fn add_broadleaf(
     h: f32,
     width: f32,
     seed: i32,
-    tint: [f32; 4],
+    species: TreeSpecies,
 ) {
-    let r = width * 0.5;
+    let form = species_form(species);
+    let brightness = 0.90 + hash01(seed, 91, 211) * 0.20;
+    let leaf = [
+        form.leaf[0] * brightness,
+        form.leaf[1] * brightness,
+        form.leaf[2] * brightness,
+    ];
+    let r = width * 0.55;
     chunk
         .obstacles
         .push((base - Vec3::new(r, 0.0, r), base + Vec3::new(r, h, r)));
-    let trunk_h = h * (0.40 + hash01(seed, 1, 7) * 0.08);
-    let tr = width * 0.030;
-    add_limb(
-        &mut chunk.solid(Surface::Bark),
-        base,
-        base + Vec3::Y * trunk_h,
-        tr,
-        tr * 0.62,
-        8,
-        tint,
-    );
+    let trunk_h = h * (form.trunk_frac + (hash01(seed, 1, 7) - 0.5) * 0.05);
+    let tr = width * form.trunk_r;
+    let bark = form.bark;
     // Root flare, buried 0.55 m so a slope cannot lift the trunk.
     add_limb(
         &mut chunk.solid(Surface::Bark),
         base - Vec3::Y * 0.55,
-        base + Vec3::Y * 0.5,
-        tr * 1.45,
-        tr * 0.95,
+        base + Vec3::Y * 0.55,
+        tr * 1.55,
+        tr * 1.02,
         8,
-        tint,
+        bark,
     );
-    let crown_c = base + Vec3::Y * h * (0.66 + hash01(seed, 2, 7) * 0.06);
-    let crown_r = width * (0.26 + hash01(seed, 3, 7) * 0.07);
-    let crown_h = h * 0.36;
-    let limbs = 4usize;
-    for i in 0..limbs {
-        let ang = (i as f32 / limbs as f32) * std::f32::consts::TAU
-            + hash01(seed, i as i32 + 10, 7) * 1.4;
-        let start = base + Vec3::Y * (trunk_h * (0.80 + 0.1 * (i % 2) as f32));
-        let spread = crown_r * (0.55 + hash01(seed, i as i32 + 20, 7) * 0.35);
-        let end = crown_c
+    add_limb(
+        &mut chunk.solid(Surface::Bark),
+        base + Vec3::Y * 0.5,
+        base + Vec3::Y * trunk_h,
+        tr,
+        tr * 0.58,
+        8,
+        bark,
+    );
+    // A second trunk segment leans slightly for an older, less geometric look.
+    let lean = Vec3::new(
+        (hash01(seed, 2, 7) - 0.5) * width * 0.05,
+        0.0,
+        (hash01(seed, 3, 7) - 0.5) * width * 0.05,
+    );
+    let crown_lo_y = h * form.crown_lo;
+    let crown_hi_y = h * form.crown_hi;
+    let crown_h = (crown_hi_y - crown_lo_y).max(1.0);
+    let crown_mid = base + Vec3::Y * (crown_lo_y + crown_h * 0.52) + lean;
+    let crown_r = width * 0.5;
+    // Clump centres: one inner core plus lobes around an ellipsoid shell.
+    let mut clumps: Vec<(Vec3, f32)> = Vec::with_capacity(form.clumps + 1);
+    clumps.push((
+        base + Vec3::Y * (crown_lo_y + crown_h * 0.56) + lean,
+        width * 0.17,
+    ));
+    for i in 1..form.clumps {
+        let hi = i as i32;
+        let a = hash01(seed, hi + 100, 13) * std::f32::consts::TAU;
+        let v = hash01(seed, hi + 140, 13) * 2.0 - 1.0;
+        let rxz = (1.0 - v * v * 0.62).max(0.05).sqrt();
+        let shell = 0.52 + 0.36 * hash01(seed, hi + 180, 13);
+        let centre = crown_mid
             + Vec3::new(
-                ang.cos() * spread,
-                (hash01(seed, i as i32 + 30, 7) - 0.35) * crown_h * 0.6,
-                ang.sin() * spread,
+                a.cos() * rxz * crown_r * shell,
+                v * crown_h * 0.34 * shell,
+                a.sin() * rxz * crown_r * shell,
             );
+        clumps.push((centre, width * (0.16 + 0.06 * hash01(seed, hi + 200, 13))));
+    }
+    // Main limbs run from the trunk into the outer lobes. Birch gets more,
+    // thinner drooping limbs; oak and sycamore get fewer heavy spreading ones.
+    for i in 0..form.limbs {
+        let ci = 1 + (i % form.clumps.max(1));
+        let Some(&(end, _)) = clumps.get(ci) else {
+            continue;
+        };
+        let start =
+            base + Vec3::Y * (trunk_h * (0.72 + 0.24 * (i as f32 / form.limbs.max(1) as f32)));
+        let sag = Vec3::NEG_Y * (form.droop.max(0.0) * width * 0.12);
         add_limb(
             &mut chunk.solid(Surface::Bark),
             start,
-            end,
-            tr * 0.40,
-            tr * 0.12,
+            end + sag,
+            tr * 0.46,
+            tr * 0.10,
             6,
-            tint,
+            bark,
         );
     }
-    // Crown cards on an ellipsoid shell.
-    let cards = 22usize;
-    let card_w = crown_r * 1.30;
-    for i in 0..cards {
-        let a = hash01(seed, i as i32 + 100, 13) * std::f32::consts::TAU;
-        let v = hash01(seed, i as i32 + 140, 13) * 2.0 - 1.0; // -1..1
-        let rxz = (1.0 - v * v * 0.82).max(0.05).sqrt();
-        let shell = 0.72 + hash01(seed, i as i32 + 180, 13) * 0.34;
-        let dir = Vec3::new(a.cos() * rxz, v * 0.85, a.sin() * rxz).normalize();
-        let pos =
-            crown_c + Vec3::new(dir.x * crown_r, dir.y * crown_h * 0.72, dir.z * crown_r) * shell;
-        // Card plane faces roughly outward from the crown centre.
-        let out = (pos - crown_c).normalize_or_zero();
-        let roll = hash01(seed, i as i32 + 220, 13) * std::f32::consts::TAU;
-        let right = rot_y(
-            out.cross(Vec3::Y).normalize_or_zero() + Vec3::new(0.001, 0.0, 0.0),
-            roll * 0.25,
-        )
-        .normalize_or_zero();
-        let up = right.cross(out).normalize_or_zero();
-        let up = if up.y < 0.0 && i % 3 == 0 { -up } else { up };
-        let n = (out * 0.7 + Vec3::Y * 0.5).normalize();
-        let weight = 0.30 + 0.60 * ((pos.y - base.y) / h).clamp(0.0, 1.0);
-        add_solid_card(
-            &mut chunk.broad,
-            pos,
-            right,
-            up,
-            card_w * (0.75 + hash01(seed, i as i32 + 260, 13) * 0.45),
-            card_w * (0.75 + hash01(seed, i as i32 + 300, 13) * 0.45),
-            n,
-            (
-                hash01(seed, i as i32 + 340, 13) > 0.5,
-                hash01(seed, i as i32 + 380, 13) > 0.5,
-            ),
-            weight,
-            weight + 0.15,
-        );
+    // Leaf cards on each lobe: outer cards face out, a few inner cards fill
+    // the shade inside. Vertex tint darkens the lower inner leaves and lifts
+    // the sunlit top outer leaves.
+    let mut ci = 0usize;
+    for &(clump_c, base_rad) in &clumps {
+        let clump_r = base_rad * (0.78 + 0.30 * form.card_scale);
+        let cards = form.cards + if ci == 0 { 1 } else { 0 };
+        for j in 0..cards {
+            let yv = 1.0 - 2.0 * (j as f32 + 0.5) / cards as f32;
+            let rr = (1.0 - yv * yv).max(0.0).sqrt();
+            let phi = j as f32 * 2.399_963
+                + ci as f32 * 1.13
+                + hash01(seed, ci as i32 * 31 + j as i32 + 500, 17) * 0.8;
+            let dir = Vec3::new(phi.cos() * rr, yv, phi.sin() * rr);
+            let inner = j % 4 == 3;
+            let shell = if inner {
+                0.28 + 0.24 * hash01(seed, ci as i32 * 37 + j as i32 + 520, 17)
+            } else {
+                0.66 + 0.34 * hash01(seed, ci as i32 * 37 + j as i32 + 540, 17)
+            };
+            let pos = clump_c + Vec3::new(dir.x, dir.y * 0.82, dir.z) * clump_r * shell;
+            let outward = (pos - crown_mid).normalize_or_zero();
+            let out = (dir * 0.55 + outward * 0.45).normalize_or_zero();
+            let roll = hash01(seed, ci as i32 * 53 + j as i32 + 600, 19) * std::f32::consts::TAU;
+            let helper = if out.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
+            let right = rot_y(out.cross(helper).normalize_or_zero(), roll);
+            let up = right.cross(out).normalize_or_zero();
+            let up = (up - Vec3::Y * (form.droop * 0.42)
+                + Vec3::Y * ((hash01(seed, ci as i32 * 59 + j as i32 + 620, 19) - 0.5) * 0.35))
+                .normalize_or_zero();
+            let n = (out * 0.55 + Vec3::Y * 0.68).normalize();
+            let cw = clump_r
+                * (1.42 + 0.45 * hash01(seed, ci as i32 * 61 + j as i32 + 640, 23))
+                * form.card_scale
+                * 1.55;
+            let ch = cw * (0.82 + 0.30 * hash01(seed, ci as i32 * 67 + j as i32 + 660, 23));
+            let yn = ((pos.y - base.y) / h).clamp(0.0, 1.0);
+            let lift = 0.74 + 0.24 * yn + 0.10 * dir.y + 0.12 * (shell - 0.55);
+            let shade = (lift * if inner { 0.80 } else { 0.98 }).clamp(0.50, 1.22);
+            let tint = [leaf[0] * shade, leaf[1] * shade, leaf[2] * shade];
+            let weight = 0.18 + 0.66 * yn;
+            add_solid_card(
+                &mut chunk.broad,
+                pos,
+                right,
+                up,
+                cw,
+                ch,
+                n,
+                (
+                    hash01(seed, ci as i32 * 71 + j as i32 + 680, 29) > 0.5,
+                    hash01(seed, ci as i32 * 73 + j as i32 + 700, 29) > 0.5,
+                ),
+                weight,
+                (weight + 0.16).min(1.0),
+                tint,
+            );
+        }
+        ci += 1;
     }
 }
 
-/// One conifer: straight trunk and whorls of drooping spray cards forming a
-/// cone.
+/// One conifer. Scots pine has a tall bare reddish trunk and a flat, open
+/// crown of needle pads near the top. Spruce and fir are a layered, drooping
+/// cone from low down to the leader.
 #[allow(clippy::too_many_arguments)]
-fn add_conifer(chunk: &mut PhotoChunk, base: Vec3, h: f32, width: f32, seed: i32, sway: f32) {
-    let r = width * 0.5;
+fn add_conifer(
+    chunk: &mut PhotoChunk,
+    base: Vec3,
+    h: f32,
+    width: f32,
+    seed: i32,
+    species: TreeSpecies,
+) {
+    let form = species_form(species);
+    let brightness = 0.90 + hash01(seed, 93, 211) * 0.18;
+    let leaf = [
+        form.leaf[0] * brightness,
+        form.leaf[1] * brightness,
+        form.leaf[2] * brightness,
+    ];
+    let r = width * 0.55;
     chunk
         .obstacles
         .push((base - Vec3::new(r, 0.0, r), base + Vec3::new(r, h, r)));
-    let tr = width * 0.022;
+    if species == TreeSpecies::ScotsPine {
+        let trunk_h = h * (form.trunk_frac + (hash01(seed, 1, 7) - 0.5) * 0.06);
+        let tr = width * form.trunk_r;
+        let bark = form.bark;
+        add_limb(
+            &mut chunk.solid(Surface::Bark),
+            base - Vec3::Y * 0.55,
+            base + Vec3::Y * 0.6,
+            tr * 1.45,
+            tr * 1.0,
+            7,
+            bark,
+        );
+        add_limb(
+            &mut chunk.solid(Surface::Bark),
+            base + Vec3::Y * 0.5,
+            base + Vec3::Y * h * 0.94,
+            tr,
+            tr * 0.30,
+            7,
+            bark,
+        );
+        let crown_mid = base + Vec3::Y * (h * 0.76);
+        let crown_r = width * 0.5;
+        let mut clumps: Vec<(Vec3, f32)> = Vec::with_capacity(form.clumps);
+        for i in 0..form.clumps {
+            let hi = i as i32;
+            let a = hash01(seed, hi + 100, 13) * std::f32::consts::TAU + i as f32 * 1.25;
+            let rad = if i == 0 {
+                0.0
+            } else {
+                crown_r * (0.38 + 0.28 * hash01(seed, hi + 140, 13))
+            };
+            let centre = crown_mid
+                + Vec3::new(a.cos() * rad, 0.0, a.sin() * rad)
+                + Vec3::Y * ((hash01(seed, hi + 180, 13) - 0.5) * h * 0.14);
+            clumps.push((centre, width * (0.19 + 0.07 * hash01(seed, hi + 200, 13))));
+        }
+        for (i, &(end, _)) in clumps.iter().enumerate().skip(1).take(form.limbs) {
+            let start = base + Vec3::Y * (trunk_h * (0.82 + 0.08 * i as f32));
+            add_limb(
+                &mut chunk.solid(Surface::Bark),
+                start,
+                end,
+                tr * 0.34,
+                tr * 0.09,
+                5,
+                bark,
+            );
+        }
+        for (ci, &(clump_c, clump_r)) in clumps.iter().enumerate() {
+            let cards = form.cards;
+            for j in 0..cards {
+                let yv = 1.0 - 2.0 * (j as f32 + 0.5) / cards as f32;
+                let rr = (1.0 - yv * yv).max(0.0).sqrt();
+                let phi = j as f32 * 2.399_963
+                    + ci as f32 * 1.3
+                    + hash01(seed, ci as i32 * 31 + j as i32 + 800, 17) * 0.8;
+                // Flatten the pads: more cards lie near horizontal than upright.
+                let dir = Vec3::new(phi.cos() * rr, yv * 0.55, phi.sin() * rr).normalize_or_zero();
+                let shell = 0.55 + 0.42 * hash01(seed, ci as i32 * 37 + j as i32 + 820, 17);
+                let pos = clump_c + Vec3::new(dir.x, dir.y * 0.55, dir.z) * clump_r * shell;
+                let out = (dir + Vec3::Y * 0.35).normalize_or_zero();
+                let roll =
+                    hash01(seed, ci as i32 * 53 + j as i32 + 840, 19) * std::f32::consts::TAU;
+                let helper = if out.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
+                let right = rot_y(out.cross(helper).normalize_or_zero(), roll);
+                let up = right.cross(out).normalize_or_zero();
+                let n = (out * 0.5 + Vec3::Y * 0.75).normalize();
+                let cw =
+                    clump_r * (1.75 + 0.55 * hash01(seed, ci as i32 * 61 + j as i32 + 860, 23));
+                let yn = ((pos.y - base.y) / h).clamp(0.0, 1.0);
+                let shade = (0.72 + 0.36 * yn + 0.12 * (shell - 0.55)).clamp(0.55, 1.18);
+                let tint = [leaf[0] * shade, leaf[1] * shade, leaf[2] * shade];
+                let weight = 0.30 + 0.55 * yn;
+                add_solid_card(
+                    &mut chunk.conifer,
+                    pos,
+                    right,
+                    up,
+                    cw,
+                    cw * 0.85,
+                    n,
+                    (
+                        hash01(seed, ci as i32 * 71 + j as i32 + 880, 29) > 0.5,
+                        hash01(seed, ci as i32 * 73 + j as i32 + 900, 29) > 0.5,
+                    ),
+                    weight,
+                    (weight + 0.14).min(1.0),
+                    tint,
+                );
+            }
+        }
+        // Leader shoot at the very top.
+        let top = base + Vec3::Y * h * 0.99;
+        add_solid_card(
+            &mut chunk.conifer,
+            top,
+            Vec3::X,
+            Vec3::Y,
+            width * 0.10,
+            h * 0.12,
+            Vec3::Y,
+            (false, false),
+            0.82,
+            0.96,
+            [leaf[0] * 1.06, leaf[1] * 1.06, leaf[2] * 1.04],
+        );
+        return;
+    }
+    // Spruce / fir: straight tapered trunk with whorls of drooping sprays.
+    let tr = width * form.trunk_r;
+    let bark = form.bark;
     add_limb(
         &mut chunk.solid(Surface::Bark),
         base - Vec3::Y * 0.55,
-        base + Vec3::Y * (h * 0.97),
-        tr * 1.25,
-        tr * 0.18,
+        base + Vec3::Y * 0.6,
+        tr * 1.35,
+        tr * 1.0,
         7,
-        [0.9, 0.82, 0.74, 1.0],
+        bark,
     );
-    let rings = 13usize;
-    let start_y = 0.14f32;
+    add_limb(
+        &mut chunk.solid(Surface::Bark),
+        base + Vec3::Y * 0.5,
+        base + Vec3::Y * (h * 0.97),
+        tr,
+        tr * 0.16,
+        7,
+        bark,
+    );
+    let rings = 12usize;
+    let start_y = 0.10f32;
     for ring in 0..rings {
         let f = ring as f32 / (rings - 1) as f32;
-        let y = start_y + f * 0.82;
-        let radius = width * (0.26 * (1.0 - f * 0.88) + 0.015);
-        let per_ring = 5usize;
+        let y = start_y + f * 0.86;
+        let radius = width * (0.44 * (1.0 - f * 0.90) + 0.015);
+        let per_ring = 4usize;
         for k in 0..per_ring {
             let a = (k as f32 / per_ring as f32) * std::f32::consts::TAU
                 + ring as f32 * 0.7
                 + hash01(seed, ring as i32 * 17 + k as i32, 19) * 0.6;
             let radial = Vec3::new(a.cos(), 0.0, a.sin());
-            let droop = Vec3::new(0.0, -0.42, 0.0);
+            let droop = Vec3::new(
+                0.0,
+                -0.42 - 0.14 * hash01(seed, ring as i32 + k as i32 * 7, 23),
+                0.0,
+            );
             let up = (droop + radial * 0.45).normalize();
             let right = radial.cross(Vec3::Y).normalize();
             let card_c = base
                 + Vec3::Y * (y * h)
-                + radial * (radius * (0.42 + hash01(seed, ring as i32 + k as i32 * 5, 23) * 0.22));
-            let w = radius * 1.7;
-            let ch = radius * 1.25 + 0.05;
+                + radial * (radius * (0.36 + hash01(seed, ring as i32 + k as i32 * 5, 23) * 0.24));
+            let w = radius * 1.65;
+            let ch = radius * 1.20 + 0.06;
             let n = (radial + Vec3::Y * 0.55).normalize();
-            let weight = sway;
+            let lift =
+                0.74 + 0.30 * f + 0.12 * (hash01(seed, ring as i32 * 19 + k as i32, 31) - 0.5);
+            let tint = [leaf[0] * lift, leaf[1] * lift, leaf[2] * lift];
+            let weight = 0.14 + 0.78 * y;
             add_solid_card(
                 &mut chunk.conifer,
                 card_c,
@@ -9276,9 +9730,13 @@ fn add_conifer(chunk: &mut PhotoChunk, base: Vec3, h: f32, width: f32, seed: i32
                 w,
                 ch,
                 n,
-                (hash01(seed, ring as i32 + 3, 29) > 0.5, false),
+                (
+                    hash01(seed, ring as i32 + 3, 29) > 0.5,
+                    hash01(seed, ring as i32 + k as i32 * 3, 29) > 0.5,
+                ),
                 weight,
-                weight + 0.10,
+                (weight + 0.12).min(1.0),
+                tint,
             );
         }
     }
@@ -9293,17 +9751,26 @@ fn add_conifer(chunk: &mut PhotoChunk, base: Vec3, h: f32, width: f32, seed: i32
         h * 0.12,
         Vec3::Y,
         (false, false),
-        sway,
-        sway + 0.12,
+        0.86,
+        0.98,
+        [leaf[0] * 1.08, leaf[1] * 1.08, leaf[2] * 1.05],
     );
 }
 
-/// A low bush: a handful of broadleaf cards in a dome.
+/// A low bush or hedge clump: nine broadleaf cards in a leafy dome, with an
+/// inner shade layer, a few paler top sprigs and per-bush colour variation.
 fn add_bush(chunk: &mut PhotoChunk, base: Vec3, size: f32, seed: i32) {
     chunk.obstacles.push((
         base - Vec3::new(size, 0.0, size),
         base + Vec3::new(size, size * 1.3, size),
     ));
+    let brightness = 0.86 + hash01(seed, 90, 55) * 0.26;
+    let warm = hash01(seed, 91, 55);
+    let base_tint = if warm > 0.82 {
+        [1.06 * brightness, 0.96 * brightness, 0.78 * brightness]
+    } else {
+        [0.96 * brightness, 1.02 * brightness, 0.84 * brightness]
+    };
     // Sink the leaf cards a little below the ground so the dome has no gap
     // under it on a slope.
     let root = base - Vec3::Y * (size * 0.20);
@@ -9311,23 +9778,40 @@ fn add_bush(chunk: &mut PhotoChunk, base: Vec3, size: f32, seed: i32) {
     for i in 0..cards {
         let a =
             (i as f32 / cards as f32) * std::f32::consts::TAU + hash01(seed, i as i32, 31) * 0.9;
-        let tilt = 0.25 + hash01(seed, i as i32 + 9, 31) * 0.5;
+        let inner = i < 3;
+        let tilt = if inner {
+            0.35 + hash01(seed, i as i32 + 9, 31) * 0.25
+        } else {
+            0.25 + hash01(seed, i as i32 + 9, 31) * 0.5
+        };
         let radial = Vec3::new(a.cos(), 0.0, a.sin());
-        let centre = root + radial * (size * 0.28) + Vec3::Y * (size * (0.46 + tilt * 0.30));
+        let shell = if inner { 0.14 } else { 0.28 };
+        let centre = root + radial * (size * shell) + Vec3::Y * (size * (0.46 + tilt * 0.30));
         let out = (radial * tilt + Vec3::Y * (1.0 - tilt)).normalize();
         let right = radial.cross(Vec3::Y).normalize();
         let up = right.cross(out).normalize();
+        let shade = if inner {
+            0.72
+        } else {
+            (0.88 + 0.18 * (i as f32 / cards as f32) + 0.10 * tilt).min(1.12)
+        };
+        let tint = [
+            base_tint[0] * shade,
+            base_tint[1] * shade,
+            base_tint[2] * shade,
+        ];
         add_solid_card(
             &mut chunk.bush,
             centre,
             right,
             up,
-            size * (0.95 + hash01(seed, i as i32 + 19, 31) * 0.4),
-            size * (0.85 + hash01(seed, i as i32 + 29, 31) * 0.3),
+            size * (if inner { 0.72 } else { 0.95 } + hash01(seed, i as i32 + 19, 31) * 0.4),
+            size * (if inner { 0.68 } else { 0.85 } + hash01(seed, i as i32 + 29, 31) * 0.3),
             out,
             (i % 2 == 0, i % 3 == 0),
             0.05,
             0.95,
+            tint,
         );
     }
 }
@@ -9336,6 +9820,13 @@ fn add_bush(chunk: &mut PhotoChunk, base: Vec3, size: f32, seed: i32) {
 fn add_tuft(chunk: &mut PhotoChunk, base: Vec3, h: f32, seed: i32) {
     let w = h * 1.25;
     let root = base - Vec3::Y * 0.10;
+    let v = 0.86 + hash01(seed, 41, 37) * 0.24;
+    let dry = hash01(seed, 42, 37);
+    let tint = if dry > 0.78 {
+        [1.08 * v, 1.00 * v, 0.82 * v]
+    } else {
+        [0.96 * v, 1.03 * v, 0.86 * v]
+    };
     for k in 0..3 {
         let ang = k as f32 * std::f32::consts::PI / 3.0 + hash01(seed, k, 37) * 0.35;
         let right = Vec3::new(ang.cos(), 0.0, ang.sin());
@@ -9353,6 +9844,64 @@ fn add_tuft(chunk: &mut PhotoChunk, base: Vec3, h: f32, seed: i32) {
             (k == 1, false),
             0.0,
             1.0,
+            tint,
+        );
+    }
+}
+
+/// A wildflower clump: three crossed flower cards with stems and heads.
+fn add_flower(chunk: &mut PhotoChunk, base: Vec3, h: f32, seed: i32) {
+    let w = h * 1.35;
+    let root = base - Vec3::Y * 0.05;
+    let v = 0.90 + hash01(seed, 51, 43) * 0.20;
+    let tint = [v, v * 0.98, v * 0.92];
+    for k in 0..3 {
+        let ang = k as f32 * std::f32::consts::PI / 3.0 + hash01(seed, k + 5, 43) * 0.40;
+        let right = Vec3::new(ang.cos(), 0.0, ang.sin());
+        let lean = Vec3::new(-ang.sin(), 0.0, ang.cos()) * 0.08;
+        let up = (Vec3::Y + lean).normalize();
+        let centre = root + up * (h * 0.5 + 0.05);
+        add_solid_card(
+            &mut chunk.flowers,
+            centre,
+            right,
+            up,
+            w,
+            h,
+            Vec3::Y,
+            (k == 1, false),
+            0.0,
+            1.0,
+            tint,
+        );
+    }
+}
+
+/// A reed clump for the water's edge: four crossed tall narrow cards with
+/// upright blades and brown seed heads.
+fn add_reed(chunk: &mut PhotoChunk, base: Vec3, h: f32, seed: i32) {
+    let w = h * (0.52 + hash01(seed, 61, 47) * 0.16);
+    let root = base - Vec3::Y * 0.10;
+    let v = 0.86 + hash01(seed, 63, 47) * 0.26;
+    let tint = [0.96 * v, 1.02 * v, 0.86 * v];
+    for k in 0..4 {
+        let ang = k as f32 * std::f32::consts::PI / 4.0 + hash01(seed, k + 7, 47) * 0.35;
+        let right = Vec3::new(ang.cos(), 0.0, ang.sin());
+        let lean = Vec3::new(-ang.sin(), 0.0, ang.cos()) * 0.07;
+        let up = (Vec3::Y + lean).normalize();
+        let centre = root + up * (h * 0.5 + 0.10);
+        add_solid_card(
+            &mut chunk.reeds,
+            centre,
+            right,
+            up,
+            w,
+            h,
+            Vec3::Y,
+            (k % 2 == 0, k >= 2),
+            0.05,
+            1.0,
+            tint,
         );
     }
 }
@@ -9375,6 +9924,8 @@ fn build_vegetation(
     let mut bush_budget = (260.0 * dens) as usize;
     let mut hedge_budget = (900.0 * dens) as usize;
     let mut grass_budget = (260.0 * dens) as usize;
+    let mut flower_budget = (110.0 * dens) as usize;
+    let mut reed_budget = (90.0 * dens) as usize;
 
     // Road and water line bands in the track frame, so plants stay off
     // every carriageway, path, river and canal ribbon as well as the track.
@@ -9466,7 +10017,8 @@ fn build_vegetation(
         );
         let seed = (p.x * 17.0) as i32 + (p.y * 31.0) as i32;
         let base = Vec3::new(p.x, ground, p.y);
-        let width = t.height * (0.52 + hash01(seed, 5, 43) * 0.16);
+        let species = resolved_species(t.kind, t.species, seed);
+        let width = t.height * species_width_ratio(species) * (0.90 + hash01(seed, 5, 43) * 0.20);
         if !clearance::object_clears_all_tracks(
             alignment,
             &features.rails,
@@ -9477,13 +10029,7 @@ fn build_vegetation(
         ) {
             continue;
         }
-        match t.kind {
-            TreeKind::Conifer => add_conifer(chunk, base, t.height, width, seed, 0.0),
-            _ => {
-                let tint = 0.9 + hash01(seed, 6, 43) * 0.2;
-                add_broadleaf(chunk, base, t.height, width, seed, [tint, tint, tint, 1.0]);
-            }
-        }
+        add_tree(chunk, base, t.height, width, seed, t.kind, species);
         chunk.tree_count += 1;
         tree_budget -= 1;
     }
@@ -9633,10 +10179,11 @@ fn build_vegetation(
     // Scatter in land-cover polygons. Candidates from every area of the
     // chunk are gathered first and then thinned evenly, so one large wood or
     // field cannot use up the whole budget for the rest of the chunk.
-    // Tree candidate: base, seed, height, width, conifer, tint.
-    let mut cand_trees: Vec<(Vec3, i32, f32, f32, bool, f32)> = Vec::new();
+    // Tree candidate: base, seed, height, width, kind, species.
+    let mut cand_trees: Vec<(Vec3, i32, f32, f32, TreeKind, TreeSpecies)> = Vec::new();
     let mut cand_bushes: Vec<(Vec3, f32, i32)> = Vec::new();
     let mut cand_grass: Vec<(Vec3, f32, i32)> = Vec::new();
+    let mut cand_flowers: Vec<(Vec3, f32, i32)> = Vec::new();
     for area in &features.areas {
         if !super::world::os_source_allowed(area.source) {
             continue;
@@ -9755,25 +10302,31 @@ fn build_vegetation(
                     );
                     if is_wood {
                         if tree_budget > 0 && hash01(ix, iz, 26) > 0.18 {
-                            let kind = match area.leaf_type.as_str() {
-                                "needleleaved" | "needleleaf" => TreeKind::Conifer,
-                                "broadleaved" | "broadleaf" => TreeKind::Broadleaf,
-                                _ => {
-                                    if hash01(ix, iz, 23) > 0.38 {
-                                        TreeKind::Broadleaf
-                                    } else {
-                                        TreeKind::Conifer
-                                    }
+                            let leaf = area.leaf_type.to_ascii_lowercase();
+                            let species = if leaf.starts_with("needle") {
+                                if hash01(ix, iz, 23) > 0.42 {
+                                    TreeSpecies::ScotsPine
+                                } else {
+                                    TreeSpecies::OtherConifer
                                 }
+                            } else if leaf.starts_with("broad") {
+                                fallback_species(jx)
+                            } else if hash01(ix, iz, 23) > 0.34 {
+                                fallback_species(jx)
+                            } else {
+                                fallback_conifer(jx)
                             };
-                            let height = 9.5 + hash01(ix, iz, 24) * 9.0;
-                            let width = height * (0.50 + hash01(ix, iz, 28) * 0.2);
+                            let kind = if species.is_conifer() {
+                                TreeKind::Conifer
+                            } else {
+                                TreeKind::Broadleaf
+                            };
+                            let (hlo, hhi) = species_height_range(species);
+                            let height = hlo + hash01(ix, iz, 24) * (hhi - hlo);
+                            let width = height
+                                * species_width_ratio(species)
+                                * (0.88 + hash01(ix, iz, 28) * 0.24);
                             let base = Vec3::new(p.x, ground, p.y);
-                            let conifer = match kind {
-                                TreeKind::Conifer => true,
-                                _ => false,
-                            };
-                            let tint = 0.88 + hash01(ix, iz, 33) * 0.24;
                             if clearance::object_clears_all_tracks(
                                 alignment,
                                 &features.rails,
@@ -9782,7 +10335,7 @@ fn build_vegetation(
                                 ground,
                                 ground + height,
                             ) {
-                                cand_trees.push((base, jx, height, width, conifer, tint));
+                                cand_trees.push((base, jx, height, width, kind, species));
                             }
                         } else if bush_budget > 0 && hash01(ix, iz, 41) > 0.55 {
                             let size = 1.0 + hash01(ix, iz, 42) * 1.1;
@@ -9798,8 +10351,41 @@ fn build_vegetation(
                             }
                         }
                     } else if is_scrub {
-                        if bush_budget > 0 && hash01(ix, iz, 27) > 0.78 {
-                            let size = 0.55 + hash01(ix, iz, 25) * 0.6;
+                        if tree_budget > 0 && hash01(ix, iz, 29) > 0.94 {
+                            // Scrub carries the odd low willow, birch or pine.
+                            let species = match (hash01(ix, iz, 30) * 3.0) as u32 {
+                                0 => TreeSpecies::Willow,
+                                1 => TreeSpecies::Birch,
+                                _ => TreeSpecies::ScotsPine,
+                            };
+                            let kind = if species.is_conifer() {
+                                TreeKind::Conifer
+                            } else {
+                                TreeKind::Broadleaf
+                            };
+                            let height = 4.2 + hash01(ix, iz, 24) * 3.6;
+                            let width = height
+                                * species_width_ratio(species)
+                                * (0.88 + hash01(ix, iz, 28) * 0.24);
+                            if clearance::object_clears_all_tracks(
+                                alignment,
+                                &features.rails,
+                                p - shift,
+                                width * 0.5,
+                                ground,
+                                ground + height,
+                            ) {
+                                cand_trees.push((
+                                    Vec3::new(p.x, ground, p.y),
+                                    jx,
+                                    height,
+                                    width,
+                                    kind,
+                                    species,
+                                ));
+                            }
+                        } else if bush_budget > 0 && hash01(ix, iz, 27) > 0.70 {
+                            let size = 0.55 + hash01(ix, iz, 25) * 0.65;
                             if clearance::object_clears_all_tracks(
                                 alignment,
                                 &features.rails,
@@ -9830,6 +10416,19 @@ fn build_vegetation(
                         ) {
                             cand_grass.push((Vec3::new(p.x, ground, p.y), size, jx));
                         }
+                        if flower_budget > 0
+                            && matches!(
+                                area.kind,
+                                AreaKind::Grass
+                                    | AreaKind::Park
+                                    | AreaKind::Cemetery
+                                    | AreaKind::Farmland
+                            )
+                            && hash01(ix, iz, 45) > 0.84
+                        {
+                            let fsize = 0.28 + hash01(ix, iz, 46) * 0.26;
+                            cand_flowers.push((Vec3::new(p.x, ground, p.y), fsize, jx));
+                        }
                     }
                 }
             }
@@ -9847,15 +10446,11 @@ fn build_vegetation(
     };
     let stride = thin(cand_trees.len(), tree_budget);
     let phase = (s0 as usize / 400) * 3 % stride.max(1);
-    for (i, (base, jx, height, width, conifer, tint)) in cand_trees.drain(..).enumerate() {
+    for (i, (base, jx, height, width, kind, species)) in cand_trees.drain(..).enumerate() {
         if i % stride != phase || tree_budget == 0 || in_still_water(waters, base.xz()) {
             continue;
         }
-        if conifer {
-            add_conifer(chunk, base, height, width, jx, 0.0);
-        } else {
-            add_broadleaf(chunk, base, height, width, jx, [tint, tint, tint, 1.0]);
-        }
+        add_tree(chunk, base, height, width, jx, kind, species);
         chunk.tree_count += 1;
         tree_budget -= 1;
     }
@@ -9876,6 +10471,15 @@ fn build_vegetation(
         }
         add_tuft(chunk, base, size, seed);
         grass_budget -= 1;
+    }
+    let stride = thin(cand_flowers.len(), flower_budget);
+    let phase = (s0 as usize / 400) * 11 % stride.max(1);
+    for (i, (base, size, seed)) in cand_flowers.drain(..).enumerate() {
+        if i % stride != phase || flower_budget == 0 || in_still_water(waters, base.xz()) {
+            continue;
+        }
+        add_flower(chunk, base, size, seed);
+        flower_budget -= 1;
     }
 
     // Lineside grass and scrub where there is no tagged land cover.
@@ -9932,6 +10536,60 @@ fn build_vegetation(
             }
         }
         gs += 3.0;
+    }
+
+    // Wildflower clumps along the lineside and field margins.
+    let mut fs = s0;
+    while fs < s1 && flower_budget > 0 {
+        let smp = track.sample(fs);
+        let right = smp.right();
+        let fwd = Vec2::new(smp.heading.sin(), smp.heading.cos());
+        for side in [-1.0f32, 1.0f32] {
+            for k in 0..2 {
+                if flower_budget == 0 {
+                    break;
+                }
+                let fi = (fs / 4.5) as i32 * 17 + k * 5 + if side > 0.0 { 3 } else { 0 };
+                if hash01(fi, 12, 91) < 0.58 {
+                    continue;
+                }
+                let off = side * (3.6 + hash01(fi, 13, 92).powf(1.3) * 18.0);
+                let along = (hash01(fi, 14, 93) - 0.5) * 3.5;
+                let p = Vec2::new(
+                    smp.position.x + right.x * off + fwd.x * along,
+                    smp.position.z + right.z * off + fwd.y * along,
+                );
+                let fshift = frame_shift(alignment, track, fs.clamp(0.0, alignment.length_m));
+                if off.abs() < clearance::clearance_half_width() + 0.2
+                    || in_still_water(waters, p)
+                    || blocked(p, fshift)
+                    || clearance::other_track_distance(
+                        &features.rails,
+                        Vec2::new(p.x - fshift.x, p.y - fshift.y),
+                    ) < clearance::clearance_half_width() + 0.2
+                {
+                    continue;
+                }
+                let ground = ground_surface_with_roads(
+                    alignment,
+                    dem,
+                    &features.rails,
+                    pads,
+                    waters,
+                    p,
+                    fshift,
+                    roads,
+                );
+                add_flower(
+                    chunk,
+                    Vec3::new(p.x, ground, p.y),
+                    0.30 + hash01(fi, 15, 94) * 0.28,
+                    fi,
+                );
+                flower_budget -= 1;
+            }
+        }
+        fs += 4.5;
     }
 
     // Seeded low scrub on open lineside where no mapped land-use polygon
@@ -10001,6 +10659,167 @@ fn build_vegetation(
             scrub_budget -= 1;
         }
         ss += 4.0;
+    }
+
+    // Reeds along mapped water lines: clumps on the bank just outside the
+    // water ribbon, so they frame rivers, burns and canals without blocking
+    // the channel.
+    for w in &features.water_lines {
+        if !super::world::os_source_allowed(w.source) || reed_budget == 0 {
+            continue;
+        }
+        if !(w.s + w.radius >= s0 - 1.0 && w.s - w.radius <= s1 + 1.0) {
+            continue;
+        }
+        let shift = frame_shift(alignment, track, w.s);
+        let pts: Vec<Vec2> = w.points.iter().map(|p| *p + shift).collect();
+        let hw = match w.kind {
+            WaterKind::River => 7.0,
+            WaterKind::Canal => 4.0,
+            WaterKind::Stream => 1.6,
+            WaterKind::Drain => 0.8,
+            _ => 2.0,
+        };
+        for (pi, pair) in pts.windows(2).enumerate() {
+            if reed_budget == 0 {
+                break;
+            }
+            let len = pair[0].distance(pair[1]);
+            if len < 1.0 {
+                continue;
+            }
+            let dir = (pair[1] - pair[0]) / len;
+            let perp = Vec2::new(-dir.y, dir.x);
+            let n = (len / 2.4).ceil().max(1.0) as usize;
+            for k in 0..n {
+                if reed_budget == 0 {
+                    break;
+                }
+                let f = (k as f32 + 0.5) / n as f32;
+                let basep = pair[0].lerp(pair[1], f);
+                for side in [-1.0f32, 1.0f32] {
+                    if reed_budget == 0 {
+                        break;
+                    }
+                    let ri = pi as i32 * 211 + k as i32 * 37 + if side > 0.0 { 11 } else { 5 };
+                    if hash01(ri, 13, 97) < 0.30 {
+                        continue;
+                    }
+                    let off = side * (hw + 0.7 + hash01(ri, 14, 98) * 1.5);
+                    let p = basep + perp * off;
+                    let (cs, _) = nearest_sd(alignment, p - shift);
+                    if cs < s0 || cs >= s1 || in_still_water(waters, p) || blocked(p, shift) {
+                        continue;
+                    }
+                    let q = p - shift;
+                    if clearance::other_track_distance(&features.rails, q)
+                        < clearance::clearance_half_width() + 0.5
+                    {
+                        continue;
+                    }
+                    let ground = ground_surface_with_roads(
+                        alignment,
+                        dem,
+                        &features.rails,
+                        pads,
+                        waters,
+                        p,
+                        shift,
+                        roads,
+                    );
+                    let h = 0.85 + hash01(ri, 15, 99) * 0.80;
+                    if !clearance::object_clears_all_tracks(
+                        alignment,
+                        &features.rails,
+                        q,
+                        h * 0.30,
+                        ground,
+                        ground + h,
+                    ) {
+                        continue;
+                    }
+                    add_reed(chunk, Vec3::new(p.x, ground, p.y), h, ri);
+                    reed_budget -= 1;
+                }
+            }
+        }
+    }
+    // And reeds around the shore of mapped still water.
+    for w in &features.water_areas {
+        if !super::world::os_source_allowed(w.source) || reed_budget == 0 {
+            continue;
+        }
+        if !(w.s + w.radius >= s0 - 1.0 && w.s - w.radius <= s1 + 1.0) {
+            continue;
+        }
+        let shift = frame_shift(alignment, track, w.s);
+        let pts: Vec<Vec2> = w.outline.iter().map(|p| *p + shift).collect();
+        if pts.len() < 3 {
+            continue;
+        }
+        let count = pts.len();
+        for i in 0..count {
+            if reed_budget == 0 {
+                break;
+            }
+            let a = pts[i];
+            let b = pts[(i + 1) % count];
+            let len = a.distance(b);
+            if len < 1.2 {
+                continue;
+            }
+            let dir = (b - a) / len;
+            let mut perp = Vec2::new(-dir.y, dir.x);
+            let mid = a.lerp(b, 0.5);
+            if point_in_poly(mid + perp * 0.5, &pts) {
+                perp = -perp;
+            }
+            let n = (len / 2.6).ceil().max(1.0) as usize;
+            for k in 0..n {
+                if reed_budget == 0 {
+                    break;
+                }
+                let ri = 9000 + i as i32 * 113 + k as i32 * 29;
+                if hash01(ri, 13, 101) < 0.34 {
+                    continue;
+                }
+                let f = (k as f32 + 0.5) / n as f32;
+                let p = a.lerp(b, f) + perp * (0.55 + hash01(ri, 14, 102) * 1.5);
+                let (cs, _) = nearest_sd(alignment, p - shift);
+                if cs < s0 || cs >= s1 || in_still_water(waters, p) || blocked(p, shift) {
+                    continue;
+                }
+                let q = p - shift;
+                if clearance::other_track_distance(&features.rails, q)
+                    < clearance::clearance_half_width() + 0.5
+                {
+                    continue;
+                }
+                let ground = ground_surface_with_roads(
+                    alignment,
+                    dem,
+                    &features.rails,
+                    pads,
+                    waters,
+                    p,
+                    shift,
+                    roads,
+                );
+                let h = 0.85 + hash01(ri, 15, 103) * 0.85;
+                if !clearance::object_clears_all_tracks(
+                    alignment,
+                    &features.rails,
+                    q,
+                    h * 0.30,
+                    ground,
+                    ground + h,
+                ) {
+                    continue;
+                }
+                add_reed(chunk, Vec3::new(p.x, ground, p.y), h, ri);
+                reed_budget -= 1;
+            }
+        }
     }
 }
 
@@ -12054,6 +12873,7 @@ mod tests {
         features.trees.push(super::super::world::OwTree {
             pos: Vec2::new(36.0, 100.0),
             kind: super::super::corridor::TreeKind::Broadleaf,
+            species: super::super::corridor::TreeSpecies::Oak,
             height: 14.0,
             s: 100.0,
         });
@@ -13000,6 +13820,7 @@ mod tests {
             pos: Vec2::new(0.0, 50.0),
             height: 12.0,
             kind: TreeKind::Broadleaf,
+            species: super::super::corridor::TreeSpecies::Unknown,
             s: 50.0,
         };
         let base = build_photo_chunk(
@@ -13421,6 +14242,54 @@ mod tests {
     }
 
     #[test]
+    fn woodland_species_flowers_and_reeds_are_placed() {
+        let (alignment, track, mut dem, _features) = sample_alignment();
+        let mut features = OwFeatures::default();
+        features.trees.push(super::super::world::OwTree {
+            pos: Vec2::new(36.0, 100.0),
+            kind: TreeKind::Broadleaf,
+            species: TreeSpecies::Oak,
+            height: 15.0,
+            s: 100.0,
+        });
+        features.trees.push(super::super::world::OwTree {
+            pos: Vec2::new(44.0, 100.0),
+            kind: TreeKind::Conifer,
+            species: TreeSpecies::ScotsPine,
+            height: 16.0,
+            s: 100.0,
+        });
+        features.water_lines.push(super::super::world::OwWaterLine {
+            source: "OpenStreetMap Overpass",
+            layer: "waterway",
+            points: vec![Vec2::new(18.0, 30.0), Vec2::new(18.0, 160.0)],
+            kind: WaterKind::Stream,
+            s: 100.0,
+            radius: 120.0,
+        });
+        let chunk = build_photo_chunk(
+            &alignment,
+            &features,
+            &mut dem,
+            &track,
+            0.0,
+            200.0,
+            Quality::Low,
+        );
+        assert_eq!(chunk.tree_count, 2, "both mapped trees placed");
+        assert!(chunk.broad.tri_count() >= 72, "oak has a layered crown");
+        assert!(chunk.conifer.tri_count() >= 52, "pine has needle pads");
+        assert!(
+            chunk.flowers.tri_count() >= 6,
+            "wildflowers are placed along the lineside"
+        );
+        assert!(
+            chunk.reeds.tri_count() >= 8,
+            "reeds are placed along the stream bank"
+        );
+    }
+
+    #[test]
     fn mapped_tree_is_upright_rooted_and_has_volume_both_ways() {
         let (alignment, track, mut dem, mut features) = sample_alignment();
         let p = Vec2::new(30.0, 60.0);
@@ -13447,6 +14316,7 @@ mod tests {
         features.trees.push(super::super::world::OwTree {
             pos: p,
             kind: TreeKind::Broadleaf,
+            species: super::super::corridor::TreeSpecies::Unknown,
             height: 12.0,
             s,
         });
@@ -13544,6 +14414,7 @@ mod tests {
         features.trees.push(super::super::world::OwTree {
             pos: Vec2::new(12.0, 50.0),
             kind: TreeKind::Broadleaf,
+            species: super::super::corridor::TreeSpecies::Unknown,
             height: 11.0,
             s: 50.0,
         });

@@ -609,15 +609,20 @@ fn shade_wood(u: f32, v: f32, seed: u32) -> Texel {
 }
 
 fn shade_bark(u: f32, v: f32, seed: u32) -> Texel {
-    let ridge = fbm2(u, v, 10, 2, 3, seed);
-    let fine = fbm2(u, v, 24, 4, 2, seed + 11);
-    let furrow = (1.0 - (ridge * 2.0 - 1.0).abs()).powf(1.6);
-    let base = 0.28 + 0.28 * furrow + 0.12 * (fine - 0.5);
-    let mut rgb = [base * 1.02, base * 0.94, base * 0.82];
-    let moss = smoothstep(0.60, 0.80, fbm(u, v, 5, 2, seed + 29));
-    rgb = mix3(rgb, [0.24, 0.31, 0.18], moss * 0.45);
+    // Vertical plate ridges with dark furrows between them, fine fibre,
+    // a few cracked plates and lichen/moss patches.
+    let ridge = fbm2(u, v, 7, 3, 3, seed);
+    let fine = fbm2(u, v, 36, 5, 2, seed + 11);
+    let furrow = smoothstep(0.36, 0.70, ridge);
+    let crack = smoothstep(0.74, 0.82, fbm2(u, v, 16, 4, 3, seed + 17));
+    let base = 0.22 + 0.34 * furrow + 0.11 * (fine - 0.5) - 0.12 * crack;
+    let mut rgb = [base * 1.04, base * 0.93, base * 0.79];
+    let warm = smoothstep(0.58, 0.82, fbm(u, v, 4, 2, seed + 23));
+    rgb = mix3(rgb, [0.42, 0.27, 0.15], warm * 0.20);
+    let moss = smoothstep(0.60, 0.82, fbm(u, v, 5, 2, seed + 29));
+    rgb = mix3(rgb, [0.25, 0.33, 0.17], moss * 0.42);
     let rough = (0.94 + 0.04 * (fine - 0.5)).clamp(0.75, 0.99);
-    let height = 0.20 + 0.65 * furrow + 0.12 * (fine - 0.5);
+    let height = 0.16 + 0.68 * furrow + 0.12 * (fine - 0.5) - 0.10 * crack;
     Texel::new(rgb, rough, height)
 }
 
@@ -980,91 +985,365 @@ pub fn generate_card(kind: &str, size: u32) -> Vec<u8> {
     let mut data = vec![0u8; n * n * 4];
     let seed = hash_name(kind);
     let mut rnd = |k: u32| hash3((k % 97) as i32, (k / 97) as i32, seed + 7);
+    // Draw one leaf, clipped to its own small pixel box.
+    let mut put_leaf =
+        |data: &mut [u8], cx: f32, cy: f32, len: f32, wid: f32, ang: f32, col: [f32; 3]| {
+            let r = len.max(wid) + 0.015;
+            let x0 = (((cx - r).max(0.0)) * size as f32).floor() as usize;
+            let x1 = (((cx + r).min(1.0)) * size as f32).ceil().min(size as f32) as usize;
+            let y0 = (((cy - r).max(0.0)) * size as f32).floor() as usize;
+            let y1 = (((cy + r).min(1.0)) * size as f32).ceil().min(size as f32) as usize;
+            for y in y0..y1.min(n) {
+                let py = (y as f32 + 0.5) / size as f32;
+                for x in x0..x1.min(n) {
+                    let px = (x as f32 + 0.5) / size as f32;
+                    if let Some((c, edge)) = leaf(px, py, cx, cy, len, wid, ang, col) {
+                        blend_pixel(data, y * n + x, c, edge * 0.97);
+                    }
+                }
+            }
+        };
+    // Draw one thin curved blade/stem, clipped to its own box.
+    let mut put_blade = |data: &mut [u8],
+                         x0: f32,
+                         y0: f32,
+                         x1: f32,
+                         y1: f32,
+                         bend: f32,
+                         width: f32,
+                         col: [f32; 3]| {
+        let bx = (x0 + x1) * 0.5 + bend;
+        let by = (y0 + y1) * 0.5;
+        let pad = width + 0.04;
+        let xa = (((x0.min(x1).min(bx) - pad).max(0.0)) * size as f32)
+            .floor()
+            .max(0.0) as usize;
+        let xb = (((x0.max(x1).max(bx) + pad).min(1.0)) * size as f32)
+            .ceil()
+            .min(size as f32) as usize;
+        let ya = (((y0.min(y1).min(by) - pad).max(0.0)) * size as f32)
+            .floor()
+            .max(0.0) as usize;
+        let yb = (((y0.max(y1).max(by) + pad).min(1.0)) * size as f32)
+            .ceil()
+            .min(size as f32) as usize;
+        for y in ya..yb.min(n) {
+            let py = (y as f32 + 0.5) / size as f32;
+            for x in xa..xb.min(n) {
+                let px = (x as f32 + 0.5) / size as f32;
+                if let Some((c, edge)) = blade(px, py, x0, y0, x1, y1, bend, width, col) {
+                    blend_pixel(data, y * n + x, c, edge * 0.95);
+                }
+            }
+        }
+    };
     match kind {
         "grass_card" => {
-            // A tuft of curved blades rising from the bottom edge.
+            // A dense tuft of curved blades rising from the bottom edge,
+            // with a few paler dry stalks and seed heads.
             for k in 0..120u32 {
                 let x0 = 0.16 + 0.68 * rnd(k * 4);
-                let h = 0.42 + 0.56 * rnd(k * 4 + 1);
+                let h = 0.38 + 0.60 * rnd(k * 4 + 1);
                 let lean = (rnd(k * 4 + 2) - 0.5) * 0.34;
                 let x1 = (x0 + lean).clamp(0.05, 0.95);
                 let bend = (rnd(k * 4 + 3) - 0.5) * 0.24;
-                let g = 0.34 + 0.28 * rnd(k * 4 + 1);
-                let col = [g * 0.68 + 0.05, g, g * 0.42];
-                let width = 0.011 + 0.013 * rnd(k + 211);
-                let x_min = ((x0.min(x1).min((x0 + x1) * 0.5 + bend) - 0.05) * size as f32)
-                    .floor()
-                    .max(0.0) as usize;
-                let x_max = ((x0.max(x1).max((x0 + x1) * 0.5 + bend) + 0.05) * size as f32)
-                    .ceil()
-                    .min(size as f32) as usize;
-                let y_min = ((1.0 - h - 0.06) * size as f32).floor().max(0.0) as usize;
-                for y in y_min..n {
-                    let py = (y as f32 + 0.5) / size as f32;
-                    for x in x_min..x_max.min(n) {
-                        let px = (x as f32 + 0.5) / size as f32;
-                        if let Some((c, edge)) =
-                            blade(px, py, x0, 1.02, x1, 1.0 - h, bend, width, col)
-                        {
-                            blend_pixel(&mut data, y * n + x, c, edge * 0.95);
-                        }
-                    }
+                let g = 0.30 + 0.30 * rnd(k * 4 + 1);
+                let dry = rnd(k + 301);
+                let col = if dry > 0.82 {
+                    [0.46 + 0.10 * g, 0.44 + 0.10 * g, 0.24 + 0.06 * g]
+                } else {
+                    [g * 0.70 + 0.04, g, g * 0.42]
+                };
+                let width = 0.010 + 0.012 * rnd(k + 211);
+                put_blade(&mut data, x0, 1.02, x1, 1.0 - h, bend, width, col);
+            }
+            for k in 0..10u32 {
+                let x0 = 0.24 + 0.52 * rnd(k * 3 + 700);
+                let h = 0.70 + 0.26 * rnd(k * 3 + 701);
+                let x1 = x0 + (rnd(k * 3 + 702) - 0.5) * 0.18;
+                put_blade(
+                    &mut data,
+                    x0,
+                    1.0,
+                    x1,
+                    1.0 - h,
+                    (rnd(k + 800) - 0.5) * 0.12,
+                    0.005,
+                    [0.50, 0.44, 0.27],
+                );
+                put_leaf(
+                    &mut data,
+                    x1,
+                    1.0 - h,
+                    0.036,
+                    0.013,
+                    1.2 + rnd(k + 810),
+                    [0.55, 0.46, 0.27],
+                );
+            }
+        }
+        "flower_card" => {
+            // A meadow clump: grass blades with wildflowers on upright
+            // stems (white cow parsley, yellow buttercups and a few poppies).
+            for k in 0..72u32 {
+                let x0 = 0.12 + 0.76 * rnd(k * 4 + 900);
+                let h = 0.24 + 0.46 * rnd(k * 4 + 901);
+                let lean = (rnd(k * 4 + 902) - 0.5) * 0.30;
+                let x1 = (x0 + lean).clamp(0.04, 0.96);
+                let bend = (rnd(k * 4 + 903) - 0.5) * 0.20;
+                let g = 0.32 + 0.24 * rnd(k + 940);
+                let col = [g * 0.72 + 0.03, g, g * 0.40];
+                put_blade(
+                    &mut data,
+                    x0,
+                    1.02,
+                    x1,
+                    1.0 - h,
+                    bend,
+                    0.009 + 0.010 * rnd(k + 950),
+                    col,
+                );
+            }
+            for k in 0..18u32 {
+                let x0 = 0.12 + 0.76 * rnd(k * 7 + 1000);
+                let h = 0.44 + 0.44 * rnd(k * 7 + 1001);
+                let lean = (rnd(k * 7 + 1002) - 0.5) * 0.22;
+                let x1 = (x0 + lean).clamp(0.08, 0.92);
+                let y1 = 1.0 - h;
+                put_blade(
+                    &mut data,
+                    x0,
+                    1.0,
+                    x1,
+                    y1,
+                    (rnd(k + 1003) - 0.5) * 0.10,
+                    0.0045,
+                    [0.24, 0.35, 0.16],
+                );
+                let kind = rnd(k + 1010);
+                let (petal, centre, petals, size) = if kind < 0.42 {
+                    ([0.88, 0.86, 0.76], [0.80, 0.66, 0.20], 6u32, 0.034)
+                } else if kind < 0.82 {
+                    ([0.90, 0.76, 0.16], [0.72, 0.52, 0.08], 5u32, 0.026)
+                } else {
+                    ([0.78, 0.16, 0.12], [0.20, 0.14, 0.10], 4u32, 0.030)
+                };
+                for p in 0..petals {
+                    let a = p as f32 / petals as f32 * std::f32::consts::TAU + rnd(k + 1020) * 0.8;
+                    let shade = 0.86 + 0.20 * rnd(k * 13 + p + 1030);
+                    put_leaf(
+                        &mut data,
+                        x1 + a.cos() * size * 0.55,
+                        y1 + a.sin() * size * 0.38,
+                        size,
+                        size * 0.48,
+                        a,
+                        [petal[0] * shade, petal[1] * shade, petal[2] * shade],
+                    );
+                }
+                put_leaf(&mut data, x1, y1, size * 0.32, size * 0.32, 0.0, centre);
+            }
+        }
+        "reed_card" => {
+            // Tall waterside reeds: narrow upright leaves and brown seed heads.
+            for k in 0..74u32 {
+                let x0 = 0.14 + 0.72 * rnd(k * 4 + 1100);
+                let h = 0.70 + 0.27 * rnd(k * 4 + 1101);
+                let lean = (rnd(k * 4 + 1102) - 0.5) * 0.20;
+                let x1 = (x0 + lean).clamp(0.05, 0.95);
+                let bend = (rnd(k * 4 + 1103) - 0.5) * 0.16;
+                let g = 0.30 + 0.20 * rnd(k + 1140);
+                let dry = rnd(k + 1150);
+                let col = if dry > 0.72 {
+                    [0.48, 0.44, 0.25]
+                } else {
+                    [g * 0.76, g, g * 0.40]
+                };
+                put_blade(
+                    &mut data,
+                    x0,
+                    1.02,
+                    x1,
+                    1.0 - h,
+                    bend,
+                    0.008 + 0.006 * rnd(k + 1160),
+                    col,
+                );
+            }
+            for k in 0..8u32 {
+                let x0 = 0.24 + 0.52 * rnd(k * 5 + 1200);
+                let h = 0.78 + 0.16 * rnd(k * 5 + 1201);
+                let x1 = x0 + (rnd(k * 5 + 1202) - 0.5) * 0.10;
+                let y1 = 1.0 - h;
+                put_blade(
+                    &mut data,
+                    x0,
+                    1.0,
+                    x1,
+                    y1,
+                    (rnd(k + 1203) - 0.5) * 0.08,
+                    0.005,
+                    [0.34, 0.38, 0.20],
+                );
+                for i in 0..7u32 {
+                    let f = i as f32 / 6.0;
+                    let shade = 0.80 + 0.30 * rnd(k * 11 + i + 1210);
+                    put_leaf(
+                        &mut data,
+                        x1 + (rnd(k * 17 + i + 1220) - 0.5) * 0.035,
+                        y1 + f * 0.12,
+                        0.070 - 0.020 * f,
+                        0.017,
+                        1.35 + (rnd(k + i + 1230) - 0.5) * 0.5,
+                        [0.44 * shade, 0.31 * shade, 0.16 * shade],
+                    );
                 }
             }
         }
         _ => {
-            // A rounded crown of overlapping leaves with small branch gaps.
             let conifer = kind == "foliage_conifer";
-            let count = if conifer { 64 } else { 46 };
-            for k in 0..count {
-                let t = k as f32 / count as f32;
-                // Scatter leaves in a rough disc so the card fills the quad.
-                let ang0 = rnd(k * 5) * std::f32::consts::TAU;
-                let rad = if conifer {
-                    t.sqrt() * 0.48
-                } else {
-                    0.10 + 0.36 * rnd(k * 5 + 1).sqrt()
-                };
-                let cx = 0.5 + ang0.cos() * rad;
-                let cy = 0.5 + ang0.sin() * rad * if conifer { 0.94 } else { 0.86 };
-                let len = if conifer {
-                    0.045
-                } else {
-                    0.085 + 0.070 * rnd(k * 5 + 2)
-                };
-                let wid = if conifer {
-                    0.014
-                } else {
-                    0.045 + 0.030 * rnd(k * 5 + 3)
-                };
-                let ang = if conifer {
-                    ang0 + 0.9 + (rnd(k * 5 + 4) - 0.5) * 0.9
-                } else {
-                    ang0 + (rnd(k * 5 + 4) - 0.5) * 1.8
-                };
-                let g = if conifer {
-                    0.28 + 0.16 * rnd(k + 401)
-                } else {
-                    0.34 + 0.22 * rnd(k + 401)
-                };
-                let col = if conifer {
-                    [g * 0.60, g * 0.92, g * 0.56]
-                } else {
-                    [g * 0.72 + 0.06 * rnd(k + 503), g, g * 0.46]
-                };
-                let r = len.max(wid) + 0.02;
-                let x0 = (((cx - r).max(0.0)) * size as f32).floor() as usize;
-                let x1 = (((cx + r).min(1.0)) * size as f32).ceil().min(size as f32) as usize;
-                let y0 = (((cy - r).max(0.0)) * size as f32).floor() as usize;
-                let y1 = (((cy + r).min(1.0)) * size as f32).ceil().min(size as f32) as usize;
-                for y in y0..y1.min(n) {
-                    let py = (y as f32 + 0.5) / size as f32;
-                    for x in x0..x1.min(n) {
-                        let px = (x as f32 + 0.5) / size as f32;
-                        if let Some((c, edge)) = leaf(px, py, cx, cy, len, wid, ang, col) {
-                            blend_pixel(&mut data, y * n + x, c, edge * 0.97);
-                        }
+            // A branch spray: a twig lines the card and leaves or needles
+            // cluster along its side shoots. Many small leaves with gaps and
+            // colour depth read as real foliage up close and at distance.
+            if conifer {
+                // Central twig.
+                put_blade(
+                    &mut data,
+                    0.5,
+                    0.99,
+                    0.5,
+                    0.08,
+                    0.01,
+                    0.009,
+                    [0.25, 0.19, 0.12],
+                );
+                let sprays = 16u32;
+                for s in 0..sprays {
+                    let t = (s as f32 + 0.5) / sprays as f32;
+                    let side = if s % 2 == 0 { 1.0 } else { -1.0 };
+                    let y0 = 0.92 - t * 0.78;
+                    let sz = (1.0 - t * 0.72).max(0.22);
+                    let len = (0.32 + 0.16 * rnd(s * 3 + 1300)) * sz;
+                    let rise = 0.10 + 0.10 * rnd(s * 3 + 1301);
+                    let x1 = (0.5 + side * len).clamp(0.07, 0.93);
+                    let y1 = (y0 + rise).clamp(0.06, 0.94);
+                    let x0 = 0.5 + (rnd(s * 3 + 1302) - 0.5) * 0.03;
+                    put_blade(
+                        &mut data,
+                        x0,
+                        y0,
+                        x1,
+                        y1,
+                        side * 0.03,
+                        0.0065,
+                        [0.26, 0.22, 0.12],
+                    );
+                    let dx = x1 - x0;
+                    let dy = y1 - y0;
+                    let dl = (dx * dx + dy * dy).sqrt().max(0.0001);
+                    let (ux, uy) = (dx / dl, dy / dl);
+                    let needles = 26u32;
+                    for n in 0..needles {
+                        let f = 0.06 + 0.94 * n as f32 / needles as f32;
+                        let bx = x0 + dx * f;
+                        let by = y0 + dy * f;
+                        let dir = if n % 2 == 0 { 1.0 } else { -1.0 };
+                        let ang = (uy.atan2(ux)) + dir * (0.55 + 0.55 * rnd(s * 37 + n + 1310));
+                        let nlen = (0.045 + 0.042 * rnd(s * 41 + n + 1320)) * (0.65 + 0.55 * sz);
+                        let nwid = 0.006 + 0.004 * rnd(s * 43 + n + 1330);
+                        let g = 0.24 + 0.20 * rnd(s * 47 + n + 1340);
+                        let col = [g * 0.62, g, g * 0.58];
+                        put_leaf(
+                            &mut data,
+                            bx + ang.cos() * nlen * 0.55,
+                            by + ang.sin() * nlen * 0.55,
+                            nlen,
+                            nwid,
+                            ang,
+                            col,
+                        );
                     }
+                }
+                // Short needles along the top of the twig.
+                for n in 0..36u32 {
+                    let t = n as f32 / 36.0;
+                    let y = 0.94 - t * 0.84;
+                    let side = if n % 2 == 0 { 1.0 } else { -1.0 };
+                    let ang = side * (0.55 + 0.5 * rnd(n + 1350));
+                    let g = 0.26 + 0.17 * rnd(n + 1360);
+                    put_leaf(
+                        &mut data,
+                        0.5 + ang.cos() * 0.035,
+                        y + ang.sin() * 0.035,
+                        0.058,
+                        0.007,
+                        ang,
+                        [g * 0.62, g, g * 0.58],
+                    );
+                }
+            } else {
+                // Twig skeleton with a fan of side shoots.
+                put_blade(
+                    &mut data,
+                    0.5,
+                    1.0,
+                    0.5,
+                    0.06,
+                    0.02,
+                    0.011,
+                    [0.26, 0.18, 0.10],
+                );
+                let branches = 8u32;
+                for b in 0..branches {
+                    let t = (b as f32 + 0.4) / branches as f32;
+                    let side = if b % 2 == 0 { 1.0 } else { -1.0 };
+                    let y0 = 0.95 - t * 0.78;
+                    let sz = (1.0 - t * 0.55).max(0.35);
+                    let len = (0.36 + 0.12 * rnd(b * 3 + 1400)) * sz;
+                    let x1 = (0.5 + side * len).clamp(0.06, 0.94);
+                    let y1 = (y0 - 0.06 - 0.20 * rnd(b * 3 + 1401)).clamp(0.04, 0.94);
+                    let x0 = 0.5 + (rnd(b * 3 + 1402) - 0.5) * 0.04;
+                    put_blade(
+                        &mut data,
+                        x0,
+                        y0,
+                        x1,
+                        y1,
+                        side * 0.045,
+                        0.0065,
+                        [0.30, 0.21, 0.12],
+                    );
+                    let leaves = 17u32;
+                    for l in 0..leaves {
+                        let f = 0.08 + 0.92 * l as f32 / leaves as f32;
+                        let bx = x0 + (x1 - x0) * f + (rnd(b * 53 + l + 1410) - 0.5) * 0.09;
+                        let by = y0 + (y1 - y0) * f + (rnd(b * 59 + l + 1411) - 0.5) * 0.09;
+                        let ang = rnd(b * 61 + l + 1420) * std::f32::consts::TAU;
+                        let len = (0.060 + 0.050 * rnd(b * 67 + l + 1430)) * (0.72 + 0.42 * sz);
+                        let wid = len * (0.34 + 0.16 * rnd(b * 71 + l + 1440));
+                        let g = 0.28 + 0.22 * rnd(b * 73 + l + 1450);
+                        let tint_r = 0.70 + 0.18 * rnd(b * 79 + l + 1460);
+                        let col = [g * tint_r + 0.025, g, g * (0.40 + 0.12 * rnd(l + 1470))];
+                        put_leaf(&mut data, bx, by, len, wid, ang, col);
+                    }
+                }
+                // Leaves near the twig base to close the centre.
+                for l in 0..26u32 {
+                    let a = rnd(l + 1500) * std::f32::consts::TAU;
+                    let r = 0.04 + 0.13 * rnd(l + 1501);
+                    let cx = 0.5 + a.cos() * r;
+                    let cy = 0.55 + a.sin() * r * 1.5;
+                    let len = 0.060 + 0.045 * rnd(l + 1502);
+                    let g = 0.28 + 0.20 * rnd(l + 1503);
+                    put_leaf(
+                        &mut data,
+                        cx,
+                        cy,
+                        len,
+                        len * 0.42,
+                        a + 0.7,
+                        [g * 0.78 + 0.02, g, g * 0.44],
+                    );
                 }
             }
         }
@@ -1151,7 +1430,13 @@ mod tests {
 
     #[test]
     fn cards_have_transparent_corners_and_opaque_middle() {
-        for kind in ["foliage_broad", "foliage_conifer", "grass_card"] {
+        for kind in [
+            "foliage_broad",
+            "foliage_conifer",
+            "grass_card",
+            "flower_card",
+            "reed_card",
+        ] {
             let data = generate_card(kind, 64);
             assert_eq!(data.len(), 64 * 64 * 4);
             let alpha_at = |x: usize, y: usize| data[(y * 64 + x) * 4 + 3];
