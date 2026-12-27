@@ -1,6 +1,6 @@
 [package]
 name = "linux-trainsim"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.97.1"
 description = "Open World Train Sim: a Linux train simulator in Rust and Bevy, with OpenRails routes and an Open World built from open map data"
