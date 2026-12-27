@@ -10196,7 +10196,7 @@ mod stream_tests {
             id: 2,
             points: vec![
                 to_latlon(centre - right * 35.0),
-                to_latlon(centre + right * 35.0),
+                to_latlon(centre + right * 25.0),
             ],
             kind: RoadKind::Residential,
             name: "Test Road".into(),
