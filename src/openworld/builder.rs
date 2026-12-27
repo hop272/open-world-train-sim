@@ -289,6 +289,64 @@ impl PhotoMesh {
         self.quad([p[0], p[3], p[7], p[4]], side, colour);
     }
 
+    /// Sloped rectangular bar from `a` to `b`, where `a` and `b` are the
+    /// bottom centre line. The top and bottom edges follow the line between
+    /// the two endpoints, so rails, fences and walls sit on the ground along
+    /// the whole span instead of staying level between posts.
+    pub fn bar(&mut self, a: Vec3, b: Vec3, half_w: f32, half_h: f32, tile: f32, colour: [f32; 4]) {
+        let d = Vec2::new(b.x - a.x, b.z - a.z);
+        let len = d.length();
+        if len < 1e-4 || half_w <= 0.0 || half_h <= 0.0 {
+            return;
+        }
+        let dx = d.x / len;
+        let dz = d.y / len;
+        let dir = Vec3::new(dx, 0.0, dz);
+        let right = Vec3::new(dz, 0.0, -dx);
+        let r = right * half_w;
+        let up = Vec3::Y * (2.0 * half_h);
+        let al = a - r;
+        let ar = a + r;
+        let bl = b - r;
+        let br = b + r;
+        let atl = al + up;
+        let atr = ar + up;
+        let btl = bl + up;
+        let btr = br + up;
+        let t = tile.max(0.05);
+        let top_uv = [
+            Vec2::new(0.0, 0.0),
+            Vec2::new(len / t, 0.0),
+            Vec2::new(len / t, (2.0 * half_w) / t),
+            Vec2::new(0.0, (2.0 * half_w) / t),
+        ];
+        let side_uv = [
+            Vec2::new(0.0, 0.0),
+            Vec2::new(0.0, (2.0 * half_h) / t),
+            Vec2::new(len / t, (2.0 * half_h) / t),
+            Vec2::new(len / t, 0.0),
+        ];
+        let cap_uv = [
+            Vec2::ZERO,
+            Vec2::new(0.0, (2.0 * half_h) / t),
+            Vec2::new((2.0 * half_w) / t, (2.0 * half_h) / t),
+            Vec2::new((2.0 * half_w) / t, 0.0),
+        ];
+        self.quad_n([atl, btl, btr, atr], top_uv, Vec3::Y, colour);
+        self.quad_n([ar, br, bl, al], top_uv, Vec3::NEG_Y, colour);
+        self.quad_n([ar, atr, btr, br], side_uv, right, colour);
+        self.quad_n([al, bl, btl, atl], side_uv, -right, colour);
+        self.quad_n([al, atl, atr, ar], cap_uv, -dir, colour);
+        self.quad_n([br, btr, btl, bl], cap_uv, dir, colour);
+        let mut lo = Vec3::splat(f32::INFINITY);
+        let mut hi = Vec3::splat(f32::NEG_INFINITY);
+        for q in [al, ar, bl, br, atl, atr, btl, btr] {
+            lo = lo.min(q);
+            hi = hi.max(q);
+        }
+        self.boxes.push((lo, hi));
+    }
+
     pub fn append(&mut self, other: &PhotoMesh) {
         let base = self.positions.len() as u32;
         self.positions.extend_from_slice(&other.positions);
@@ -3823,6 +3881,10 @@ fn platform_y(alignment: &Alignment, track: &TrackPath, p: Vec2) -> f32 {
     track.rail_top(s).y
 }
 
+/// Height of the platform surface above the top of the rail, matching the
+/// British standard platform height so rolling stock floor and platform line
+/// up and there is no slot under the platform edge.
+const PLATFORM_TOP_ABOVE_RAIL_M: f32 = 0.9;
 const PLATFORM_DEFAULT_WIDTH_M: f32 = 3.4;
 const PLATFORM_MIN_WIDTH_M: f32 = 0.9;
 const PLATFORM_MAX_WIDTH_M: f32 = 6.0;
@@ -4168,6 +4230,7 @@ fn mapped_platform_strip(
     Some((side, inner, outer, s_min, s_max))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_platforms(
     chunk: &mut PhotoChunk,
     alignment: &Alignment,
@@ -4176,6 +4239,8 @@ fn build_platforms(
     track: &TrackPath,
     s0: f32,
     s1: f32,
+    pads: &[BuildingPad],
+    waters: &[WaterBed],
 ) {
     let in_chunk = |s: f32, radius: f32| s + radius >= s0 - 1.0 && s - radius <= s1 + 1.0;
     let other_rails = rails_off_driven_line(alignment, &features.rails);
@@ -4210,6 +4275,8 @@ fn build_platforms(
                 side,
                 inner,
                 outer,
+                pads,
+                waters,
             );
         }
     }
@@ -4231,6 +4298,8 @@ fn emit_generated_platform(
     side: f32,
     inner: f32,
     outer: f32,
+    pads: &[BuildingPad],
+    waters: &[WaterBed],
 ) {
     let step = 2.0f32;
     let n = (((s_hi - s_lo) / step).ceil() as usize).max(1);
@@ -4255,9 +4324,10 @@ fn emit_generated_platform(
         )
         .unwrap_or(outer);
         let po = c + r * outer_here;
-        let y = smp.position.y;
+        let y = smp.position.y + PLATFORM_TOP_ABOVE_RAIL_M;
         let shift = frame_shift(alignment, track, sf);
-        let foot = terrain_height(alignment, dem, po - shift).min(y - 0.25);
+        let foot =
+            ground_surface(alignment, dem, &features.rails, pads, waters, po, shift).min(y - 0.25);
         rings.push((pi, po, y, foot, s));
     }
     for pair in rings.windows(2) {
@@ -4391,6 +4461,7 @@ fn other_track_on_side(
 /// station building exists, and a name board. The name is spawned as world
 /// text through `station_labels`.
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn build_stations(
     chunk: &mut PhotoChunk,
     alignment: &Alignment,
@@ -4399,6 +4470,8 @@ fn build_stations(
     track: &TrackPath,
     s0: f32,
     s1: f32,
+    pads: &[BuildingPad],
+    waters: &[WaterBed],
 ) {
     let in_chunk = |s: f32, radius: f32| s + radius >= s0 - 1.0 && s - radius <= s1 + 1.0;
     let other_rails = rails_off_driven_line(alignment, &features.rails);
@@ -4490,6 +4563,8 @@ fn build_stations(
                     side,
                     strip_inner,
                     strip_outer,
+                    pads,
+                    waters,
                 );
             }
             if other_track_on_side(alignment, features, track, s_center, -side) {
@@ -4517,6 +4592,8 @@ fn build_stations(
                         -side,
                         strip_inner,
                         strip_outer,
+                        pads,
+                        waters,
                     );
                 }
             }
@@ -4575,7 +4652,8 @@ fn build_stations(
                 let cc = Vec2::new(sm.position.x, sm.position.z);
                 let cp = cc + rr * side * out_off;
                 let top = sm.position.y + 3.35;
-                let foot = terrain_height(alignment, dem, cp - shift).min(top - 1.0);
+                let foot = ground_surface(alignment, dem, &features.rails, pads, waters, cp, shift)
+                    .min(top - 1.0);
                 chunk.solid(Surface::MastSteel).box_yaw(
                     Vec3::new(cp.x, (top + foot) * 0.5, cp.y),
                     Vec3::new(0.11, (top - foot) * 0.5, 0.11),
@@ -4613,7 +4691,17 @@ fn build_stations(
             .collect();
             let ground = outline
                 .iter()
-                .map(|p| terrain_height(alignment, dem, *p))
+                .map(|p| {
+                    ground_surface(
+                        alignment,
+                        dem,
+                        &features.rails,
+                        pads,
+                        waters,
+                        *p + shift,
+                        shift,
+                    )
+                })
                 .fold(f32::NEG_INFINITY, f32::max);
             let building = super::world::OwBuilding {
                 outline,
@@ -4638,7 +4726,7 @@ fn build_stations(
         // Name board on the platform, with letters built as small quads so
         // the station name is readable in world space from both sides.
         let board_center = platform_pos + right * side * 0.6;
-        let board_y = smp.position.y + 2.1;
+        let board_y = smp.position.y + PLATFORM_TOP_ABOVE_RAIL_M + 2.2;
         let chars: Vec<char> = st.name.chars().take(32).collect();
         let px = 0.16f32;
         let text_w = ((chars.len() * 6).saturating_sub(1)) as f32 * px;
@@ -4691,7 +4779,8 @@ fn build_stations(
             }
         }
         for ps in [p0, p1] {
-            let foot = terrain_height(alignment, dem, ps - shift).min(board_y);
+            let foot = ground_surface(alignment, dem, &features.rails, pads, waters, ps, shift)
+                .min(board_y);
             chunk.solid(Surface::MastSteel).box_yaw(
                 Vec3::new(ps.x, (board_y + foot) * 0.5, ps.y),
                 Vec3::new(0.06, (board_y - foot) * 0.5, 0.06),
@@ -5037,6 +5126,46 @@ fn building_clears_tracks(
             return false;
         }
     }
+    true
+}
+
+/// True when no at-grade road centre line runs through the building
+/// footprint. A road that cuts through a mapped house would pass through its
+/// walls, so that conflicting footprint is not built. Bridges and tunnels keep
+/// their own level and are skipped here.
+fn building_clears_roads(
+    alignment: &Alignment,
+    track: &TrackPath,
+    features: &OwFeatures,
+    outline: &[Vec2],
+    shift: Vec2,
+) -> bool {
+    for road in &features.roads {
+        if !super::world::os_source_allowed(road.source)
+            || road.bridge
+            || road.tunnel
+            || road.points.len() < 2
+        {
+            continue;
+        }
+        let rs = frame_shift(alignment, track, road.s);
+        for w in road.points.windows(2) {
+            let a = w[0] + rs;
+            let b = w[1] + rs;
+            let len = a.distance(b);
+            if len < 1e-3 {
+                continue;
+            }
+            let steps = (len / 1.0).ceil().max(1.0) as usize;
+            for k in 0..=steps {
+                let p = a + (b - a) * (k as f32 / steps as f32);
+                if point_in_poly(p, outline) {
+                    return false;
+                }
+            }
+        }
+    }
+    let _ = shift;
     true
 }
 
@@ -6333,7 +6462,7 @@ fn build_road_bed(
     let crossing = road.crossing.clone();
     if let Some(_cr) = &crossing {
         for (i, p) in q.iter().enumerate() {
-            y[i] = road_profile_y(alignment, dem, &[], &[], road, shift, *p + shift);
+            y[i] = road_profile_y(alignment, dem, rails, &[], waters, road, shift, *p + shift);
         }
     } else if road.bridge {
         // A bridge keeps its approach level across the span and leaves the
@@ -6592,13 +6721,14 @@ fn road_paint_strip(
 pub(crate) fn road_profile_y(
     alignment: &Alignment,
     dem: &mut DemCache,
+    rails: &[super::world::OwRail],
     pads: &[BuildingPad],
     waters: &[WaterBed],
     road: &OwRoad,
     shift: Vec2,
     p: Vec2,
 ) -> f32 {
-    let ground = ground_surface(alignment, dem, &[], pads, waters, p, shift);
+    let ground = ground_surface(alignment, dem, rails, pads, waters, p, shift);
     let Some(cr) = &road.crossing else {
         let lift = if road.bridge {
             0.35
@@ -6679,7 +6809,16 @@ fn build_roads(
                 .iter()
                 .map(|p| {
                     if crossing_y {
-                        road_profile_y(alignment, dem, pads, waters, road, shift, *p)
+                        road_profile_y(
+                            alignment,
+                            dem,
+                            &features.rails,
+                            pads,
+                            waters,
+                            road,
+                            shift,
+                            *p,
+                        )
                     } else {
                         ground_surface_plain(
                             alignment,
@@ -6966,10 +7105,30 @@ fn build_roads(
             if owns_s(cr.s, s0, s1, alignment.length_m) {
                 match cr.kind {
                     RoadCrossingKind::Over => build_road_bridge(
-                        chunk, alignment, dem, track, road, cr, &pts, shift, &pads, &waters,
+                        chunk,
+                        alignment,
+                        dem,
+                        track,
+                        &features.rails,
+                        road,
+                        cr,
+                        &pts,
+                        shift,
+                        &pads,
+                        &waters,
                     ),
                     RoadCrossingKind::Under => build_road_underpass(
-                        chunk, alignment, dem, track, road, cr, &pts, shift, &pads, &waters,
+                        chunk,
+                        alignment,
+                        dem,
+                        track,
+                        &features.rails,
+                        road,
+                        cr,
+                        &pts,
+                        shift,
+                        &pads,
+                        &waters,
                     ),
                     RoadCrossingKind::AtGrade => {}
                 }
@@ -7064,6 +7223,7 @@ fn build_road_bridge(
     alignment: &Alignment,
     dem: &mut DemCache,
     _track: &TrackPath,
+    rails: &[super::world::OwRail],
     road: &OwRoad,
     cr: &RoadCrossing,
     pts: &[Vec2],
@@ -7208,7 +7368,7 @@ fn build_road_bridge(
     let yaw = dir.x.atan2(dir.y);
     for sign in [-1.0f32, 1.0] {
         let ap = center + dir * (sign * cr.half_span_m);
-        let g = ground_surface(alignment, dem, &[], pads, waters, ap, shift);
+        let g = ground_surface(alignment, dem, rails, pads, waters, ap, shift);
         let top = deck_top - slab;
         let bottom = (g - 0.8).min(top - 0.6);
         chunk.solid(Surface::Concrete).box_yaw(
@@ -7229,6 +7389,7 @@ fn build_road_underpass(
     alignment: &Alignment,
     dem: &mut DemCache,
     track: &TrackPath,
+    rails: &[super::world::OwRail],
     road: &OwRoad,
     cr: &RoadCrossing,
     pts: &[Vec2],
@@ -7343,7 +7504,7 @@ fn build_road_underpass(
     let yaw = dir.x.atan2(dir.y);
     for sign in [-1.0f32, 1.0] {
         let ap = center + dir * (sign * cr.half_span_m);
-        let g = ground_surface(alignment, dem, &[], pads, waters, ap, shift);
+        let g = ground_surface(alignment, dem, rails, pads, waters, ap, shift);
         let top = (cr.rail_y - clearance::TRACK_BED_DEPTH_M)
             .max(g + 0.3)
             .max(ceiling + 0.3);
@@ -7642,6 +7803,8 @@ fn build_street_furniture(
                 continue;
             }
             let mid = (a + c) * 0.5;
+            let dir = seg / len;
+            let yaw = dir.x.atan2(dir.y);
             let (cs, cd) = nearest_sd(alignment, mid);
             if cs < s0 - 1.0
                 || cs > s1 + 1.0
@@ -7651,45 +7814,41 @@ fn build_street_furniture(
             {
                 continue;
             }
-            let dir = seg / len;
-            let yaw = dir.x.atan2(dir.y);
-            let ga = ground_surface(alignment, dem, &features.rails, pads, waters, a, shift);
-            let gc = ground_surface(alignment, dem, &features.rails, pads, waters, c, shift);
-            let gm = (ga + gc) * 0.5;
             segs_left -= 1;
             match b.kind {
                 BarrierKind::Fence => {
-                    // Posts stand only on dry ground; the rails break at the
-                    // water and carry on on the far bank.
+                    // Sample the ground at every post, not along the chord
+                    // between the segment ends, so a long fence on a curve or
+                    // a hump neither floats over a dip nor sinks into a rise.
+                    // Posts and rails stand only on dry ground; they break at
+                    // still water and carry on on the far bank.
                     let posts = (len / 2.5).ceil().max(1.0) as usize;
                     let mut prev: Option<(Vec2, f32)> = None;
                     for k in 0..=posts {
                         let f = k as f32 / posts as f32;
                         let q = a + seg * f;
-                        let g = ga + (gc - ga) * f;
                         if in_still_water(waters, q) {
                             prev = None;
                             continue;
                         }
+                        let g =
+                            ground_surface(alignment, dem, &features.rails, pads, waters, q, shift);
                         chunk.solid(Surface::Bark).box_yaw(
-                            Vec3::new(q.x, g + 0.6, q.y),
-                            Vec3::new(0.05, 0.6, 0.05),
+                            Vec3::new(q.x, g + 0.55, q.y),
+                            Vec3::new(0.05, 0.65, 0.05),
                             yaw,
                             1.0,
                             [0.62, 0.52, 0.40, 1.0],
                         );
                         if let Some((pq, pg)) = prev {
                             let d = q - pq;
-                            let l = d.length();
-                            if l > 0.05 {
-                                let m = (pq + q) * 0.5;
-                                let mg = (pg + g) * 0.5;
-                                let y2 = d.x.atan2(d.y);
+                            if d.length() > 0.05 {
                                 for h in [0.45f32, 0.95] {
-                                    chunk.solid(Surface::Bark).box_yaw(
-                                        Vec3::new(m.x, mg + h, m.y),
-                                        Vec3::new(0.025, 0.05, l * 0.5),
-                                        y2,
+                                    chunk.solid(Surface::Bark).bar(
+                                        Vec3::new(pq.x, pg + h - 0.025, pq.y),
+                                        Vec3::new(q.x, g + h - 0.025, q.y),
+                                        0.025,
+                                        0.025,
                                         1.0,
                                         [0.66, 0.56, 0.44, 1.0],
                                     );
@@ -7700,35 +7859,34 @@ fn build_street_furniture(
                     }
                 }
                 BarrierKind::GuardRail => {
-                    // Posts stand only on dry ground; the rail breaks at the
-                    // water and carries on on the far bank.
+                    // Same rule as fences: each post takes the real ground
+                    // height and the rail is a sloped bar between posts.
                     let posts = (len / 2.5).ceil().max(1.0) as usize;
                     let mut prev: Option<(Vec2, f32)> = None;
                     for k in 0..=posts {
                         let f = k as f32 / posts as f32;
                         let q = a + seg * f;
-                        let g = ga + (gc - ga) * f;
                         if in_still_water(waters, q) {
                             prev = None;
                             continue;
                         }
+                        let g =
+                            ground_surface(alignment, dem, &features.rails, pads, waters, q, shift);
                         chunk.solid(Surface::Concrete).box_yaw(
-                            Vec3::new(q.x, g + 0.35, q.y),
-                            Vec3::new(0.05, 0.35, 0.05),
+                            Vec3::new(q.x, g + 0.30, q.y),
+                            Vec3::new(0.05, 0.40, 0.05),
                             yaw,
                             1.0,
                             lamp_steel,
                         );
                         if let Some((pq, pg)) = prev {
                             let d = q - pq;
-                            let l = d.length();
-                            if l > 0.05 {
-                                let m = (pq + q) * 0.5;
-                                let mg = (pg + g) * 0.5;
-                                chunk.solid(Surface::Concrete).box_yaw(
-                                    Vec3::new(m.x, mg + 0.62, m.y),
-                                    Vec3::new(0.04, 0.14, l * 0.5),
-                                    d.x.atan2(d.y),
+                            if d.length() > 0.05 {
+                                chunk.solid(Surface::Concrete).bar(
+                                    Vec3::new(pq.x, pg + 0.48, pq.y),
+                                    Vec3::new(q.x, g + 0.48, q.y),
+                                    0.04,
+                                    0.14,
                                     1.0,
                                     [0.26, 0.28, 0.30, 1.0],
                                 );
@@ -7745,10 +7903,20 @@ fn build_street_furniture(
                     } else {
                         (1.15f32, 0.24f32, Surface::BrickRed, WHITE)
                     };
-                    let n = (len / 6.0).ceil().max(1.0) as usize;
+                    // Short pieces with sloped tops and bottoms: each piece
+                    // spans real ground heights at its own ends, with its
+                    // foot buried a little and its coping following the top.
+                    let n = (len / 2.5).ceil().max(1.0) as usize;
                     for k in 0..n {
                         let p0 = a + seg * (k as f32 / n as f32);
                         let p1 = a + seg * ((k + 1) as f32 / n as f32);
+                        let pm = (p0 + p1) * 0.5;
+                        if in_still_water(waters, p0)
+                            || in_still_water(waters, p1)
+                            || in_still_water(waters, pm)
+                        {
+                            continue;
+                        }
                         let g0 = ground_surface(
                             alignment,
                             dem,
@@ -7767,30 +7935,23 @@ fn build_street_furniture(
                             p1,
                             shift,
                         );
-                        let pm = (p0 + p1) * 0.5;
-                        if in_still_water(waters, p0)
-                            || in_still_water(waters, p1)
-                            || in_still_water(waters, pm)
-                        {
-                            continue;
-                        }
-                        let g = (g0 + g1) * 0.5;
-                        let l2 = p0.distance(p1).max(0.05);
-                        let d2 = (p1 - p0) / l2;
-                        let y2 = d2.x.atan2(d2.y);
-                        chunk.solid(mat).box_yaw(
-                            Vec3::new(pm.x, g + h * 0.5 - 0.15, pm.y),
-                            Vec3::new(thick, h * 0.5 + 0.15, l2 * 0.5),
-                            y2,
+                        let bury = 0.25f32;
+                        chunk.solid(mat).bar(
+                            Vec3::new(p0.x, g0 - bury, p0.y),
+                            Vec3::new(p1.x, g1 - bury, p1.y),
+                            thick * 0.5,
+                            (h + bury) * 0.5,
                             1.0,
                             col,
                         );
-                        chunk.solid(mat).box_yaw(
-                            Vec3::new(pm.x, g + h - 0.15 + 0.04, pm.y),
-                            Vec3::new(thick + 0.06, 0.05, l2 * 0.5 + 0.02),
-                            y2,
+                        let cap = [col[0] * 0.92, col[1] * 0.92, col[2] * 0.92, 1.0];
+                        chunk.solid(mat).bar(
+                            Vec3::new(p0.x, g0 + h - 0.02, p0.y),
+                            Vec3::new(p1.x, g1 + h - 0.02, p1.y),
+                            thick * 0.5 + 0.03,
+                            0.05,
                             1.0,
-                            [col[0] * 0.92, col[1] * 0.92, col[2] * 0.92, 1.0],
+                            cap,
                         );
                     }
                 }
@@ -10066,6 +10227,9 @@ pub fn build_photo_chunk(
         if !building_clears_tracks(alignment, features, &outline, shift) {
             continue;
         }
+        if !building_clears_roads(alignment, track, features, &outline, shift) {
+            continue;
+        }
         let (g_min, g_max) = footprint_finished_ground_range(
             alignment,
             dem,
@@ -10162,8 +10326,12 @@ pub fn build_photo_chunk(
             }
         );
     }
-    build_platforms(&mut chunk, alignment, features, dem, track, s0, s1);
-    build_stations(&mut chunk, alignment, features, dem, track, s0, s1);
+    build_platforms(
+        &mut chunk, alignment, features, dem, track, s0, s1, &pads, &waters,
+    );
+    build_stations(
+        &mut chunk, alignment, features, dem, track, s0, s1, &pads, &waters,
+    );
     if !proof_hidden("buildings") {
         for ((b, pad), g_min) in chunk_buildings
             .iter()
@@ -12826,7 +12994,7 @@ mod tests {
     }
 
     #[test]
-    fn platform_top_sits_at_rail_top() {
+    fn platform_top_sits_above_rail_top() {
         let (alignment, track, mut dem, mut features) = sample_alignment();
         features.platforms.push(super::super::world::OwPlatform {
             source: "OpenStreetMap Overpass",
@@ -12863,9 +13031,43 @@ mod tests {
             .map(|p| p[1])
             .fold(f32::NEG_INFINITY, f32::max);
         assert!(
-            (top - rail_top).abs() < 0.01,
-            "platform top {top} vs rail top {rail_top}"
+            (top - (rail_top + PLATFORM_TOP_ABOVE_RAIL_M)).abs() < 0.01,
+            "platform top {top} vs rail top {rail_top}, expected {} above rail",
+            PLATFORM_TOP_ABOVE_RAIL_M
         );
+        // Every platform wall runs well below the rail top to the ground
+        // under its outer edge, so no platform stands on a gap.
+        let lowest = platform
+            .positions
+            .iter()
+            .map(|p| p[1])
+            .fold(f32::INFINITY, f32::min);
+        assert!(
+            lowest < rail_top - 0.25,
+            "platform foot {lowest} does not reach the ground below rail top {rail_top}"
+        );
+    }
+
+    #[test]
+    fn sloped_bar_follows_ground_at_both_ends() {
+        let mut mesh = PhotoMesh::default();
+        let a = Vec3::new(0.0, 1.0, 0.0);
+        let b = Vec3::new(10.0, 3.0, 0.0);
+        mesh.bar(a, b, 0.1, 0.5, 1.0, WHITE);
+        let mut near_a = (f32::INFINITY, f32::NEG_INFINITY);
+        let mut near_b = (f32::INFINITY, f32::NEG_INFINITY);
+        for q in &mesh.positions {
+            if (q[0] - a.x).abs() < 0.01 {
+                near_a.0 = near_a.0.min(q[1]);
+                near_a.1 = near_a.1.max(q[1]);
+            }
+            if (q[0] - b.x).abs() < 0.01 {
+                near_b.0 = near_b.0.min(q[1]);
+                near_b.1 = near_b.1.max(q[1]);
+            }
+        }
+        assert!((near_a.0 - 1.0).abs() < 1e-4 && (near_a.1 - 2.0).abs() < 1e-4);
+        assert!((near_b.0 - 3.0).abs() < 1e-4 && (near_b.1 - 4.0).abs() < 1e-4);
     }
 
     fn curved_alignment(radius: f32, length: f32) -> (Alignment, TrackPath) {
