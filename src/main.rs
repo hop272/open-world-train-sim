@@ -522,7 +522,6 @@ fn main() {
         .add_plugins(MaterialPlugin::<terrain_overlay::TerrainMaterial>::default())
         .add_plugins(bevy_slippy_tiles::SlippyTilesPlugin)
         .insert_resource(openworld::tiles::slippy_settings())
-        .init_asset_loader::<openworld::textures::JpegLoader>()
         .add_plugins((
             MaterialPlugin::<openworld::materials::OwGroundMaterial>::default(),
             MaterialPlugin::<openworld::materials::OwFoliageMaterial>::default(),

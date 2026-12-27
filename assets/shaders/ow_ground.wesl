@@ -383,6 +383,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         + vnoise(world * vec2<f32>(21.0, 18.0) + vec2<f32>(4.0, 9.0)) * 0.4;
     albedo *= 0.78 + blades * 0.44;
     rough += (macro2 - 0.5) * 0.08 + scrub_amt * 0.05;
+    // Near-camera grass clumps: tuft-sized colour patches fade out well
+    // before they could shimmer on distant fields.
+    let clump_n = 1.0 - smoothstep(9.0, 40.0, cam_dist);
+    let clump_d = vnoise(world * vec2<f32>(13.0, 11.5) + vec2<f32>(5.0, 2.0)) * 0.6
+        + vnoise(world * vec2<f32>(34.0, 29.0) + vec2<f32>(1.0, 7.0)) * 0.4;
+    albedo *= 1.0 + (clump_d - 0.5) * 0.55 * green_frac * clump_n;
+    rough += (clump_d - 0.5) * 0.10 * clump_n;
 
     // Close-range detail: worn earth patches, small stones and pebbles, and
     // micro height variation so the verge and ballast shoulder are not smooth
@@ -436,6 +443,16 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let micro = vec2<f32>(hx - h0, hz - h0) / e;
         let lump = very_near * (0.12 + 0.55 * w_gravel + 0.35 * w_soil + 0.10 * green_frac);
         bump_n += micro * 0.035 * lump;
+        // Rounded grass tufts catch the light up close.
+        let ge = 0.045;
+        let gh = |q: vec2<f32>| -> f32 {
+            return vnoise(q * vec2<f32>(18.0, 16.0) + vec2<f32>(2.0, 9.0)) * 0.6
+                + vnoise(q * vec2<f32>(46.0, 41.0) + vec2<f32>(8.0, 3.0)) * 0.4;
+        };
+        let gh0 = gh(world);
+        let gtx = (gh(world + vec2<f32>(ge, 0.0)) - gh0) / ge;
+        let gtz = (gh(world + vec2<f32>(0.0, ge)) - gh0) / ge;
+        bump_n += vec2<f32>(gtx, gtz) * 0.030 * very_near * green_frac;
     }
 
     // Settled snow: patchy at first, full cover when snow_cover is high.

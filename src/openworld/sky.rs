@@ -793,6 +793,12 @@ pub fn update_ow_sky(
             w.extension.water.sun_colour = look.sun_colour.extend(1.0);
             w.extension.water.sky_zenith = look.zenith.extend(1.0);
             w.extension.water.sky_horizon = look.horizon.extend(0.5);
+            // Calm water in light air, short chop when the wind picks up.
+            let wind = weather.as_ref().map(|w| w.shown.wind_ms).unwrap_or(2.0);
+            let (speed, strength, micro) = super::water::water_wind_look(wind);
+            w.extension.water.params.y = speed;
+            w.extension.water.params.z = strength;
+            w.extension.water.look.w = micro;
         }
     }
 }

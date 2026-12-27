@@ -4,7 +4,7 @@
 //! - `OwFoliageMaterial`: alpha-masked leaf and grass cards with a vertex
 //!   wind sway (custom vertex, standard PBR fragment).
 //! - `Surface`: every solid material of the world (track, ballast, roads,
-//!   walls, roofs, frames) built from the curated VasTexture sets.
+//!   walls, roofs, frames) built from our self-made procedural texture sets.
 //! - `OwWaterMaterial`: river, loch and glass surfaces (see `water.rs`).
 
 use bevy::asset::Asset;
@@ -174,6 +174,8 @@ fn foliage_material(
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Surface {
     Ballast,
+    /// Loose stones that feather the ballast shoulder into the ground.
+    BallastEdge,
     Sleeper,
     RailSteel,
     MastSteel,
@@ -207,7 +209,7 @@ pub enum Surface {
     TunnelSooth,
 }
 
-pub const SURFACE_COUNT: usize = 32;
+pub const SURFACE_COUNT: usize = 33;
 
 impl Surface {
     pub fn index(self) -> usize {
@@ -218,6 +220,7 @@ impl Surface {
     pub fn all() -> [Surface; SURFACE_COUNT] {
         [
             Surface::Ballast,
+            Surface::BallastEdge,
             Surface::Sleeper,
             Surface::RailSteel,
             Surface::MastSteel,
@@ -255,32 +258,31 @@ impl Surface {
     /// Texture set name, sRGB tint, roughness, metallic, reflectance.
     pub fn spec(self) -> (Option<&'static str>, [f32; 3], f32, f32, f32) {
         match self {
-            Surface::Ballast => (Some("ballast"), [0.82, 0.80, 0.76], 0.92, 0.0, 0.35),
-            Surface::Sleeper => (Some("concrete"), [0.58, 0.55, 0.50], 0.86, 0.0, 0.35),
-            // Polished running surface: a real metal response (sky reflection
-            // from the environment map) with a tight but not mirror gloss.
-            Surface::RailSteel => (None, [0.58, 0.57, 0.55], 0.26, 0.85, 0.65),
-            Surface::MastSteel => (Some("metal"), [0.52, 0.54, 0.56], 0.50, 0.60, 0.5),
-            Surface::Wire => (None, [0.52, 0.53, 0.56], 0.45, 0.30, 0.5),
-            Surface::Concrete => (Some("concrete"), [0.86, 0.85, 0.82], 0.88, 0.0, 0.4),
-            Surface::PlatformTop => (Some("concrete"), [0.76, 0.74, 0.70], 0.86, 0.0, 0.4),
-            Surface::PlatformEdge => (Some("concrete"), [0.95, 0.93, 0.88], 0.82, 0.0, 0.4),
+            Surface::Ballast => (Some("ballast"), [0.82, 0.80, 0.76], 0.95, 0.0, 0.35),
+            Surface::BallastEdge => (Some("ballast_edge"), [0.82, 0.80, 0.76], 0.95, 0.0, 0.35),
+            Surface::Sleeper => (Some("sleeper"), [0.60, 0.56, 0.50], 0.90, 0.0, 0.32),
+            // Polished running surface: a real metal response with a streaked
+            // steel albedo and normal map, not flat grey plastic.
+            Surface::RailSteel => (Some("rail"), [0.62, 0.61, 0.59], 0.30, 0.82, 0.62),
+            Surface::MastSteel => (Some("steel"), [0.58, 0.56, 0.54], 0.62, 0.50, 0.48),
+            Surface::Wire => (None, [0.52, 0.53, 0.56], 0.50, 0.15, 0.5),
+            Surface::Concrete => (Some("concrete"), [0.86, 0.85, 0.82], 0.90, 0.0, 0.4),
+            Surface::PlatformTop => (Some("concrete"), [0.76, 0.74, 0.70], 0.88, 0.0, 0.4),
+            Surface::PlatformEdge => (Some("concrete"), [0.95, 0.93, 0.88], 0.85, 0.0, 0.4),
             Surface::PlatformLine => (None, [0.93, 0.88, 0.62], 0.75, 0.0, 0.4),
             Surface::Asphalt => (Some("asphalt"), [0.86, 0.86, 0.88], 0.78, 0.0, 0.45),
             Surface::Gravel => (Some("gravel"), [0.78, 0.74, 0.68], 0.93, 0.0, 0.35),
             Surface::Dirt => (Some("dirt"), [0.80, 0.74, 0.68], 0.94, 0.0, 0.35),
             Surface::StoneWarm => (Some("stone"), [1.0, 0.86, 0.68], 0.88, 0.0, 0.4),
             Surface::StoneGrey => (Some("stone"), [0.78, 0.78, 0.80], 0.88, 0.0, 0.4),
-            Surface::BrickRed => (Some("brick"), [0.80, 0.64, 0.54], 0.82, 0.0, 0.4),
-            Surface::BrickDark => (Some("brick"), [0.48, 0.38, 0.34], 0.82, 0.0, 0.4),
-            Surface::RenderWhite => (Some("render"), [0.90, 0.89, 0.86], 0.87, 0.0, 0.35),
-            Surface::RenderCream => (Some("render"), [0.90, 0.82, 0.66], 0.87, 0.0, 0.35),
-            Surface::RenderGrey => (Some("render"), [0.70, 0.73, 0.76], 0.89, 0.0, 0.35),
-            // Painted metal sheet: mostly dielectric paint with a light coat,
-            // a little metallic response and a soft clearcoat.
-            Surface::MetalClad => (Some("metal"), [0.72, 0.76, 0.80], 0.44, 0.20, 0.5),
-            Surface::RustClad => (Some("rust"), [0.82, 0.72, 0.66], 0.78, 0.05, 0.4),
-            Surface::SlateRoof => (Some("slate"), [0.72, 0.76, 0.82], 0.60, 0.0, 0.48),
+            Surface::BrickRed => (Some("brick"), [0.80, 0.64, 0.54], 0.84, 0.0, 0.4),
+            Surface::BrickDark => (Some("brick"), [0.48, 0.38, 0.34], 0.84, 0.0, 0.4),
+            Surface::RenderWhite => (Some("render"), [0.90, 0.89, 0.86], 0.88, 0.0, 0.35),
+            Surface::RenderCream => (Some("render"), [0.90, 0.82, 0.66], 0.88, 0.0, 0.35),
+            Surface::RenderGrey => (Some("render"), [0.70, 0.73, 0.76], 0.90, 0.0, 0.35),
+            Surface::MetalClad => (Some("metal"), [0.72, 0.76, 0.80], 0.52, 0.25, 0.5),
+            Surface::RustClad => (Some("rust"), [0.82, 0.72, 0.66], 0.76, 0.1, 0.4),
+            Surface::SlateRoof => (Some("slate"), [0.72, 0.76, 0.82], 0.62, 0.0, 0.45),
             Surface::TileRoof => (Some("rooftile"), [0.88, 0.64, 0.48], 0.72, 0.0, 0.42),
             Surface::FlatRoof => (Some("concrete"), [0.80, 0.79, 0.75], 0.88, 0.0, 0.35),
             Surface::FrameWhite => (Some("render"), [0.98, 0.98, 0.96], 0.50, 0.0, 0.45),
@@ -309,7 +311,11 @@ pub fn surface_weather_look(surface: Surface, wet: f32, snow: f32) -> (f32, [f32
     let snow = snow.clamp(0.0, 1.0);
     // How much each surface soaks and shines in rain.
     let soak = match surface {
-        Surface::Ballast | Surface::Gravel | Surface::Dirt | Surface::Asphalt => 0.95,
+        Surface::Ballast
+        | Surface::BallastEdge
+        | Surface::Gravel
+        | Surface::Dirt
+        | Surface::Asphalt => 0.95,
         Surface::Sleeper => 0.90,
         Surface::RailSteel => 1.0,
         Surface::MastSteel | Surface::MetalClad | Surface::RustClad => 0.85,
@@ -336,7 +342,11 @@ pub fn surface_weather_look(surface: Surface, wet: f32, snow: f32) -> (f32, [f32
         Surface::RailSteel => 1.0 + 0.12 * w,
         Surface::TunnelSooth => 1.0,
         Surface::SlateRoof | Surface::TileRoof => 1.0 - 0.46 * w,
-        Surface::Ballast | Surface::Gravel | Surface::Dirt | Surface::Asphalt => 1.0 - 0.44 * w,
+        Surface::Ballast
+        | Surface::BallastEdge
+        | Surface::Gravel
+        | Surface::Dirt
+        | Surface::Asphalt => 1.0 - 0.44 * w,
         Surface::Glass | Surface::HillWater => 1.0,
         _ => 1.0 - 0.36 * w,
     };
@@ -356,6 +366,7 @@ pub fn surface_weather_look(surface: Surface, wet: f32, snow: f32) -> (f32, [f32
     let catches_snow = matches!(
         surface,
         Surface::Ballast
+            | Surface::BallastEdge
             | Surface::Sleeper
             | Surface::PlatformTop
             | Surface::PlatformEdge
@@ -467,7 +478,7 @@ pub fn create_materials(
             // 5.5 m photo tile, gentle normal strength so grazing slopes do
             // not turn the photo normal map into long lit streaks, macro
             // variation, roughness scale.
-            params: Vec4::new(4.0, 0.55, 1.0, 1.0),
+            params: Vec4::new(4.0, 0.78, 1.0, 1.0),
             grass_a,
             grass_n,
             meadow_a,
@@ -550,6 +561,12 @@ pub fn create_materials(
             material.clearcoat_perceptual_roughness = 0.18;
         }
         if surface == Surface::Glass {
+            material.cull_mode = None;
+        }
+        if surface == Surface::BallastEdge {
+            // Loose stones at the shoulder edge feather to transparent instead
+            // of ending on a hard line against the ground.
+            material.alpha_mode = AlphaMode::Mask(0.42);
             material.cull_mode = None;
         }
         out.surfaces.push(standard.add(material));
@@ -677,14 +694,10 @@ mod tests {
     }
 }
 
-/// Startup: load the curated texture sets and our own water normal map.
-pub fn startup_ow_textures(
-    mut commands: Commands,
-    asset_server: Res<AssetServer>,
-    mut images: ResMut<Assets<Image>>,
-) {
+/// Startup: generate every self-made texture set and the water normal map.
+pub fn startup_ow_textures(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     let water_normal = images.add(super::water::make_water_normal_image());
-    let textures = OwTextures::load(&asset_server, water_normal);
+    let textures = OwTextures::generate(&mut images, water_normal);
     commands.insert_resource(textures);
 }
 
