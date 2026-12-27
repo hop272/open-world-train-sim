@@ -27,6 +27,7 @@ pub mod memory;
 pub mod mesh;
 pub mod nwr;
 pub mod os;
+pub mod procedural;
 pub mod route_build;
 pub mod rt;
 pub mod sky;
@@ -57,10 +58,9 @@ pub const NOMINATIM_CREDIT: &str = "Station search: OpenStreetMap railway statio
 pub const NATURAL_EARTH_CREDIT: &str = "Basemap: Natural Earth (public domain)";
 pub const DEM_CREDIT: &str =
     "Elevation: Copernicus DEM GLO-30 © DLR e.V. 2010-2014, Airbus DS GmbH, ESA";
-pub const TEXTURE_CREDIT: &str =
-    "PBR textures: VasTexture (CC0 1.0), samples from Zenodo record 12629301";
+pub const TEXTURE_CREDIT: &str = "PBR textures: self-made procedural maps generated in game";
 pub const WEATHER_CREDIT: &str = "Weather data by Open-Meteo.com (CC BY 4.0)";
-pub const SHORT_CREDITS: &str = "Map data © OpenStreetMap contributors, ODbL 1.0  |  Basemap: Natural Earth  |  Elevation: Copernicus DEM GLO-30 © DLR e.V. 2010-2014, Airbus DS GmbH, ESA  |  Textures: VasTexture (CC0 1.0), Zenodo record 12629301  |  Weather: Open-Meteo.com (CC BY 4.0)";
+pub const SHORT_CREDITS: &str = "Map data © OpenStreetMap contributors, ODbL 1.0  |  Basemap: Natural Earth  |  Elevation: Copernicus DEM GLO-30 © DLR e.V. 2010-2014, Airbus DS GmbH, ESA  |  Textures: self-made procedural maps  |  Weather: Open-Meteo.com (CC BY 4.0)";
 
 /// Which world a driving session runs in. OpenRails routes keep
 /// `SessionKind::Routes`; only the map screen's Start Driving sets

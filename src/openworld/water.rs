@@ -86,6 +86,16 @@ pub fn default_water_params() -> WaterParams {
     }
 }
 
+/// Water ripple behaviour from wind speed in m/s: `(speed, strength, micro roughness)`.
+/// Light air gives a calm, mirror-like surface; strong wind gives short chop.
+pub fn water_wind_look(wind_ms: f32) -> (f32, f32, f32) {
+    let w = (wind_ms.max(0.0) / 10.0).clamp(0.0, 1.4);
+    let speed = 0.10 + 0.55 * w;
+    let strength = 0.26 + 0.58 * w;
+    let micro = 0.022 + 0.050 * w;
+    (speed, strength, micro)
+}
+
 pub fn make_water_material(
     normal_map: Handle<Image>,
     reflection_map: Handle<Image>,
@@ -232,5 +242,16 @@ mod tests {
         assert!(p.look.w <= 0.06, "micro roughness {}", p.look.w);
         assert!((p.params.w - 0.02).abs() < 1e-4, "water F0 {}", p.params.w);
         assert!(p.tint.z > p.tint.x, "water body stays blue-green");
+    }
+
+    #[test]
+    fn calm_and_windy_water_differ() {
+        let calm = water_wind_look(0.5);
+        let windy = water_wind_look(11.0);
+        assert!(calm.0 < windy.0, "windy ripple speed");
+        assert!(calm.1 < windy.1, "windy ripple strength");
+        assert!(calm.2 < windy.2, "windy roughness");
+        assert!(calm.0 < 0.2 && calm.1 < 0.4, "calm water stays near mirror");
+        assert!(windy.1 > 0.75, "windy water gets chop");
     }
 }

@@ -16,7 +16,7 @@ Some third-party parts keep their own licences. They are listed below.
 | [serde_json](https://github.com/serde-rs/json) 1.0.157 | MIT OR Apache-2.0 | OpenStreetMap and Open-Meteo JSON |
 | [ureq](https://github.com/algesten/ureq) 2.12.1 | MIT OR Apache-2.0 | Open World HTTPS fetch |
 | [flate2](https://github.com/rust-lang/flate2-rs) 1.1.11 | MIT OR Apache-2.0 | Copernicus DEM GeoTIFF sub-tile decompression |
-| [image](https://github.com/image-rs/image) 0.25.10 | MIT OR Apache-2.0 | Open World JPEG texture decode |
+| [image](https://github.com/image-rs/image) 0.25.10 | MIT OR Apache-2.0 | Open World basemap tile decode |
 | [rusqlite](https://github.com/rusqlite/rusqlite) 0.44.0 (bundled SQLite) | MIT, SQLite public domain | OS Open Zoomstack GeoPackage read |
 | [zip](https://github.com/zip-rs/zip2) 9.10.1 | MIT | Network Rail Track Model and OS zip read |
 | Rust standard library and the crates Bevy pulls in | MIT OR Apache-2.0 (see each crate) | Build and run time |
@@ -154,43 +154,4 @@ OpenStreetMap, elevation, model or texture data is stored in this repository.
   the game reads the zip read-only, never unpacks it and does not ship it.
   Credit line: `Contains Network Rail Track Model data © Network Rail (Open
   Government Licence v3.0)`.
-- **VasTexture PBR materials** (https://sites.google.com/view/infinitexture/home):
-  the Open World photoreal textures in `assets/openworld/textures/` are
-  optimised copies of real-world photo-derived PBR materials from the
-  VasTexture dataset ("VasTexture: Vast repository of textures and PBR
-  Materials extracted from images using unsupervised approach"). Licence:
-  CC0 1.0 Universal, https://creativecommons.org/publicdomain/zero/1.0/.
-  Copied from the reachable copies: Hugging Face
-  `FlyingFrog/VastTextures` (https://huggingface.co/datasets/FlyingFrog/VastTextures)
-  and Zenodo record 12629301 (https://zenodo.org/records/12629301).
-  Each set is resized to 512 px, sharpened slightly, and stored as an
-  albedo, normal and roughness map (`<name>_albedo.jpg`, `<name>_normal.jpg`,
-  `<name>_rough.jpg`). The three alpha cards (`foliage_broad.png`,
-  `foliage_conifer.png`, `grass_card.png`) are cut from the `foliage_a` and
-  `grass` VasTexture photos with our own alpha mask. Raw zips and unpacked
-  sets are not kept in this repository.
-
-  | Committed set | Source sample archive (Zenodo 12629301) | Source folder in the archive |
-  | --- | --- | --- |
-  | `grass` | Sample_Mixed_PBRS.zip | `200` |
-  | `meadow` | Sample_PBR_Materials_2.zip | `04a916e5b69aade4_2_Score_6163_TileSize40_Texture` |
-  | `forest` | Sample_PBR_Materials_1.zip | `059a1fae4bc784fc_20_Score_5054_TileSize40_Texture` |
-  | `soil` | Sample_PBR_Materials_3.zip | `044bd906956bf3d0_18_Score_5121_TileSize40_Texture` |
-  | `dirt` | Sample_PBR_Materials_3.zip | `01da9655350ca013_21_Score_5336_TileSize40_Texture` |
-  | `ballast` | Sample_PBR_Materials_3.zip | `06d575f9e7f097e4_0_Score_5105_TileSize40_Texture` |
-  | `gravel` | Sample_PBR_Materials_1.zip | `05a3d6cf8805b577_0_Score_5036_TileSize40_Texture` |
-  | `rock` | Sampled_PBR_LargeSeamless_1.zip | `sa_242009_55_Score_5119_TileSize75_Texture` |
-  | `asphalt` | Sample_PBR_Materials_2.zip | `00164b0a643be85b_9_Score_5484_TileSize40_Texture` |
-  | `concrete` | Sample_PBR_Materials_2.zip | `010e34068ddd7fba_1_Score_5769_TileSize40_Texture` |
-  | `slate` | Sample_Mixed_PBRS.zip | `39` |
-  | `rooftile` | Sample_Mixed_PBRS.zip | `15` |
-  | `brick` | Sample_Mixed_PBRS.zip | `2` |
-  | `stone` | Sample_PBR_Materials_1.zip | `07fd5dfadfd58faa_4_Score_6764_TileSize40_Texture` |
-  | `render` | Sampled_PBR_LargeSeamless_1.zip | `sa_320157_4_Score_5121_TileSize39_Texture` |
-  | `metal` | Sample_Mixed_PBRS.zip | `133` |
-  | `rust` | Sample_Mixed_PBRS.zip | `138` |
-  | `wood` | Sample_Mixed_PBRS.zip | `61` |
-  | `bark` | Sampled_PBR_LargeSeamless_1.zip | `sa_293679_11_Score_5007_TileSize39_Texture` |
-  | cards | Sample_Mixed_PBRS.zip (`foliage_a` = `36`, `grass` = `200`) | cut-out from the same photos |
-
-  textures.com content is not used.
+- **Open World PBR textures**: all Open World albedo, normal and roughness maps and the foliage and grass alpha cards are our own work. The game generates them at load time in `src/openworld/procedural.rs` from our own periodic noise and pattern code, so no texture image files are shipped. No third-party texture packs, photo scans or GPL assets are used and no textures.com content is used.

@@ -152,6 +152,23 @@ impl PhotoMesh {
         self.indices.extend_from_slice(&[i0, i1, i2, i0, i2, i3]);
     }
 
+    /// Quad with an explicit normal and one colour per corner, used for
+    /// vertical damp and moss gradients up a wall.
+    pub fn quad_n_cols(
+        &mut self,
+        p: [Vec3; 4],
+        uv: [Vec2; 4],
+        normal: Vec3,
+        colours: [[f32; 4]; 4],
+    ) {
+        let n = normal.normalize_or_zero();
+        let i0 = self.vertex(p[0], n, uv[0], colours[0]);
+        let i1 = self.vertex(p[1], n, uv[1], colours[1]);
+        let i2 = self.vertex(p[2], n, uv[2], colours[2]);
+        let i3 = self.vertex(p[3], n, uv[3], colours[3]);
+        self.indices.extend_from_slice(&[i0, i1, i2, i0, i2, i3]);
+    }
+
     /// Quad drawn from both sides (for signs and flat details that can be
     /// seen from behind).
     pub fn quad_two_sided(&mut self, p: [Vec3; 4], uv: [Vec2; 4], colour: [f32; 4]) {
@@ -192,13 +209,20 @@ impl PhotoMesh {
             rot(-hx, hy, hz),
         ];
         let t = tile.max(0.05);
+        // Vary the texture scale and offset per box so identical textures never
+        // line up in an obvious grid across a row of buildings or posts.
+        let hx0 = hash01((centre.x * 7.3) as i32, (centre.z * 11.7) as i32, 301);
+        let hz0 = hash01((centre.x * 5.1) as i32, (centre.z * 9.3) as i32, 302);
+        let hs0 = hash01((centre.x * 3.7) as i32, (centre.z * 13.1) as i32, 303);
+        let uv_off = Vec2::new(hx0 * 6.3, hz0 * 4.7);
+        let uv_scale = 0.86 + 0.28 * hs0;
         let (sx, sy, sz) = ((2.0 * hx) / t, (2.0 * hy) / t, (2.0 * hz) / t);
         let sq = |t: f32, s: f32| {
             [
-                Vec2::new(0.0, 0.0),
-                Vec2::new(t, 0.0),
-                Vec2::new(t, s),
-                Vec2::new(0.0, s),
+                Vec2::new(0.0, 0.0) * uv_scale + uv_off,
+                Vec2::new(t, 0.0) * uv_scale + uv_off,
+                Vec2::new(t, s) * uv_scale + uv_off,
+                Vec2::new(0.0, s) * uv_scale + uv_off,
             ]
         };
         // top
@@ -213,6 +237,56 @@ impl PhotoMesh {
         self.quad([p[2], p[1], p[5], p[6]], sq(sz, sy), colour);
         // -x
         self.quad([p[0], p[3], p[7], p[4]], sq(sz, sy), colour);
+    }
+
+    /// Box like `box_yaw`, but the top and bottom faces map the whole texture
+    /// once across the box. Used for sleepers, where the texture holds the two
+    /// rail seats, wear bands and damp middle bay at fixed positions.
+    pub fn box_yaw_uv(&mut self, centre: Vec3, half: Vec3, yaw: f32, colour: [f32; 4]) {
+        let (s, c) = yaw.sin_cos();
+        let ex = half.x * c.abs() + half.z * s.abs();
+        let ez = half.x * s.abs() + half.z * c.abs();
+        self.boxes.push((
+            centre - Vec3::new(ex, half.y, ez),
+            centre + Vec3::new(ex, half.y, ez),
+        ));
+        let rot = |x: f32, y: f32, z: f32| -> Vec3 {
+            Vec3::new(
+                centre.x - x * c + z * s,
+                centre.y + y,
+                centre.z + x * s + z * c,
+            )
+        };
+        let (hx, hy, hz) = (half.x, half.y, half.z);
+        let p = [
+            rot(-hx, -hy, -hz),
+            rot(hx, -hy, -hz),
+            rot(hx, -hy, hz),
+            rot(-hx, -hy, hz),
+            rot(-hx, hy, -hz),
+            rot(hx, hy, -hz),
+            rot(hx, hy, hz),
+            rot(-hx, hy, hz),
+        ];
+        let full = [
+            Vec2::new(0.0, 0.0),
+            Vec2::new(1.0, 0.0),
+            Vec2::new(1.0, 1.0),
+            Vec2::new(0.0, 1.0),
+        ];
+        let side = [
+            Vec2::new(0.0, 0.0),
+            Vec2::new(1.0, 0.0),
+            Vec2::new(1.0, 0.35),
+            Vec2::new(0.0, 0.35),
+        ];
+        // top and bottom carry the rail seat layout along the sleeper length.
+        self.quad([p[7], p[6], p[5], p[4]], full, colour);
+        self.quad([p[0], p[1], p[2], p[3]], full, colour);
+        self.quad([p[3], p[2], p[6], p[7]], side, colour);
+        self.quad([p[1], p[0], p[4], p[5]], side, colour);
+        self.quad([p[2], p[1], p[5], p[6]], side, colour);
+        self.quad([p[0], p[3], p[7], p[4]], side, colour);
     }
 
     pub fn append(&mut self, other: &PhotoMesh) {
@@ -472,7 +546,11 @@ fn dedup_join(items: &[&str]) -> String {
 pub(crate) fn surface_proof_key(surface: Surface) -> &'static str {
     match surface {
         Surface::Asphalt | Surface::Gravel | Surface::Dirt => "road",
-        Surface::Ballast | Surface::Sleeper | Surface::RailSteel | Surface::Wire => "rail",
+        Surface::Ballast
+        | Surface::BallastEdge
+        | Surface::Sleeper
+        | Surface::RailSteel
+        | Surface::Wire => "rail",
         Surface::PlatformTop | Surface::PlatformEdge | Surface::PlatformLine => "platform",
         Surface::HillWater => "water",
         Surface::Glass
@@ -1560,6 +1638,37 @@ fn build_terrain(
             let p2 = Vec2::new(p.x, p.z);
             let lc = land_cover(features, p2 - pshift);
             let mut w = lc.w;
+            // Shoreline: within a few metres of a water bed, grass gives way
+            // to damp soil and gravel, so land blends into water instead of
+            // meeting it on a hard green edge.
+            let pl = p2 - pshift;
+            let mut shore = 0.0f32;
+            for wb in waters {
+                if pl.x < wb.bbox.0 - 6.0
+                    || pl.x > wb.bbox.2 + 6.0
+                    || pl.y < wb.bbox.1 - 6.0
+                    || pl.y > wb.bbox.3 + 6.0
+                {
+                    continue;
+                }
+                if wb.contains(pl) {
+                    shore = 1.0;
+                    break;
+                }
+                let n = wb.outline.len();
+                let mut dmin = f32::INFINITY;
+                for i in 0..n {
+                    let a = wb.outline[i];
+                    let b = wb.outline[(i + 1) % n];
+                    dmin = dmin.min(dist_to_segment(pl, a, b));
+                }
+                if dmin < 6.0 {
+                    shore = shore.max(1.0 - dmin / 6.0);
+                }
+            }
+            if shore > 0.001 {
+                w = mix_weights(w, [0.0, 0.0, 0.42, 0.0], shore * 0.80);
+            }
             // Lineside shoulder: trackbed soil and gravel close to the ballast.
             let shoulder = (1.0 - ((off.abs() - 2.2) / 3.2).clamp(0.0, 1.0)).clamp(0.0, 1.0);
             w = mix_weights(w, [0.12, 0.0, 0.28, 0.0], shoulder * 0.85);
@@ -5029,9 +5138,13 @@ fn add_footprint_roof(
             return;
         }
         let mut vs: Vec<Vec3> = ps.iter().map(|p| Vec3::new(p.x, h_at(*p), p.y)).collect();
+        let roof_off = Vec2::new(
+            hash01((rc.x * 2.3) as i32, (rc.y * 3.1) as i32, 321) * 5.0,
+            hash01((rc.x * 1.7) as i32, (rc.y * 2.9) as i32, 322) * 4.0,
+        );
         let uvs: Vec<Vec2> = ps
             .iter()
-            .map(|p| Vec2::new((*p - rc).dot(u) / roof_t, (*p - rc).dot(v) / roof_t))
+            .map(|p| Vec2::new((*p - rc).dot(u) / roof_t, (*p - rc).dot(v) / roof_t) + roof_off)
             .collect();
         for k in 1..vs.len() - 1 {
             let mut a = vs[0];
@@ -5433,17 +5546,34 @@ fn add_building_grounded(
         let ta = Vec3::new(a.x, eaves, a.y);
         let tc = Vec3::new(c.x, eaves, c.y);
         let h = (eaves - base_y).max(0.5);
+        // Vary scale and offset per wall so neighbouring buildings do not
+        // repeat the same brick or stone pattern in a grid.
+        let w_h = hash01((a.x * 4.7) as i32 + i as i32 * 13, (a.y * 3.9) as i32, 331);
+        let w_s = 0.86 + 0.30 * hash01((c.x * 3.1) as i32, (c.y * 5.3) as i32, 332);
+        let w_uv = Vec2::new(
+            w_h * 5.3,
+            hash01((a.x * 2.7) as i32, (c.y * 4.1) as i32, 333) * 4.1,
+        );
         let uv = [
-            Vec2::new(0.0, 0.0),
-            Vec2::new(0.0, h / wall_t),
-            Vec2::new(len / wall_t, h / wall_t),
-            Vec2::new(len / wall_t, 0.0),
+            Vec2::new(0.0, 0.0) * w_s + w_uv,
+            Vec2::new(0.0, h / wall_t) * w_s + w_uv,
+            Vec2::new(len / wall_t, h / wall_t) * w_s + w_uv,
+            Vec2::new(len / wall_t, 0.0) * w_s + w_uv,
         ];
-        chunk.solid(wall).quad_n(
+        // Damp, slightly mossy wall foot that fades to the clean wall colour
+        // at eaves height.
+        let damp = 0.64 + 0.14 * hash01((a.x * 3.3) as i32, (c.y * 2.3) as i32, 334);
+        let foot_tint = [
+            wall_tint[0] * damp * 0.96,
+            wall_tint[1] * damp * 1.03,
+            wall_tint[2] * damp * 0.86,
+            1.0,
+        ];
+        chunk.solid(wall).quad_n_cols(
             [pa, ta, tc, pc],
             uv,
             Vec3::new(out.x, 0.0, out.y),
-            wall_tint,
+            [foot_tint, wall_tint, wall_tint, foot_tint],
         );
         // Windows and the door sit from this wall's local ground upward.
         let pa = Vec3::new(a.x, ga, a.y);
@@ -6450,7 +6580,7 @@ fn build_roads(
         }
         let lift = if crossing_y { 0.02 } else { road_lift(road) };
         let tile = match mat {
-            Surface::Asphalt => 3.2,
+            Surface::Asphalt => 4.8,
             Surface::Gravel => 1.5,
             _ => 1.6,
         };
@@ -6477,7 +6607,13 @@ fn build_roads(
             let v0 = run / tile;
             let v1 = (run + len) / tile;
             let u0 = 0.0;
-            let u1 = 2.0 * hw / tile;
+            // Asphalt maps the full road width across the texture once, so
+            // the tar seam and wheel tracks sit in the right place in the road.
+            let u1 = if mat == Surface::Asphalt {
+                1.0
+            } else {
+                2.0 * hw / tile
+            };
             // Crown the road slightly so the middle drains and the surface
             // catches light like a real carriageway.
             let crown = if mat == Surface::Asphalt { 0.04 } else { 0.0 };

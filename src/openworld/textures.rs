@@ -1,26 +1,46 @@
-//! Curated PBR texture set for the Open World photoreal renderer.
+//! Self-made PBR texture sets for the Open World renderer.
 //!
-//! Each set is a 512 px VasTexture (CC0) albedo, normal and roughness map
-//! under `assets/openworld/textures/`. The files hold only the top level; the
-//! mip chain is built once in `finish_ow_texture_mips` and the sampler uses
-//! anisotropy so the ground and ballast stay sharp at a grazing angle from
-//! the cab.
+//! No texture image files ship in the repository. Every set (albedo, normal
+//! and roughness) is generated at load time by `super::procedural` from our
+//! own periodic noise and pattern code, so it tiles and takes little space.
+//! A full mip chain is built once in `finish_ow_texture_mips`, and the sampler
+//! uses anisotropy so surfaces stay sharp at a grazing angle from the cab.
 
-use bevy::asset::io::Reader;
-use bevy::asset::{AssetLoader, LoadContext, RenderAssetUsages};
-use bevy::image::{
-    ImageAddressMode, ImageFilterMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor,
-};
+use bevy::asset::RenderAssetUsages;
+use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
-use bevy::reflect::TypePath;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use std::collections::HashMap;
 
-/// Every committed PBR set (name = file prefix).
-pub const OW_TEXTURE_SETS: [&str; 19] = [
-    "grass", "meadow", "forest", "soil", "dirt", "ballast", "gravel", "rock", "asphalt",
-    "concrete", "slate", "rooftile", "brick", "stone", "render", "metal", "rust", "wood", "bark",
+/// Every generated PBR set (name = lookup key).
+pub const OW_TEXTURE_SETS: [&str; 23] = [
+    "grass",
+    "meadow",
+    "forest",
+    "soil",
+    "dirt",
+    "ballast",
+    "ballast_edge",
+    "gravel",
+    "rock",
+    "asphalt",
+    "concrete",
+    "slate",
+    "rooftile",
+    "brick",
+    "stone",
+    "render",
+    "metal",
+    "steel",
+    "rust",
+    "wood",
+    "bark",
+    "sleeper",
+    "rail",
 ];
+
+/// Pixel size of the foliage and grass alpha cards.
+pub const CARD_SIZE: u32 = 256;
 
 /// Albedo, normal and roughness handles of one texture set.
 #[derive(Clone, Debug)]
@@ -30,11 +50,11 @@ pub struct TexSet {
     pub rough: Handle<Image>,
 }
 
-/// All Open World texture handles. Loaded once per app run.
+/// All Open World texture handles. Generated once per app run.
 #[derive(Resource, Default, Clone)]
 pub struct OwTextures {
     pub sets: HashMap<&'static str, TexSet>,
-    /// Alpha cards cut from the VasTexture foliage and grass photos.
+    /// Our own alpha cards for broadleaf, conifer and grass tufts.
     pub foliage_broad: Handle<Image>,
     pub foliage_conifer: Handle<Image>,
     pub grass_card: Handle<Image>,
@@ -44,25 +64,57 @@ pub struct OwTextures {
     pub all: Vec<Handle<Image>>,
 }
 
+fn add_image(
+    images: &mut Assets<Image>,
+    data: Vec<u8>,
+    size: u32,
+    format: TextureFormat,
+    repeat: bool,
+) -> Handle<Image> {
+    let mut image = Image::new(
+        Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        format,
+        RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+    );
+    image.sampler = ImageSampler::Descriptor(ow_sampler(repeat));
+    images.add(image)
+}
+
 impl OwTextures {
-    pub fn load(asset_server: &AssetServer, water_normal: Handle<Image>) -> Self {
+    /// Generate every set, card and the water normal map in memory.
+    pub fn generate(images: &mut Assets<Image>, water_normal: Handle<Image>) -> Self {
         let mut out = OwTextures::default();
         let mut all = Vec::new();
         for name in OW_TEXTURE_SETS {
-            let albedo = load_tex(
-                asset_server,
-                &format!("openworld/textures/{name}_albedo.jpg"),
+            let Some(maps) = super::procedural::generate_set(name) else {
+                continue;
+            };
+            let albedo = add_image(
+                images,
+                maps.albedo,
+                maps.size,
+                TextureFormat::Rgba8UnormSrgb,
                 true,
             );
-            let normal = load_tex(
-                asset_server,
-                &format!("openworld/textures/{name}_normal.jpg"),
-                false,
+            let normal = add_image(
+                images,
+                maps.normal,
+                maps.size,
+                TextureFormat::Rgba8Unorm,
+                true,
             );
-            let rough = load_tex(
-                asset_server,
-                &format!("openworld/textures/{name}_rough.jpg"),
-                false,
+            let rough = add_image(
+                images,
+                maps.rough,
+                maps.size,
+                TextureFormat::Rgba8Unorm,
+                true,
             );
             all.extend([albedo.clone(), normal.clone(), rough.clone()]);
             out.sets.insert(
@@ -74,15 +126,21 @@ impl OwTextures {
                 },
             );
         }
-        out.foliage_broad = load_tex(asset_server, "openworld/textures/foliage_broad.png", true);
-        out.foliage_conifer =
-            load_tex(asset_server, "openworld/textures/foliage_conifer.png", true);
-        out.grass_card = load_tex(asset_server, "openworld/textures/grass_card.png", true);
-        all.extend([
-            out.foliage_broad.clone(),
-            out.foliage_conifer.clone(),
-            out.grass_card.clone(),
-        ]);
+        let mut add_card = |images: &mut Assets<Image>, kind: &str| -> Handle<Image> {
+            let data = super::procedural::generate_card(kind, CARD_SIZE);
+            let h = add_image(
+                images,
+                data,
+                CARD_SIZE,
+                TextureFormat::Rgba8UnormSrgb,
+                false,
+            );
+            all.push(h.clone());
+            h
+        };
+        out.foliage_broad = add_card(images, "foliage_broad");
+        out.foliage_conifer = add_card(images, "foliage_conifer");
+        out.grass_card = add_card(images, "grass_card");
         out.all = all;
         out.water_normal = water_normal;
         out
@@ -112,20 +170,6 @@ pub fn ow_sampler(repeat: bool) -> ImageSamplerDescriptor {
         .unwrap_or(16)
         .clamp(1, 16);
     sampler
-}
-
-fn load_tex(asset_server: &AssetServer, path: &str, srgb: bool) -> Handle<Image> {
-    let clamp = path.contains("foliage") || path.contains("grass_card");
-    let asset_path: bevy::asset::AssetPath<'static> = path.to_string().into();
-    let settings = move |s: &mut ImageLoaderSettings| {
-        s.is_srgb = srgb;
-        s.asset_usage = RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD;
-        s.sampler = ImageSampler::Descriptor(ow_sampler(!clamp));
-    };
-    asset_server
-        .load_builder()
-        .with_settings::<ImageLoaderSettings>(settings)
-        .load(asset_path)
 }
 
 /// Number of mip levels for a square power-of-two texture.
@@ -180,10 +224,7 @@ pub fn build_mip_chain(top: &[u8], w: u32, h: u32) -> (Vec<u8>, u32) {
 }
 
 /// Spread the colour of opaque pixels into the transparent pixels beside
-/// them. A leaf or grass card has arbitrary colour under its transparent
-/// area; bilinear filtering mixes that colour into the leaf edge and with
-/// alpha masking the edge reads as a white or grey fringe. Bleeding the
-/// nearest leaf colour outward removes the fringe with or without mipmaps.
+/// them so bilinear filtering does not pull background colour into a leaf edge.
 pub fn bleed_transparent_rgb(data: &mut [u8], w: u32, h: u32, passes: usize) {
     let n = (w * h) as usize;
     if data.len() != n * 4 {
@@ -249,12 +290,8 @@ pub fn bleed_transparent_rgb(data: &mut [u8], w: u32, h: u32, passes: usize) {
     }
 }
 
-/// Close the tiny gaps between leaf pixels on a foliage card. A card cut from
-/// a leaf photo has many one- or two-pixel holes; at a distance the mip chain
-/// averages them into sparse alpha, so the bright ground or sky shows through
-/// the crown as white speckles. Growing the opaque mask by a pixel or two
-/// keeps the leaf clusters and branch gaps while making the card read as one
-/// dense crown.
+/// Close tiny gaps between leaf pixels on a foliage card so the crown stays
+/// dense at a distance.
 pub fn thicken_alpha_card(data: &mut [u8], w: u32, h: u32, passes: usize) {
     let n = (w * h) as usize;
     if data.len() != n * 4 {
@@ -286,8 +323,6 @@ pub fn thicken_alpha_card(data: &mut [u8], w: u32, h: u32, passes: usize) {
                         c += 1;
                     }
                 }
-                // Three or more leaf neighbours means the pixel sits inside a
-                // leaf cluster rather than on a clean card corner.
                 if c >= 3 {
                     data[i * 4] = (r / c) as u8;
                     data[i * 4 + 1] = (g / c) as u8;
@@ -303,8 +338,8 @@ pub fn thicken_alpha_card(data: &mut [u8], w: u32, h: u32, passes: usize) {
     }
 }
 
-/// Build the mip chain in place for every Open World texture once its JPEG or
-/// PNG has loaded. Bevy re-uploads the asset when it changes.
+/// Build the mip chain in place for every generated texture. Bevy re-uploads
+/// the asset when it changes.
 pub fn finish_ow_texture_mips(
     textures: Res<OwTextures>,
     mut images: ResMut<Assets<Image>>,
@@ -312,19 +347,11 @@ pub fn finish_ow_texture_mips(
     mut bled: Local<bool>,
     mut trim_next: Local<bool>,
 ) {
-    // The extraction that takes the CPU image data runs after Update, so trim
-    // the allocator on the following frame once the buffers are really free.
     if *trim_next {
         *trim_next = false;
         super::memory::trim_heap();
     }
-    // Keep the CPU copy until driving starts. The mip pass during loading can
-    // then modify and upload the images exactly as before, and the extra
-    // extract-and-drop step does not add to the loading screen's first frame.
     let playing = state.is_some_and(|s| *s.get() == crate::settings::AppState::Playing);
-    // Leaf and grass cards always get their colour bled once, with or
-    // without mips. The flag stops a second pass in later frames: touching
-    // the image again would mark it changed and re-upload it every frame.
     if !*bled {
         let cards = [
             &textures.foliage_broad,
@@ -338,7 +365,6 @@ pub fn finish_ow_texture_mips(
                 if let Some(data) = image.data.as_deref_mut() {
                     if data.len() == (w * h * 4) as usize {
                         bleed_transparent_rgb(data, w, h, 4);
-                        // Foliage crowns get denser; grass tufts stay wispy.
                         if idx < 2 {
                             thicken_alpha_card(data, w, h, 2);
                         }
@@ -383,10 +409,6 @@ pub fn finish_ow_texture_mips(
         }
     }
     if playing {
-        // The mip chain is complete and loading is over: let the renderer take
-        // the CPU pixel buffer with the GPU upload. The material only reads the
-        // GPU copy, so keeping 120 MiB of RGBA8 data in the main world buys
-        // nothing once driving starts.
         let mut released = false;
         for handle in &textures.all {
             let Some(mut image) = images.get_mut(handle) else {
@@ -431,23 +453,26 @@ mod tests {
     }
 
     #[test]
-    fn every_committed_texture_file_exists() {
-        let dir = crate::openworld::asset_file("openworld/textures").expect("texture folder");
+    fn all_texture_sets_are_procedural_and_small() {
+        assert_eq!(OW_TEXTURE_SETS.len(), 23);
         for name in OW_TEXTURE_SETS {
-            for map in ["albedo", "normal", "rough"] {
-                let path = dir.join(format!("{name}_{map}.jpg"));
-                assert!(path.is_file(), "missing {}", path.display());
-            }
+            assert!(
+                super::super::procedural::generate_set(name).is_some(),
+                "{name} has a generator"
+            );
+            let size = super::super::procedural::set_size(name);
+            assert!(size == 256 || size == 512, "{name} size {size}");
         }
-        for card in ["foliage_broad.png", "foliage_conifer.png", "grass_card.png"] {
-            assert!(dir.join(card).is_file(), "missing {card}");
-        }
-        assert_eq!(OW_TEXTURE_SETS.len(), 19);
+        // No texture image files are shipped in assets.
+        let dir = crate::openworld::asset_file("openworld/textures");
+        assert!(
+            dir.is_none_or(|d| !d.exists()),
+            "third-party texture files must not be shipped"
+        );
     }
 
     #[test]
     fn bleed_fills_transparent_pixels_and_keeps_alpha() {
-        // 4x1 strip: two opaque green pixels, two transparent white ones.
         let mut data = vec![
             40, 160, 40, 255, 40, 160, 40, 255, 255, 255, 255, 0, 255, 255, 255, 0,
         ];
@@ -460,7 +485,6 @@ mod tests {
 
     #[test]
     fn thicken_alpha_card_closes_a_one_pixel_gap() {
-        // 3x3 card: four opaque leaf pixels around an empty centre.
         let mut data = vec![0u8; 3 * 3 * 4];
         for i in [1usize, 3, 5, 7] {
             data[i * 4..i * 4 + 4].copy_from_slice(&[40, 150, 40, 255]);
@@ -478,53 +502,5 @@ mod tests {
         assert_eq!(s.address_mode_u, ImageAddressMode::Repeat);
         let c = ow_sampler(false);
         assert_eq!(c.address_mode_u, ImageAddressMode::ClampToEdge);
-    }
-}
-
-/// JPEG image loader for the VasTexture set. Bevy's own image loader has no
-/// JPEG support (no `jpg` feature in 0.20), so the Open World textures use
-/// this small loader and the same `ImageLoaderSettings` as the PNG cards.
-#[derive(Default, TypePath)]
-pub struct JpegLoader;
-
-impl AssetLoader for JpegLoader {
-    type Asset = Image;
-    type Settings = ImageLoaderSettings;
-    type Error = std::io::Error;
-
-    async fn load(
-        &self,
-        reader: &mut dyn Reader,
-        settings: &ImageLoaderSettings,
-        _load_context: &mut LoadContext<'_>,
-    ) -> Result<Image, Self::Error> {
-        let mut bytes = Vec::new();
-        reader.read_to_end(&mut bytes).await?;
-        let decoded = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
-        let rgba = decoded.to_rgba8();
-        let (w, h) = rgba.dimensions();
-        let format = if settings.is_srgb {
-            TextureFormat::Rgba8UnormSrgb
-        } else {
-            TextureFormat::Rgba8Unorm
-        };
-        let mut image = Image::new(
-            Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: 1,
-            },
-            TextureDimension::D2,
-            rgba.into_raw(),
-            format,
-            settings.asset_usage,
-        );
-        image.sampler = settings.sampler.clone();
-        Ok(image)
-    }
-
-    fn extensions(&self) -> &[&str] {
-        &["jpg", "jpeg"]
     }
 }

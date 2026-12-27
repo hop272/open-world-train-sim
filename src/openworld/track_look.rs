@@ -29,6 +29,8 @@ pub const BED_GAP_DEPTH_M: f32 = 0.0;
 pub const BALLAST_SHOULDER_M: f32 = 0.75;
 /// Outer edge of the ballast shoulder, measured from the track centre.
 pub const BALLAST_BED_EDGE_M: f32 = BALLAST_HALF_W + BALLAST_SHOULDER_M;
+/// Width of the loose-stone fringe that feathers the shoulder into the ground.
+pub const BALLAST_FRINGE_W_M: f32 = 0.55;
 /// Drop of the outer shoulder edge below the ballast top.
 pub const BALLAST_SHOULDER_DROP_M: f32 = 0.5;
 /// Drop of a dead-end ballast end cap below the ballast top.
@@ -253,6 +255,24 @@ fn emit_track_bed_inner(
                     ],
                     look.ballast_colour,
                 );
+                // Loose stones feather the shoulder foot into the ground.
+                let out = BALLAST_BED_EDGE_M + BALLAST_FRINGE_W_M;
+                let a_out =
+                    pp + pr * -out + drop + Vec3::new(0.0, -BALLAST_SHOULDER_DROP_M - 0.05, 0.0);
+                let b_out =
+                    p + right * -out + drop + Vec3::new(0.0, -BALLAST_SHOULDER_DROP_M - 0.05, 0.0);
+                let a_in = a_lo + Vec3::new(0.0, 0.02, 0.0);
+                let b_in = b_lo + Vec3::new(0.0, 0.02, 0.0);
+                chunk.solid(Surface::BallastEdge).quad_two_sided(
+                    [a_in, b_in, b_out, a_out],
+                    [
+                        Vec2::new(1.0, ps / BALLAST_UV_TILE_M),
+                        Vec2::new(1.0, s / BALLAST_UV_TILE_M),
+                        Vec2::new(0.0, s / BALLAST_UV_TILE_M),
+                        Vec2::new(0.0, ps / BALLAST_UV_TILE_M),
+                    ],
+                    look.ballast_colour,
+                );
             }
             if !(a.join_r && b.join_r) {
                 let d_hi = pp + pr * a.edge_r + drop;
@@ -272,6 +292,23 @@ fn emit_track_bed_inner(
                         bedv(BALLAST_BED_EDGE_M, s),
                         bedv(b.edge_r, s),
                         bedv(a.edge_r, ps),
+                    ],
+                    look.ballast_colour,
+                );
+                let out = BALLAST_BED_EDGE_M + BALLAST_FRINGE_W_M;
+                let d_out =
+                    pp + pr * out + drop + Vec3::new(0.0, -BALLAST_SHOULDER_DROP_M - 0.05, 0.0);
+                let c_out =
+                    p + right * out + drop + Vec3::new(0.0, -BALLAST_SHOULDER_DROP_M - 0.05, 0.0);
+                let d_in = d_lo + Vec3::new(0.0, 0.02, 0.0);
+                let c_in = c_lo + Vec3::new(0.0, 0.02, 0.0);
+                chunk.solid(Surface::BallastEdge).quad_two_sided(
+                    [d_in, c_in, c_out, d_out],
+                    [
+                        Vec2::new(1.0, ps / BALLAST_UV_TILE_M),
+                        Vec2::new(1.0, s / BALLAST_UV_TILE_M),
+                        Vec2::new(0.0, s / BALLAST_UV_TILE_M),
+                        Vec2::new(0.0, ps / BALLAST_UV_TILE_M),
                     ],
                     look.ballast_colour,
                 );
@@ -533,11 +570,10 @@ fn emit_track_bed_inner(
                         look.sleeper_colour[2] * shade,
                         1.0,
                     ];
-                    chunk.solid(look.sleeper).box_yaw(
+                    chunk.solid(look.sleeper).box_yaw_uv(
                         Vec3::new(q.x, q.y - SLEEPER_TOP_DROP_M - SLEEPER_HALF_H_M, q.z),
                         Vec3::new(SLEEPER_LEN_M * 0.5, SLEEPER_HALF_H_M, SLEEPER_HALF_W_M),
                         yaw,
-                        1.0,
                         c,
                     );
                     k += 1;
