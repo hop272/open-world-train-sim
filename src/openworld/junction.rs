@@ -11,14 +11,14 @@
 //!   `railway=light_rail`, standard gauge (1435 mm +/- 15 mm, or untagged so
 //!   1435 mm is assumed). Abandoned, disused, dismantled, razed, tram, narrow
 //!   gauge and other non-rail ways are ignored.
-//! * Service ways `service=siding`, `service=yard`, `service=spur` and
-//!   `service=crossover` are ignored unless the way is clearly part of the
-//!   drivable line: it has `usage=main` or `usage=branch`, it has a
-//!   `maxspeed` tag, or it is at least 500 m long. A crossover is treated as
-//!   a short connection between running lines, not as a running line, so it
-//!   does not create a turnout of its own. `usage=branch` is kept as a
-//!   normal drivable way; it only ranks below `usage=main` when the main line
-//!   is chosen at a junction.
+//! * Service ways `service=siding`, `service=yard` and `service=spur` are
+//!   ignored unless the way is clearly part of the drivable line: it has
+//!   `usage=main` or `usage=branch`, it has a `maxspeed` tag, or it is at
+//!   least 500 m long. A `service=crossover` is a short connection between
+//!   two running lines: it stays eligible, so each end is found as a junction
+//!   where the crossover leaves or joins the running line. `usage=branch` is
+//!   kept as a normal drivable way; it only ranks below `usage=main` when the
+//!   main line is chosen at a junction.
 //! * Each way is split at every node it shares with another eligible track
 //!   way. A node shared by only one way (a bend or a bridge/tunnel split in
 //!   the middle of a way) is not a shared node.
@@ -98,10 +98,7 @@ fn is_closed_loop(points: &[LatLon]) -> bool {
 /// True for a way whose service tag says it is not part of the running line,
 /// unless the tags or length show it is clearly a running line.
 fn service_skipped(tags: &RailTags, length_m: f64) -> bool {
-    if !matches!(
-        tags.service.as_str(),
-        "siding" | "yard" | "spur" | "crossover"
-    ) {
+    if !matches!(tags.service.as_str(), "siding" | "yard" | "spur") {
         return false;
     }
     let usage_ok = matches!(tags.usage.as_str(), "main" | "branch");
@@ -655,9 +652,10 @@ mod tests {
         assert!(d.junctions.iter().all(|j| j.branches.len() == 3));
     }
 
-    /// Crossover service way is skipped and does not make turnouts.
+    /// A short crossover service way is a real connection between two
+    /// running lines: both ends are junctions with three arms each.
     #[test]
-    fn crossover_service_way_is_skipped() {
+    fn crossover_service_way_gives_two_junctions() {
         let mut cross = way_tags(3, &[(0.0, 0.0), (30.0, 4.0)], "", "crossover");
         cross.tags.maxspeed_kmh = None;
         let ways = vec![
@@ -666,7 +664,8 @@ mod tests {
             cross,
         ];
         let d = detect(&ways);
-        assert!(d.junctions.is_empty());
+        assert_eq!(d.junctions.len(), 2, "both ends of the crossover");
+        assert!(d.junctions.iter().all(|j| j.branches.len() == 3));
     }
 
     /// Closed loop way touching a main line at one node is ignored.
@@ -752,5 +751,38 @@ mod tests {
         assert_eq!(idx, 1);
         // 90 degrees over 100 m = 0.9 deg/m.
         assert!((rate - 0.9).abs() < 0.01, "{rate}");
+    }
+
+    #[test]
+    fn crossover_between_parallel_tracks_is_two_junctions() {
+        use crate::openworld::map_data::{RailTags, RailWay};
+        let b = LatLon::new(56.0, -3.0);
+        let ll = |x: f64, y: f64| {
+            LatLon::new(
+                b.lat + y / 110_574.0,
+                b.lon + x / (111_320.0 * b.lat.to_radians().cos()),
+            )
+        };
+        let way = |id: i64, pts: &[(f64, f64)], service: &str| RailWay {
+            tags: RailTags {
+                railway: "rail".to_string(),
+                gauge_mm: Some(1435.0),
+                service: service.to_string(),
+                way_id: id,
+                ..Default::default()
+            },
+            points: pts.iter().map(|(x, y)| ll(*x, *y)).collect(),
+        };
+        let ways = vec![
+            way(1, &[(-100.0, 0.0), (0.0, 0.0), (200.0, 0.0)], ""),
+            way(2, &[(-100.0, 3.4), (100.0, 3.4), (200.0, 3.4)], ""),
+            // Short crossover between the two running lines, tagged as such.
+            way(3, &[(0.0, 0.0), (100.0, 3.4)], "crossover"),
+        ];
+        let js = detect_junctions(&ways);
+        assert_eq!(js.len(), 2, "both ends of a crossover are junctions");
+        for j in &js {
+            assert_eq!(j.branches.len(), 3, "two running arms plus crossover arm");
+        }
     }
 }

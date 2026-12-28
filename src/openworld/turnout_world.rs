@@ -47,11 +47,25 @@ pub struct WorldTrim {
     pub to: Vec2,
 }
 
+/// One turnout geometry ready for the shared world assembly.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlannedTurnout {
+    /// Junction node in local metres.
+    pub node: Vec2,
+    /// Through centre line, far side to far side through the node.
+    pub through: Vec<Vec2>,
+    /// Diverging centre line from the switch toe to the join on the true way.
+    pub diverging: Vec<Vec2>,
+    /// The three arms leaving the node, used to trim duplicate raw rails.
+    pub links: Vec<Vec<Vec2>>,
+}
+
 /// Result of planning all turnouts of a corridor.
 #[derive(Debug, Clone, Default)]
 pub struct WorldPlan {
     pub curves: Vec<WorldCurve>,
     pub trims: Vec<WorldTrim>,
+    pub turnouts: Vec<PlannedTurnout>,
     pub junctions: usize,
     pub branch_turnouts: usize,
     pub missing_main: usize,
@@ -463,7 +477,28 @@ fn plan_junction(
         if end >= 1 && !route_uses {
             let points = t.branch_line[..=end].to_vec();
             if polyline_length(&points) > 0.5 {
-                plan.curves.push(WorldCurve { points, look });
+                plan.curves.push(WorldCurve {
+                    points: points.clone(),
+                    look,
+                });
+                let mut links_out: Vec<Vec<Vec2>> = Vec::new();
+                // Arms leave the node; link_zones measures them outward.
+                for arm_raw in [&arms_local[ma], &arms_local[mb], &arms_local[*branch_idx]] {
+                    let outward = if arm_raw.last().map(|p| p.distance(node)).unwrap_or(1.0)
+                        < arm_raw.first().map(|p| p.distance(node)).unwrap_or(0.0)
+                    {
+                        arm_raw.iter().rev().copied().collect()
+                    } else {
+                        arm_raw.clone()
+                    };
+                    links_out.push(outward);
+                }
+                plan.turnouts.push(PlannedTurnout {
+                    node,
+                    through: t.main_line.clone(),
+                    diverging: points,
+                    links: links_out,
+                });
             }
         }
         plan.branch_turnouts += 1;
@@ -550,23 +585,18 @@ pub fn plan_skipping(ways: &[RailWay], origin: LatLon, route: &[Vec2], skip: &[V
     plan_detection(&detection, ways, origin, route)
 }
 
-/// Plan only junctions that are real mapped switch nodes. A junction without
-/// switch data is not a turnout and gets no synthetic connector curve.
+/// Plan every detected junction unless its node is in `skip` (used for
+/// Network Rail 4-link diamond crossings). No mapped `railway=switch` tag is
+/// needed: a shared node with three or more drivable arms is a real turnout,
+/// and its geometry comes from the rail ways themselves.
 pub fn plan_with_switches(
     ways: &[RailWay],
     origin: LatLon,
     route: &[Vec2],
     skip: &[Vec2],
-    switches: &[Vec2],
+    _switches: &[Vec2],
 ) -> WorldPlan {
-    let mut detection = detect(ways);
-    detection.junctions.retain(|j| {
-        let xy = to_local(origin, j.node);
-        let skipped = skip.iter().any(|s| s.distance(xy) <= 2.0);
-        let real_switch = switches.iter().any(|s| s.distance(xy) <= 4.0);
-        !skipped && real_switch
-    });
-    plan_detection(&detection, ways, origin, route)
+    plan_skipping(ways, origin, route, skip)
 }
 
 /// Same as `plan`, using an existing junction detection.
@@ -705,20 +735,32 @@ mod tests {
     }
 
     #[test]
-    fn only_a_real_switch_node_gets_a_turnout_curve() {
+    fn every_shared_node_junction_gets_a_turnout_without_switch_tag() {
         let ways = y_junction("siding", "industrial");
         let route = main_route();
         let origin = base();
-        let plain = plan_with_switches(&ways, origin, &route, &[], &[]);
+        let planned = plan_with_switches(&ways, origin, &route, &[], &[]);
+        assert_eq!(planned.junctions, 1, "shared node junction is planned");
         assert!(
-            plain.curves.is_empty() && plain.trims.is_empty(),
-            "a plain shared node with no switch data must not invent rails or trims"
+            planned.turnouts.len() == 1,
+            "a real turnout assembly is built without any mapped switch tag"
         );
-        let real = plan_with_switches(&ways, origin, &route, &[], &[Vec2::new(0.0, 0.0)]);
+        let t = &planned.turnouts[0];
         assert!(
-            !real.curves.is_empty(),
-            "a mapped switch node still builds its real turnout curve"
+            t.diverging.len() > 2 && t.through.len() > 2,
+            "through and diverging centre lines are present"
         );
+        assert!(
+            !planned.trims.is_empty(),
+            "the raw branch arm under the turnout is trimmed away"
+        );
+        // A plain continuation node is not a junction and gets nothing.
+        let straight = vec![
+            way(1, &[(-100.0, 0.0), (0.0, 0.0)], "main", ""),
+            way(2, &[(0.0, 0.0), (100.0, 0.0)], "main", ""),
+        ];
+        let plain = plan_with_switches(&straight, origin, &route, &[], &[]);
+        assert!(plain.turnouts.is_empty() && plain.trims.is_empty());
     }
 
     #[test]

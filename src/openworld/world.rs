@@ -834,6 +834,9 @@ pub struct OwTurnout {
     pub links: Vec<Vec<Vec2>>,
     pub s: f32,
     pub radius: f32,
+    /// True for a synthetic turnout whose diverging centre line runs all the
+    /// way to its join on the true branch way (not only through the frog).
+    pub full_diverging: bool,
 }
 
 /// Corridor features projected into the local track frame (x east, z north).
@@ -5536,6 +5539,7 @@ fn add_nwr_turnouts(
             ],
             s: nearest_s_index(route_index, node),
             radius,
+            full_diverging: false,
         });
     }
 }
@@ -6097,6 +6101,7 @@ fn project_features_indexed(
         super::turnout_world::WorldPlan {
             curves: Vec::new(),
             trims: Vec::new(),
+            turnouts: Vec::new(),
             junctions: 0,
             branch_turnouts: 0,
             missing_main: 0,
@@ -6227,7 +6232,24 @@ fn project_features_indexed(
         .collect();
     curve_s.sort();
     curve_s.dedup_by(|a, b| (*a - *b).abs() < 20);
-    for curve in plan.curves {
+    for curve in &plan.curves {
+        // A synthetic turnout assembly draws its own diverging road from
+        // the toe to the join, so skip the matching branch curve here.
+        let dup = plan.turnouts.iter().any(|t| {
+            let a = t.diverging.first();
+            let b = t.diverging.last();
+            let ends = |p: Vec2| {
+                (a.is_some_and(|q| q.distance(p) < 1.5)) && (b.is_some_and(|q| q.distance(p) < 1.5))
+            };
+            let c = &curve.points;
+            match (c.first(), c.last()) {
+                (Some(ca), Some(cb)) => ends(*ca) && ends(*cb),
+                _ => false,
+            }
+        });
+        if dup {
+            continue;
+        }
         let before = out.rails.len();
         let curve_source = if nwr_present {
             "NWR"
@@ -6239,7 +6261,7 @@ fn project_features_indexed(
         add_rail_feature(
             &mut out,
             route_index,
-            curve.points,
+            curve.points.clone(),
             false,
             0,
             curve_source,
@@ -6252,6 +6274,27 @@ fn project_features_indexed(
     // No synthetic companion track is invented from a "tracks" tag: every
     // other rail must come from a real mapped track line with its own source.
     add_nwr_turnouts(alignment, route_index, corridor, &mut out);
+    // OSM junctions get the same shared turnout assembly: one through bed,
+    // switch blades, frog and check rails, and one diverging road that runs
+    // from the toe on the main line to the join on the true branch way.
+    for t in &plan.turnouts {
+        let radius = t
+            .through
+            .iter()
+            .chain(t.diverging.iter())
+            .map(|p| p.distance(t.node))
+            .fold(0.0f32, f32::max)
+            + 10.0;
+        out.turnouts.push(OwTurnout {
+            node: t.node,
+            through: t.through.clone(),
+            diverging: t.diverging.clone(),
+            links: t.links.clone(),
+            s: nearest_s_index(route_index, t.node),
+            radius,
+            full_diverging: true,
+        });
+    }
     // Every live track centre line beside the driven line shares the track
     // clearance zone. Snapshot the lines before scenery is filtered.
     let rails: Vec<super::world::OwRail> = out.rails.clone();
