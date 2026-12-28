@@ -388,6 +388,9 @@ pub struct PhotoChunk {
     /// hide an end wall while a neighbouring chunk covers that edge.
     pub ground_edge_start: PhotoMesh,
     pub ground_edge_end: PhotoMesh,
+    /// Number of leading `ground` vertices that form the visible surface and
+    /// skirts. The rest is the hidden underside sheet added after them.
+    pub ground_surface_verts: usize,
     pub solid: Vec<(Surface, PhotoMesh)>,
     pub broad: PhotoMesh,
     pub conifer: PhotoMesh,
@@ -1630,7 +1633,7 @@ fn blend_rail_benches(natural: f32, fits: &[(f32, f32)]) -> f32 {
     let mut weight_sum = 0.0f32;
     for &(d, bed) in fits {
         let delta = bed - natural;
-        let width = (delta.abs() * 1.8 + 2.4).max(3.6).min(80.0);
+        let width = (delta.abs() * 3.2 + 2.4).max(5.0).min(160.0);
         let w = if d <= FLAT {
             1.0
         } else if d < FLAT + width {
@@ -1664,7 +1667,7 @@ fn rail_bench_fit(y: f32, bed: f32, d: f32) -> f32 {
     // A real cutting or embankment has a gentle side slope, not a steep wall.
     // Spread the change over enough width that ballast never ends in a tall
     // sloped lip where it meets the ground.
-    let width = (delta.abs() * 1.8 + 2.4).max(3.6).min(80.0);
+    let width = (delta.abs() * 3.2 + 2.4).max(5.0).min(160.0);
     let t = ((d - FLAT) / width).clamp(0.0, 1.0);
     let smooth = t * t * (3.0 - 2.0 * t);
     bed + (y - bed) * smooth
@@ -2266,6 +2269,8 @@ fn build_terrain(
         &weights, &grid,
     );
     lower_folded_ground_mesh(chunk, alignment, track, s0, s1);
+    chunk.ground_surface_verts = chunk.ground.positions.len();
+    close_terrain_underside(chunk, cols, rows);
 }
 
 /// Close the terrain grid into a solid sheet: add a deep perimeter skirt and
@@ -2294,26 +2299,11 @@ fn close_terrain_ground(chunk: &mut PhotoChunk, cols: usize, rows: usize) {
         return;
     }
     let mut centre = Vec3::ZERO;
-    let mut min_bottom = f32::INFINITY;
     for &i in &ring {
         let p = Vec3::from(chunk.ground.positions[i]);
         centre += p;
-        min_bottom = min_bottom.min(p.y - SKIRT_DEPTH);
     }
     centre /= count as f32;
-    // Side wall: top perimeter vertex to a vertex well below it.
-    let mut bottom = Vec::with_capacity(count);
-    for &i in &ring {
-        let p = Vec3::from(chunk.ground.positions[i]);
-        let colour = chunk.ground.colors[i];
-        let idx = chunk.ground.vertex(
-            Vec3::new(p.x, p.y - SKIRT_DEPTH, p.z),
-            Vec3::NEG_Y,
-            Vec2::new(-1.0, 0.0),
-            colour,
-        );
-        bottom.push(idx);
-    }
     let mut edge_start = PhotoMesh::default();
     let mut edge_end = PhotoMesh::default();
     for k in 0..count {
@@ -2352,25 +2342,37 @@ fn close_terrain_ground(chunk: &mut PhotoChunk, cols: usize, rows: usize) {
     }
     chunk.ground_edge_start = edge_start;
     chunk.ground_edge_end = edge_end;
-    // Underside cap: a fan below the skirt that closes the bottom of the sheet.
-    let under_y = min_bottom - SKIRT_DEPTH;
-    let under = chunk.ground.vertex(
-        Vec3::new(centre.x, under_y, centre.z),
-        Vec3::NEG_Y,
-        Vec2::new(-1.0, 0.0),
-        chunk.ground.colors[ring[0]],
-    );
-    for k in 0..count {
-        let mut a = bottom[k];
-        let mut b = bottom[(k + 1) % count];
-        let pa = Vec3::from(chunk.ground.positions[a as usize]);
-        let pb = Vec3::from(chunk.ground.positions[b as usize]);
-        let pu = Vec3::from(chunk.ground.positions[under as usize]);
-        let n = (pb - pa).cross(pu - pa);
-        if n.y > 0.0 {
-            std::mem::swap(&mut a, &mut b);
+}
+
+/// Underside sheet: follow the real ground SKIRT_DEPTH below every grid
+/// vertex so the mesh is closed everywhere. A flat fan from the perimeter to
+/// one low centre point cuts through hillsides and reads as a dark wall at
+/// the loaded terrain edge.
+fn close_terrain_underside(chunk: &mut PhotoChunk, cols: usize, rows: usize) {
+    let grid_n = cols * rows;
+    if grid_n == 0 || chunk.ground.positions.len() < grid_n {
+        return;
+    }
+    let base = chunk.ground.positions.len() as u32;
+    let colours: Vec<[f32; 4]> = chunk.ground.colors[..grid_n].to_vec();
+    let tops: Vec<[f32; 3]> = chunk.ground.positions[..grid_n].to_vec();
+    for i in 0..grid_n {
+        let p = tops[i];
+        chunk.ground.vertex(
+            Vec3::new(p[0], p[1] - 3.0, p[2]),
+            Vec3::NEG_Y,
+            Vec2::new(-1.0, 0.0),
+            colours[i],
+        );
+    }
+    for c in 0..cols - 1 {
+        for r in 0..rows - 1 {
+            let a = base + (c * rows + r) as u32;
+            let b = a + 1;
+            let d = base + ((c + 1) * rows + r) as u32;
+            let e = d + 1;
+            chunk.ground.indices.extend_from_slice(&[d, b, a, d, e, b]);
         }
-        chunk.ground.indices.extend_from_slice(&[a, b, under]);
     }
 }
 
@@ -4665,6 +4667,25 @@ fn platform_safe_spans(
     spans
 }
 
+/// True when a mapped platform outline lies beside the driven line. A
+/// platform mapped beside another parallel track or an old trackbed can be
+/// many metres away; building it along the driven line leaves a flat slab on
+/// the grass with no track beside it.
+fn platform_beside_driven_line(
+    alignment: &Alignment,
+    pf: &super::world::OwPlatform,
+) -> bool {
+    if pf.outline.is_empty() {
+        return false;
+    }
+    let nearest = pf
+        .outline
+        .iter()
+        .map(|p| platform_sd(alignment, *p).1.abs())
+        .fold(f32::INFINITY, f32::min);
+    nearest <= clearance::platform_edge_min_lateral() + 4.0
+}
+
 /// Derive a safe platform strip on the correct side of its serving track from
 /// a mapped OSM/OS outline: side, inner offset, outer offset and route span.
 fn mapped_platform_strip(
@@ -4739,7 +4760,7 @@ fn build_platforms(
     let in_chunk = |s: f32, radius: f32| s + radius >= s0 - 1.0 && s - radius <= s1 + 1.0;
     let other_rails = rails_off_driven_line(alignment, &features.rails);
     for pf in &features.platforms {
-        if !in_chunk(pf.s, pf.radius + 10.0) {
+        if !in_chunk(pf.s, pf.radius + 10.0) || !platform_beside_driven_line(alignment, pf) {
             continue;
         }
         let Some((side, inner, outer, pf_s0, pf_s1)) = mapped_platform_strip(alignment, pf) else {
@@ -5009,7 +5030,9 @@ fn build_stations(
         // ways cannot be built clear of the track - gets a platform on its
         // side, and a second one when another track runs along the far side.
         let mapped_platform_built = features.platforms.iter().any(|pf| {
-            if !(pf.s + pf.radius >= s_center - 160.0 && pf.s - pf.radius <= s_center + 160.0) {
+            if !(pf.s + pf.radius >= s_center - 160.0 && pf.s - pf.radius <= s_center + 160.0)
+                || !platform_beside_driven_line(alignment, pf)
+            {
                 return false;
             }
             let Some((pf_side, pf_inner, pf_outer, pf_s0, pf_s1)) =
@@ -7469,6 +7492,7 @@ fn road_node_pins(
         let p = list[0].1;
         let mut crossing_h = f32::NEG_INFINITY;
         let mut plain_h = f32::NEG_INFINITY;
+        let mut ground_way_at_node = false;
         for &ri in &ids {
             let road = &features.roads[ri];
             if road.crossing.is_some() {
@@ -7478,16 +7502,23 @@ fn road_node_pins(
                     crossing_h = crossing_h.max(h);
                 }
             } else {
+                if !road.bridge {
+                    ground_way_at_node = true;
+                }
                 let h = road_base_ground(alignment, dem, track, rails, waters, p) + road_lift(road);
                 if h.is_finite() {
                     plain_h = plain_h.max(h);
                 }
             }
         }
-        let h = if crossing_h.is_finite() {
-            crossing_h
-        } else {
+        // A ground path or street that meets a bridge approach keeps its own
+        // ground height. Only a road that is itself on the bridge carries the
+        // deck height; otherwise the ground way is lifted to the deck and the
+        // terrain is filled into a tall mound beside the line.
+        let h = if ground_way_at_node || !crossing_h.is_finite() {
             plain_h
+        } else {
+            crossing_h
         };
         if h.is_finite() {
             pins.insert(*key, h);
@@ -14024,7 +14055,12 @@ mod tests {
             .fold(f32::NEG_INFINITY, f32::max);
         assert!(roof_high.is_finite(), "flat roof mesh built");
         let mut over_footprint = 0usize;
-        for p in &chunk.ground.positions {
+        for p in chunk
+            .ground
+            .positions
+            .iter()
+            .take(chunk.ground_surface_verts)
+        {
             let local = Vec2::new(p[0], p[2]) - shift;
             if point_in_poly(local, &outline) {
                 over_footprint += 1;
@@ -15876,10 +15912,10 @@ mod tests {
             source: "OpenStreetMap Overpass",
             layer: "railway=platform",
             outline: vec![
-                Vec2::new(20.0, 50.0),
-                Vec2::new(28.0, 50.0),
-                Vec2::new(28.0, 70.0),
-                Vec2::new(20.0, 70.0),
+                Vec2::new(2.0, 50.0),
+                Vec2::new(5.0, 50.0),
+                Vec2::new(5.0, 70.0),
+                Vec2::new(2.0, 70.0),
             ],
             area: true,
             s: 60.0,
@@ -17615,6 +17651,7 @@ mod tests {
             .ground
             .positions
             .iter()
+            .take(chunk.ground_surface_verts)
             .filter(|p| (p[2] - z_col).abs() < 0.2 && p[0] > 55.0 && p[0] < 235.0)
             .map(|p| (p[0], p[1]))
             .collect();

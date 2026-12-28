@@ -559,7 +559,10 @@ pub(crate) fn terrain_height(alignment: &Alignment, dem: &mut DemCache, p: Vec2)
     // never shows and the track stays hidden. A cutting or an embankment has
     // steep sides from the trackbed up or down to the natural ground. The
     // open approaches to a tunnel are cut steeply back to the portal face.
-    let mut slope_div = 2.4f32;
+    // Effective steepest slope of a smoothstep of width delta * slope_div is
+    // 1.5 / slope_div. Keep the steepest part near 1:2.5 (about 22 degrees),
+    // the normal railway cutting and embankment slope.
+    let mut slope_div = 3.8f32;
     let mut min_width = 10.0f32;
     let mut flat_half = RAIL_FORMATION_HALF_W;
     if let Some(st) = alignment.structure_at(s) {
@@ -578,12 +581,12 @@ pub(crate) fn terrain_height(alignment: &Alignment, dem: &mut DemCache, p: Vec2)
                 return cap + (raw - cap) * smooth;
             }
             AlignStructureKind::Cutting => {
-                slope_div = 2.6;
+                slope_div = 4.0;
                 min_width = 10.0;
                 flat_half = RAIL_FORMATION_HALF_W;
             }
             AlignStructureKind::Embankment => {
-                slope_div = 2.6;
+                slope_div = 4.0;
                 min_width = 10.0;
                 flat_half = RAIL_FORMATION_HALF_W;
             }
@@ -607,7 +610,7 @@ pub(crate) fn terrain_height(alignment: &Alignment, dem: &mut DemCache, p: Vec2)
         }
         if gap < 45.0 {
             let near = (1.0 - gap / 45.0).clamp(0.0, 1.0);
-            slope_div = 2.6;
+            slope_div = 4.0;
             min_width = 10.0;
             flat_half = flat_half.max(RAIL_FORMATION_HALF_W + 1.3 * near);
         }
@@ -616,9 +619,8 @@ pub(crate) fn terrain_height(alignment: &Alignment, dem: &mut DemCache, p: Vec2)
     let bed = bed_from_rail_top(rail);
     let delta = raw - bed;
     // The ground leaves the trackbed at a gentle side slope: a flat formation
-    // strip beside the ballast, then about 1:2.6 for a cutting or embankment
-    // and 1:2.4 everywhere else. The smoothstep keeps the steepest part near
-    // 1:1.7 (about 30 degrees), so a deep cut reads as a bank, never a wall.
+    // strip beside the ballast, then about 1:2.5 at the steepest for a cutting
+    // or embankment and slightly gentler everywhere else.
     // The width is set by the real height difference, with no fixed cutoff
     // radius, so the bench stays close to the corridor and never forms a
     // flat sheet or terrace across the town beside the line.
@@ -626,7 +628,7 @@ pub(crate) fn terrain_height(alignment: &Alignment, dem: &mut DemCache, p: Vec2)
     // natural hillside far from the line keeps its own shape beyond 120 m.
     // Within that limit the slope stays gentle; on a normal cut or fill the
     // width comes from the real height difference and is far shorter.
-    const MAX_SIDE_WIDTH_M: f32 = 120.0;
+    const MAX_SIDE_WIDTH_M: f32 = 220.0;
     let width = (delta.abs() * slope_div)
         .max(min_width)
         .min(MAX_SIDE_WIDTH_M);
