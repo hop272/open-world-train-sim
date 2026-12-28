@@ -44,7 +44,9 @@ struct WorldConfig {
     double flat_half = 4.0;        // flat formation strip each side of every centre line
     double side_slope = 2.5;       // 1 : 2.5 side slope (run per unit rise)
     double slope_width_cap = 220;  // widest graded side slope in metres
-    double ground_cell = 5.0;      // ground grid cell in metres
+    double ground_cell = 4.0;      // ground grid step along the route and in the outer band (metres)
+    double ground_fine_cell = 2.0; // ground grid step across the route in the fine band near the tracks
+    double ground_fine_half = 100.0; // half width of the fine band each side of the route (metres)
     double underside_below = 5.0;  // underside sits this far below natural ground
     double join_radius = 28.0;     // a loose track end nearer than this to another track joins it
     // Track cross-section (metres):

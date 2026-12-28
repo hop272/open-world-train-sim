@@ -8,35 +8,38 @@
   "ahead": 1050,
   "ground_half": 420,
   "track_half": 340,
-  "ground_cell": 5.0,
+  "ground_cell": 4.0,
+  "ground_fine_cell": 2.0,
+  "ground_fine_half": 100.0,
   "join_radius": 28.0
  },
  "views": [
   {
    "name": "01_driver_eye",
-   "s": 440,
+   "s": 462,
    "lateral": 0.0,
-   "eye": 2.6,
-   "look_s": 560,
-   "look_lateral": 0.0,
-   "look_height": 1.2,
+   "eye": 2.8,
+   "look_s": 600,
+   "look_lateral": -6.0,
+   "look_height": 3.0,
    "fov": 62
   },
   {
    "name": "02_overhead",
-   "top": true,
-   "look_s": 560,
-   "look_lateral": 30,
-   "height": 150,
-   "look_height": 0,
-   "fov": 55
+   "s": 445,
+   "lateral": -70,
+   "eye": 52,
+   "look_s": 540,
+   "look_lateral": 95,
+   "look_height": 4.0,
+   "fov": 60
   },
   {
    "name": "03_far",
-   "s": 650,
+   "s": 700,
    "lateral": 0.0,
-   "eye": 9.0,
-   "look_s": 1000,
+   "eye": 11.0,
+   "look_s": 1010,
    "look_lateral": 0.0,
    "look_height": 0.0,
    "fov": 55
@@ -44,11 +47,30 @@
   {
    "name": "04_yard",
    "top": true,
-   "look_s": -260,
-   "look_lateral": 0,
-   "height": 170,
+   "look_s": -268,
+   "look_lateral": -30,
+   "height": 320,
    "look_height": 0,
+   "fov": 60
+  },
+  {
+   "name": "05_turnout",
+   "s": -243,
+   "lateral": 30,
+   "eye": 7.5,
+   "look_s": -211,
+   "look_lateral": 45.5,
+   "look_height": 0.3,
    "fov": 55
+  },
+  {
+   "name": "06_turnout_top",
+   "top": true,
+   "look_s": -213,
+   "look_lateral": 43,
+   "height": 30,
+   "look_height": 0,
+   "fov": 45
   }
  ]
 }

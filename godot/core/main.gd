@@ -27,7 +27,7 @@ func _make_materials() -> Dictionary:
 	gm.set_shader_parameter("soil_tex", _texture("soil"))
 	m["ground"] = gm
 
-	m["ballast"] = _standard("ballast", Color(0.86, 0.84, 0.80), 0.95, 0.0)
+	m["ballast"] = _standard("ballast", Color(0.78, 0.76, 0.72), 0.95, 0.0)
 	m["sleeper"] = _standard("sleeper", Color(0.72, 0.64, 0.56), 0.88, 0.0)
 	m["rail"] = _standard("", Color(0.33, 0.30, 0.27), 0.34, 0.78)
 	m["steel"] = _standard("metal", Color(0.42, 0.40, 0.38), 0.5, 0.55)
@@ -52,7 +52,7 @@ func _make_environment() -> void:
 	var sky := Sky.new()
 	var sky_mat := ProceduralSkyMaterial.new()
 	sky_mat.sky_top_color = Color(0.24, 0.42, 0.72)
-	sky_mat.sky_horizon_color = Color(0.68, 0.77, 0.86)
+	sky_mat.sky_horizon_color = Color(0.70, 0.78, 0.87)
 	sky_mat.sky_curve = 0.12
 	sky_mat.ground_bottom_color = Color(0.20, 0.22, 0.20)
 	sky_mat.ground_horizon_color = Color(0.62, 0.68, 0.72)
@@ -63,28 +63,28 @@ func _make_environment() -> void:
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.ambient_light_sky_contribution = 1.0
-	env.ambient_light_energy = 0.85
+	env.ambient_light_energy = 0.45
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	env.tonemap_white = 1.4
+	env.tonemap_white = 1.6
 	env.fog_enabled = true
 	env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
-	env.fog_light_color = Color(0.66, 0.73, 0.80)
+	env.fog_light_color = Color(0.70, 0.77, 0.85)
 	env.fog_light_energy = 1.0
 	env.fog_sun_scatter = 0.25
-	env.fog_aerial_perspective = 0.55
+	env.fog_aerial_perspective = 0.45
 	env.fog_depth_curve = 1.0
-	env.fog_density = 0.0016
+	env.fog_density = 0.0006
 	env.glow_enabled = false
 	env_node.environment = env
 	add_child(env_node)
 
 	sun = DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-36.0, 138.0, 0.0)
+	sun.rotation_degrees = Vector3(-27.0, 24.0, 0.0)
 	sun.light_color = Color(1.0, 0.96, 0.88)
-	sun.light_energy = 1.35
+	sun.light_energy = 1.8
 	sun.shadow_enabled = true
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-	sun.directional_shadow_max_distance = 420.0
+	sun.directional_shadow_max_distance = 600.0
 	sun.directional_shadow_split_1 = 0.25
 	sun.directional_shadow_blend_splits = true
 	sun.shadow_bias = 0.08
@@ -136,6 +136,12 @@ func _ready() -> void:
 		push_error("OWWorld build failed: " + String(ow.last_error()))
 		get_tree().quit(3)
 		return
+	var hide := OS.get_environment("OW_HIDE")
+	if hide != "":
+		for hn in hide.split(","):
+			var hc: Node = ow.get_node_or_null(hn)
+			if hc:
+				hc.visible = false
 	var st: Dictionary = ow.stats()
 	print("OW build ms=", build_ms)
 	print("OW stats=", JSON.stringify(st))

@@ -76,6 +76,8 @@ public:
         read_opt(opts, "ground_half", cfg.ground_half);
         read_opt(opts, "track_half", cfg.track_half);
         read_opt(opts, "ground_cell", cfg.ground_cell);
+        read_opt(opts, "ground_fine_cell", cfg.ground_fine_cell);
+        read_opt(opts, "ground_fine_half", cfg.ground_fine_half);
         read_opt(opts, "join_radius", cfg.join_radius);
         read_opt(opts, "flat_half", cfg.flat_half);
         read_opt(opts, "side_slope", cfg.side_slope);

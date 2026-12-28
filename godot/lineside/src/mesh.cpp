@@ -1,0 +1,290 @@
+#include "ow/lineside.hpp"
+
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+
+#include "internal.hpp"
+
+namespace ow {
+
+namespace {
+
+Vec3 sub(const Vec3& a, const Vec3& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+Vec3 cross(const Vec3& a, const Vec3& b) {
+  return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+Vec3 normalize(const Vec3& a) {
+  double l = std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
+  if (l < 1e-12) return {0, 1, 0};
+  return {a.x / l, a.y / l, a.z / l};
+}
+
+}  // namespace
+
+void Mesh::clear() {
+  positions.clear();
+  normals.clear();
+  colors.clear();
+  indices.clear();
+}
+
+std::uint32_t Mesh::add_vertex(const Vec3& p, const Vec3& n, float r, float g, float b) {
+  std::uint32_t i = static_cast<std::uint32_t>(positions.size() / 3);
+  positions.push_back(static_cast<float>(p.x));
+  positions.push_back(static_cast<float>(p.y));
+  positions.push_back(static_cast<float>(p.z));
+  normals.push_back(static_cast<float>(n.x));
+  normals.push_back(static_cast<float>(n.y));
+  normals.push_back(static_cast<float>(n.z));
+  colors.push_back(r);
+  colors.push_back(g);
+  colors.push_back(b);
+  return i;
+}
+
+void Mesh::add_tri(std::uint32_t a, std::uint32_t b, std::uint32_t c) {
+  indices.push_back(a);
+  indices.push_back(b);
+  indices.push_back(c);
+}
+
+void Mesh::add_quad(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& d, float cr, float cg,
+                    float cb) {
+  Vec3 n = normalize(cross(sub(b, a), sub(c, a)));
+  std::uint32_t ia = add_vertex(a, n, cr, cg, cb);
+  std::uint32_t ib = add_vertex(b, n, cr, cg, cb);
+  std::uint32_t ic = add_vertex(c, n, cr, cg, cb);
+  std::uint32_t id = add_vertex(d, n, cr, cg, cb);
+  add_tri(ia, ib, ic);
+  add_tri(ia, ic, id);
+}
+
+void Mesh::add_quad_double(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& d, float cr,
+                           float cg, float cb) {
+  add_quad(a, b, c, d, cr, cg, cb);
+  add_quad(d, c, b, a, cr, cg, cb);
+}
+
+void Mesh::add_box(const Vec3& center, const Vec3& u, const Vec3& v, const Vec3& w, double hu,
+                   double hv, double hw, float r, float g, float bl) {
+  auto corner = [&](double su, double sv, double sw) {
+    return Vec3{center.x + u.x * hu * su + v.x * hv * sv + w.x * hw * sw,
+                center.y + u.y * hu * su + v.y * hv * sv + w.y * hw * sw,
+                center.z + u.z * hu * su + v.z * hv * sv + w.z * hw * sw};
+  };
+  Vec3 p000 = corner(-1, -1, -1), p100 = corner(1, -1, -1), p010 = corner(-1, 1, -1),
+       p110 = corner(1, 1, -1);
+  Vec3 p001 = corner(-1, -1, 1), p101 = corner(1, -1, 1), p011 = corner(-1, 1, 1),
+       p111 = corner(1, 1, 1);
+  add_quad(p000, p100, p110, p010, r, g, bl);  // -w
+  add_quad(p001, p011, p111, p101, r, g, bl);  // +w
+  add_quad(p000, p010, p011, p001, r, g, bl);  // -u
+  add_quad(p100, p101, p111, p110, r, g, bl);  // +u
+  add_quad(p000, p001, p101, p100, r, g, bl);  // -v
+  add_quad(p010, p110, p111, p011, r, g, bl);  // +v
+}
+
+void Mesh::append(const Mesh& o) {
+  std::uint32_t base = static_cast<std::uint32_t>(positions.size() / 3);
+  positions.insert(positions.end(), o.positions.begin(), o.positions.end());
+  normals.insert(normals.end(), o.normals.begin(), o.normals.end());
+  colors.insert(colors.end(), o.colors.begin(), o.colors.end());
+  for (std::uint32_t i : o.indices) indices.push_back(base + i);
+}
+
+// --- DrivenLine -------------------------------------------------------------
+DrivenLine::DrivenLine(std::vector<LatLon> points, const Projection& proj, HeightFn rail_top_at)
+    : latlons_(std::move(points)), proj_(&proj), rail_top_at_(std::move(rail_top_at)) {
+  pts_.reserve(latlons_.size());
+  cum_.reserve(latlons_.size());
+  double acc = 0.0;
+  for (std::size_t i = 0; i < latlons_.size(); ++i) {
+    LocalPoint p = proj.to_local(latlons_[i]);
+    if (i > 0) {
+      double dx = p.x - pts_.back().x, dy = p.north - pts_.back().north;
+      acc += std::sqrt(dx * dx + dy * dy);
+    }
+    pts_.push_back(p);
+    cum_.push_back(acc);
+  }
+  total_ = acc;
+  // Rail top profile at the line's own vertices, smoothed once so DEM noise
+  // does not make the rail (and the platforms) bumpy.
+  top_.assign(latlons_.size(), 0.0);
+  if (rail_top_at_) {
+    for (std::size_t i = 0; i < latlons_.size(); ++i) top_[i] = rail_top_at_(latlons_[i]);
+    if (latlons_.size() >= 3) {
+      std::vector<double> raw = top_;
+      for (std::size_t i = 1; i + 1 < raw.size(); ++i)
+        top_[i] = 0.25 * raw[i - 1] + 0.5 * raw[i] + 0.25 * raw[i + 1];
+    }
+  }
+}
+
+DrivenLine::Hit DrivenLine::project(LocalPoint p) const {
+  Hit best;
+  double best_d2 = 1e30;
+  for (std::size_t i = 0; i + 1 < pts_.size(); ++i) {
+    double ax = pts_[i].x, ay = pts_[i].north;
+    double bx = pts_[i + 1].x, by = pts_[i + 1].north;
+    double dx = bx - ax, dy = by - ay;
+    double len2 = dx * dx + dy * dy;
+    if (len2 < 1e-12) continue;
+    double t = std::clamp(((p.x - ax) * dx + (p.north - ay) * dy) / len2, 0.0, 1.0);
+    double fx = ax + dx * t, fy = ay + dy * t;
+    double ddx = p.x - fx, ddy = p.north - fy;
+    double d2 = ddx * ddx + ddy * ddy;
+    if (d2 < best_d2) {
+      best_d2 = d2;
+      double len = std::sqrt(len2);
+      double tx = dx / len, ty = dy / len;
+      best.s = cum_[i] + len * t;
+      best.foot = {fx, fy};
+      best.tx = tx;
+      best.ty = ty;
+      best.offset = tx * ddy - ty * ddx;  // + = left of travel
+      best.dist = std::sqrt(d2);
+      best.ok = true;
+    }
+  }
+  return best;
+}
+
+LocalPoint DrivenLine::at(double s, double* tx, double* ty) const {
+  if (pts_.empty()) return {0, 0};
+  if (pts_.size() == 1) return pts_[0];
+  s = std::clamp(s, 0.0, total_);
+  auto it = std::upper_bound(cum_.begin(), cum_.end(), s);
+  std::size_t i = it == cum_.begin() ? 0 : static_cast<std::size_t>(it - cum_.begin() - 1);
+  if (i + 1 >= pts_.size()) i = pts_.size() - 2;
+  double seg = cum_[i + 1] - cum_[i];
+  double t = seg > 1e-9 ? (s - cum_[i]) / seg : 0.0;
+  double dx = pts_[i + 1].x - pts_[i].x, dy = pts_[i + 1].north - pts_[i].north;
+  double len = std::sqrt(dx * dx + dy * dy);
+  if (tx) *tx = len > 1e-9 ? dx / len : 1.0;
+  if (ty) *ty = len > 1e-9 ? dy / len : 0.0;
+  return {pts_[i].x + dx * t, pts_[i].north + dy * t};
+}
+
+double DrivenLine::rail_top_at_s(double s) const {
+  if (top_.empty()) return 0.0;
+  if (top_.size() == 1) return top_[0];
+  s = std::clamp(s, 0.0, total_);
+  auto it = std::upper_bound(cum_.begin(), cum_.end(), s);
+  std::size_t i = it == cum_.begin() ? 0 : static_cast<std::size_t>(it - cum_.begin() - 1);
+  if (i + 1 >= cum_.size()) i = cum_.size() - 2;
+  double seg = cum_[i + 1] - cum_[i];
+  double t = seg > 1e-9 ? (s - cum_[i]) / seg : 0.0;
+  return top_[i] + (top_[i + 1] - top_[i]) * t;
+}
+
+double DrivenLine::heading_at(double s) const {
+  double tx = 0, ty = 0;
+  at(s, &tx, &ty);
+  return std::atan2(tx, ty);
+}
+
+// --- JSON -------------------------------------------------------------------
+static void mesh_json(nlohmann::json& j, const Mesh& m) {
+  auto round = [](const std::vector<float>& v, int decimals) {
+    nlohmann::json a = nlohmann::json::array();
+    for (float f : v) {
+      if (decimals == 0)
+        a.push_back(f);
+      else
+        a.push_back(std::round(static_cast<double>(f) * 100.0) / 100.0);
+    }
+    return a;
+  };
+  j["positions"] = round(m.positions, 1);
+  j["normals"] = round(m.normals, 1);
+  j["colors"] = round(m.colors, 2);
+  j["indices"] = m.indices;
+}
+
+std::string LinesideScene::to_json() const {
+  nlohmann::json j;
+  nlohmann::json cj = nlohmann::json::array();
+  for (auto& c : crossings) {
+    nlohmann::json o;
+    o["road_id"] = c.road_id;
+    o["rail_id"] = c.rail_id;
+    o["road_name"] = c.road_name;
+    o["road_kind"] = c.road_kind;
+    o["lat"] = c.pos.lat;
+    o["lon"] = c.pos.lon;
+    o["world"] = {c.world.x, c.world.y, c.world.z};
+    o["rail_ids"] = c.rail_ids;
+    o["track_count"] = c.track_count;
+    o["rail_top_y"] = c.rail_top_y;
+    o["deck_top_y"] = c.deck_top_y;
+    o["flush_error_m"] = c.flush_error_m;
+    o["deck_length_m"] = c.deck_length_m;
+    o["deck_width_m"] = c.deck_width_m;
+    o["max_ramp_grade"] = c.max_ramp_grade;
+    o["ramp_length_a_m"] = c.ramp_length_a_m;
+    o["ramp_length_b_m"] = c.ramp_length_b_m;
+    o["road_joined_both_sides"] = c.road_joined_both_sides;
+    o["angle_deg"] = c.crossing_angle_deg;
+    o["road_dir"] = {c.road_dir.x, c.road_dir.y, c.road_dir.z};
+    nlohmann::json rc = nlohmann::json::array();
+    for (auto& p : c.road_centre_world) rc.push_back({p.x, p.y, p.z});
+    o["road_centre_world"] = rc;
+    cj.push_back(o);
+  }
+  j["crossings"] = cj;
+  nlohmann::json sj = nlohmann::json::array();
+  for (auto& s : stations) {
+    nlohmann::json o;
+    o["station_id"] = s.station_id;
+    o["name"] = s.name;
+    o["lat"] = s.pos.lat;
+    o["lon"] = s.pos.lon;
+    o["world"] = {s.world.x, s.world.y, s.world.z};
+    o["board_count"] = s.board_count;
+    o["board_world"] = {s.board_world.x, s.board_world.y, s.board_world.z};
+    o["board_facing"] = {s.board_facing.x, s.board_facing.y, s.board_facing.z};
+    o["board_name"] = s.board_name;
+    o["footbridges"] = s.footbridges;
+    o["subways"] = s.subways;
+    o["notes"] = s.notes;
+    nlohmann::json pj = nlohmann::json::array();
+    for (auto& p : s.platforms) {
+      pj.push_back({{"osm_id", p.osm_id},
+                    {"s0", p.s0},
+                    {"s1", p.s1},
+                    {"side", p.side},
+                    {"width_m", p.width_m},
+                    {"edge_m", p.edge_m},
+                    {"top_y_min", p.top_y_min},
+                    {"top_y_max", p.top_y_max},
+                    {"mapped_offset_m", p.mapped_offset_m},
+                    {"mapped_width_m", p.mapped_width_m}});
+    }
+    o["platforms"] = pj;
+    sj.push_back(o);
+  }
+  j["stations"] = sj;
+  nlohmann::json mj;
+  mesh_json(mj["road"], road_mesh);
+  mesh_json(mj["deck"], deck_mesh);
+  mesh_json(mj["ramp"], ramp_mesh);
+  mesh_json(mj["platform"], platform_mesh);
+  mesh_json(mj["safety_line"], safety_line_mesh);
+  mesh_json(mj["board"], board_mesh);
+  mesh_json(mj["bridge"], bridge_mesh);
+  mesh_json(mj["subway"], subway_mesh);
+  j["meshes"] = mj;
+  j["diagnostics"] = diagnostics;
+  return j.dump();
+}
+
+bool LinesideScene::write_json(const std::string& path) const {
+  std::string s = to_json();
+  return write_file_atomic(path, s.data(), s.size());
+}
+
+}  // namespace ow

@@ -4,7 +4,7 @@ render_mode diffuse_burley, specular_schlick_ggx;
 uniform sampler2D grass_tex : source_color, filter_linear_mipmap, repeat_enable;
 uniform sampler2D rock_tex : source_color, filter_linear_mipmap, repeat_enable;
 uniform sampler2D soil_tex : source_color, filter_linear_mipmap, repeat_enable;
-uniform vec3 tint : source_color = vec3(1.0, 1.0, 1.0);
+uniform vec3 tint : source_color = vec3(0.84, 0.90, 0.82);
 
 varying vec3 wpos;
 varying vec3 wnrm;
@@ -24,10 +24,10 @@ void fragment() {
 	float fine = texture(grass_tex, wpos.xz * 0.019).r;
 	// meadow / bare soil patches on gentle ground
 	vec3 base = mix(grass, soil, smoothstep(0.42, 0.68, macro) * 0.55);
-	base *= 0.82 + 0.36 * fine;
+	base *= 0.78 + 0.44 * fine;
 	// rock on the steep cut and fill slopes and on the hillside
 	float slope = 1.0 - clamp(wnrm.y, 0.0, 1.0);
-	float rockw = smoothstep(0.20, 0.40, slope + (macro - 0.5) * 0.12);
+	float rockw = smoothstep(0.045, 0.095, slope + (macro - 0.5) * 0.05);
 	ALBEDO = mix(base, rock, rockw) * tint;
 	ROUGHNESS = 0.94;
 	SPECULAR = 0.12;

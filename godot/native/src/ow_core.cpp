@@ -125,7 +125,8 @@ struct World::Impl {
 
     // ground grid in corridor coordinates
     int ns = 0, nt = 0;
-    double g_s0 = 0, g_t0 = 0, g_ds = 5, g_dt = 5;
+    double g_s0 = 0, g_ds = 4;
+    std::vector<double> tcols; // lateral grid coordinates (fine near the route, coarser outward)
     std::vector<double> gh, gn; // ground height and natural height
 
     // junction results
@@ -930,10 +931,13 @@ double World::ground_height(double x, double z) const {
     if (I.ns > 1 && I.nt > 1) {
         double t = 0;
         double s = I.s_of_point({x, z}, &t);
-        double fs = (s - I.g_s0) / I.g_ds, ft = (t - I.g_t0) / I.g_dt;
-        if (fs >= 0 && fs <= I.ns - 1 && ft >= 0 && ft <= I.nt - 1) {
-            int i = std::min(I.ns - 2, (int)fs), j = std::min(I.nt - 2, (int)ft);
-            double us = fs - i, ut = ft - j;
+        double fs = (s - I.g_s0) / I.g_ds;
+        if (fs >= 0 && fs <= I.ns - 1 && t >= I.tcols.front() && t <= I.tcols.back()) {
+            int i = std::min(I.ns - 2, (int)fs);
+            double us = fs - i;
+            auto it = std::upper_bound(I.tcols.begin(), I.tcols.end(), t);
+            int j = std::min(I.nt - 2, std::max(0, (int)(it - I.tcols.begin()) - 1));
+            double ut = (t - I.tcols[j]) / (I.tcols[j + 1] - I.tcols[j]);
             auto H = [&](int a, int b) { return I.gh[(size_t)a * I.nt + b]; };
             return (H(i, j) * (1 - ut) + H(i, j + 1) * ut) * (1 - us) + (H(i + 1, j) * (1 - ut) + H(i + 1, j + 1) * ut) * us;
         }
@@ -946,9 +950,9 @@ double World::ground_rule(double x, double z) const {
     const WorldConfig &cfg = this->cfg;
     double natural = I.dem_at_xy(x, z);
     if (I.tracks.empty()) return natural;
-    double g = natural;
+    // The nearest track sets the formation under and beside the line.
+    double best = 1e30, by = 0;
     for (const Track &tr : I.tracks) {
-        double best = 1e30, by = 0;
         for (size_t i = 0; i + 1 < tr.pts.size(); ++i) {
             V2 a = tr.pts[i], b = tr.pts[i + 1];
             V2 ab = b - a;
@@ -959,30 +963,42 @@ double World::ground_rule(double x, double z) const {
             double d2 = dx * dx + dz * dz;
             if (d2 < best) { best = d2; by = tr.y[i] * (1 - u) + tr.y[i + 1] * u; }
         }
-        double d = std::sqrt(best);
-        double f = by - cfg.ballast_depth;
-        double h;
-        if (d <= cfg.flat_half) {
-            h = f;
-        } else {
-            double w = std::min(d - cfg.flat_half, cfg.slope_width_cap);
-            double rise = w / cfg.side_slope;
-            h = clampd(natural, f - rise, f + rise);
-        }
-        if (h < g) g = h;
     }
-    return g;
+    double d = std::sqrt(best);
+    double f = by - cfg.ballast_depth;
+    if (d <= cfg.flat_half) return f; // flat formation strip: always below the ballast
+    double w = std::min(d - cfg.flat_half, cfg.slope_width_cap);
+    double rise = w / cfg.side_slope; // 1 : 2.5 side slope, never steeper, capped in width
+    return clampd(natural, f - rise, f + rise);
 }
 
 void World::build_ground() {
     Impl &I = *impl_;
     const WorldConfig &cfg = this->cfg;
     double cell = cfg.ground_cell;
-    double s0 = -cfg.back - 25.0, s1 = cfg.ahead + 25.0;
-    double t0 = -cfg.ground_half, t1 = cfg.ground_half;
-    I.g_s0 = s0; I.g_t0 = t0; I.g_ds = cell; I.g_dt = cell;
+    double s0 = -cfg.back - 80.0, s1 = cfg.ahead + 30.0;
+    double fine_half = std::min(cfg.ground_fine_half, cfg.ground_half);
+    I.g_s0 = s0; I.g_ds = cell;
     I.ns = (int)std::ceil((s1 - s0) / cell) + 1;
-    I.nt = (int)std::ceil((t1 - t0) / cell) + 1;
+    // Lateral grid: fine cells near the route so every track keeps its flat formation strip,
+    // then growing cells out to the edge of the loaded ground.
+    {
+        std::vector<double> half;
+        half.push_back(0.0);
+        double t = 0.0, step = cfg.ground_fine_cell;
+        while (t < cfg.ground_half - 1e-6) {
+            double next = t + step;
+            if (t < fine_half && next > fine_half) next = fine_half;
+            if (next > cfg.ground_half) next = cfg.ground_half;
+            half.push_back(next);
+            t = next;
+            if (t >= fine_half - 1e-9) step = std::min(step * 1.3, 12.0);
+        }
+        I.tcols.clear();
+        for (int k = (int)half.size() - 1; k >= 1; --k) I.tcols.push_back(-half[k]);
+        for (size_t k = 0; k < half.size(); ++k) I.tcols.push_back(half[k]);
+        I.nt = (int)I.tcols.size();
+    }
     I.gh.assign((size_t)I.ns * I.nt, 0.0);
     I.gn.assign((size_t)I.ns * I.nt, 0.0);
     std::vector<double> wx((size_t)I.ns * I.nt), wz((size_t)I.ns * I.nt);
@@ -992,7 +1008,7 @@ void World::build_ground() {
         V2 rp, dir, lat;
         I.route_frame(s, rp, dir, lat);
         for (int j = 0; j < I.nt; ++j) {
-            double t = t0 + j * cell;
+            double t = I.tcols[j];
             double x = rp.x + lat.x * t, z = rp.z + lat.z * t;
             size_t id = (size_t)i * I.nt + j;
             wx[id] = x; wz[id] = z;
@@ -1010,7 +1026,7 @@ void World::build_ground() {
         int ia = std::max(0, i - 1), ib = std::min(I.ns - 1, i + 1);
         int ja = std::max(0, j - 1), jb = std::min(I.nt - 1, j + 1);
         double dhds = (I.gh[(size_t)ib * I.nt + j] - I.gh[(size_t)ia * I.nt + j]) / ((ib - ia) * I.g_ds);
-        double dhdt = (I.gh[(size_t)i * I.nt + jb] - I.gh[(size_t)i * I.nt + ja]) / ((jb - ja) * I.g_dt);
+        double dhdt = (I.gh[(size_t)i * I.nt + jb] - I.gh[(size_t)i * I.nt + ja]) / (I.tcols[jb] - I.tcols[ja]);
         double s = I.g_s0 + i * I.g_ds;
         V2 rp, dir, lat;
         I.route_frame(s, rp, dir, lat);
@@ -1145,10 +1161,10 @@ void World::build_track() {
                 auto emit = [&](uint32_t a0, uint32_t a1, uint32_t b0, uint32_t b1, Vec3 n) {
                     Vec3 pa = V3(ballast.pos[a0 * 3], ballast.pos[a0 * 3 + 1], ballast.pos[a0 * 3 + 2]);
                     Vec3 pb = V3(ballast.pos[a1 * 3], ballast.pos[a1 * 3 + 1], ballast.pos[a1 * 3 + 2]);
-                    Vec3 pc = V3(ballast.pos[b1 * 3], ballast.pos[b1 * 3 + 1], ballast.pos[b1 * 3 + 2]);
+                    Vec3 pc = V3(ballast.pos[b0 * 3], ballast.pos[b0 * 3 + 1], ballast.pos[b0 * 3 + 2]);
                     Vec3 g3 = cross3(pb - pa, pc - pa);
-                    if (dot3(g3, n) > 0) { ballast.add_tri(a0, b1, a1); ballast.add_tri(a0, b0, b1); }
-                    else { ballast.add_tri(a0, a1, b1); ballast.add_tri(a0, b1, b0); }
+                    if (dot3(g3, n) > 0) { ballast.add_tri(a0, b0, a1); ballast.add_tri(a0, b1, b0); }
+                    else { ballast.add_tri(a0, a1, b0); ballast.add_tri(a0, b0, b1); }
                 };
                 V2 p = tr.pts[i];
                 V2 tan = norm2(tr.pts[i + 1] - p);
