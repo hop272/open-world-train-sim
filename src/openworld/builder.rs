@@ -4680,10 +4680,7 @@ fn platform_safe_spans(
 /// platform mapped beside another parallel track or an old trackbed can be
 /// many metres away; building it along the driven line leaves a flat slab on
 /// the grass with no track beside it.
-fn platform_beside_driven_line(
-    alignment: &Alignment,
-    pf: &super::world::OwPlatform,
-) -> bool {
+fn platform_beside_driven_line(alignment: &Alignment, pf: &super::world::OwPlatform) -> bool {
     if pf.outline.is_empty() {
         return false;
     }
