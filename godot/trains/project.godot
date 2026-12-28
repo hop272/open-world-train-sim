@@ -1,0 +1,22 @@
+; Pre-merge test project for the train code (Buffy, trains owner).
+; Its root is godot/trains/. The merged game project lives one level up
+; (godot/project.godot) and loads the same files under res://trains/ and
+; res://ui/.
+config_version=5
+
+[application]
+config/name="Open World Train Sim - trains proof"
+run/main_scene="res://proof/main.tscn"
+config/features=PackedStringArray("4.3", "Forward Plus")
+
+[display]
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/stretch/mode="canvas_items"
+
+[rendering]
+renderer/rendering_method="forward_plus"
+anti_aliasing/quality/msaa_3d=1
+textures/default_filters/anisotropic_filtering_level=3
+lights_and_shadows/directional_shadow/size=4096
+lights_and_shadows/directional_shadow/soft_shadow_filter_quality=2

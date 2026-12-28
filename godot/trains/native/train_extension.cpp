@@ -1,0 +1,586 @@
+// Open World Train Sim: Godot 4 binding for the C++ train core.
+//
+// Classes exposed to Godot:
+//   TrainCore   (Object)    catalog, build_train(), build_cab(), cab_info(), new_sim()
+//   TrainModel  (Node3D)    one train consist: vehicle nodes, wheels, lettering
+//   CabInterior (Node3D)    a driving cab: static interior, levers, needles, lamps
+//   TrainSim    (RefCounted) the driving physics state for one train
+#include "train_core.h"
+#include "cab_data.h"
+
+#include <godot_cpp/classes/array_mesh.hpp>
+#include <godot_cpp/classes/base_material3d.hpp>
+#include <godot_cpp/classes/geometry_instance3d.hpp>
+#include <godot_cpp/classes/engine.hpp>
+#include <godot_cpp/classes/label3d.hpp>
+#include <godot_cpp/classes/mesh_instance3d.hpp>
+#include <godot_cpp/classes/node3d.hpp>
+#include <godot_cpp/classes/omni_light3d.hpp>
+#include <godot_cpp/classes/ref.hpp>
+#include <godot_cpp/classes/standard_material3d.hpp>
+#include <godot_cpp/core/class_db.hpp>
+#include <gdextension_interface.h>
+#include <godot_cpp/core/memory.hpp>
+#include <godot_cpp/variant/array.hpp>
+#include <godot_cpp/variant/basis.hpp>
+#include <godot_cpp/variant/color.hpp>
+#include <godot_cpp/variant/dictionary.hpp>
+#include <godot_cpp/variant/packed_float32_array.hpp>
+#include <godot_cpp/variant/packed_int32_array.hpp>
+#include <godot_cpp/variant/packed_string_array.hpp>
+#include <godot_cpp/variant/packed_vector3_array.hpp>
+#include <godot_cpp/variant/string.hpp>
+#include <godot_cpp/variant/transform3d.hpp>
+#include <godot_cpp/variant/vector3.hpp>
+
+#include <cmath>
+#include <vector>
+
+using namespace godot;
+
+namespace {
+
+Vector3 v3(const tcore::V3& v) { return Vector3(v.x, v.y, v.z); }
+Basis gb(const tcore::Basis& b) {
+    return Basis(Vector3(b.x.x, b.x.y, b.x.z), Vector3(b.y.x, b.y.y, b.y.z), Vector3(b.z.x, b.z.y, b.z.z));
+}
+
+Ref<StandardMaterial3D> make_material(const tcore::MatDef& m) {
+    Ref<StandardMaterial3D> mat;
+    mat.instantiate();
+    mat->set_albedo(Color(m.r, m.g, m.b, m.opacity));
+    mat->set_metallic(m.metallic);
+    mat->set_roughness(m.roughness);
+    mat->set_specular(0.55f);
+    mat->set_specular_mode(BaseMaterial3D::SPECULAR_SCHLICK_GGX);
+    if (m.emissive > 0.0f) {
+        mat->set_feature(BaseMaterial3D::FEATURE_EMISSION, true);
+        mat->set_emission(Color(m.r, m.g, m.b));
+        mat->set_emission_energy_multiplier(m.emissive);
+    }
+    if (m.unlit) mat->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
+    if (m.opacity < 0.99f) {
+        mat->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
+        mat->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
+    }
+    if (m.name == "glass" || m.name == "windscreen") {
+        // Vehicle and cab glass: a strong, sharp sky reflection.
+        mat->set_specular(0.9f);
+        mat->set_feature(BaseMaterial3D::FEATURE_RIM, true);
+        mat->set_rim(0.25f);
+    }
+    if (m.name == "paint" || m.name == "band" || m.name == "band2" || m.name == "accent") {
+        // Livery paint gets a clear coat so the body catches light and sky.
+        mat->set_feature(BaseMaterial3D::FEATURE_CLEARCOAT, true);
+        mat->set_clearcoat(0.35f);
+        mat->set_clearcoat_roughness(0.18f);
+    }
+    return mat;
+}
+
+Ref<ArrayMesh> to_mesh(const tcore::MeshData& md) {
+    Ref<ArrayMesh> mesh;
+    mesh.instantiate();
+    for (const auto& s : md.surfaces) {
+        if (s.i.empty() || s.v.empty()) continue;
+        PackedVector3Array verts;
+        PackedVector3Array normals;
+        PackedInt32Array idx;
+        int n = (int)(s.v.size() / 6);
+        verts.resize(n);
+        normals.resize(n);
+        for (int k = 0; k < n; k++) {
+            verts.set(k, Vector3(s.v[k * 6], s.v[k * 6 + 1], s.v[k * 6 + 2]));
+            normals.set(k, Vector3(s.v[k * 6 + 3], s.v[k * 6 + 4], s.v[k * 6 + 5]));
+        }
+        idx.resize((int)s.i.size());
+        for (size_t k = 0; k < s.i.size(); k++) idx.set((int)k, (int32_t)s.i[k]);
+        Array arrays;
+        arrays.resize(Mesh::ARRAY_MAX);
+        arrays[Mesh::ARRAY_VERTEX] = verts;
+        arrays[Mesh::ARRAY_NORMAL] = normals;
+        arrays[Mesh::ARRAY_INDEX] = idx;
+        mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
+        int si = mesh->get_surface_count() - 1;
+        if (s.mat >= 0 && s.mat < (int)md.mats.size()) {
+            mesh->surface_set_material(si, make_material(md.mats[s.mat]));
+        }
+    }
+    return mesh;
+}
+
+MeshInstance3D* mesh_instance(const tcore::MeshData& md, const String& name = String()) {
+    MeshInstance3D* mi = memnew(MeshInstance3D);
+    if (!name.is_empty()) mi->set_name(name);
+    mi->set_mesh(to_mesh(md));
+    return mi;
+}
+
+void add_text(Node3D* parent, const tcore::LabelDef& l, float pixel_size_scale = 1.0f) {
+    if (l.text.empty()) return;
+    Label3D* lab = memnew(Label3D);
+    lab->set_text(String::utf8(l.text.c_str()));
+    lab->set_font_size(64);
+    // Cap height is about 48/64 of the font size.
+    lab->set_pixel_size((double)l.height / (48.0 * pixel_size_scale));
+    lab->set_modulate(Color(l.r, l.g, l.b, 1.0f));
+    lab->set_outline_size(l.outline > 0.0f ? 8 : 0);
+    lab->set_outline_modulate(Color(0, 0, 0, 0.8));
+    lab->set_billboard_mode(BaseMaterial3D::BILLBOARD_DISABLED);
+    lab->set_alpha_cut_mode(Label3D::ALPHA_CUT_DISABLED);
+    lab->set_texture_filter(BaseMaterial3D::TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC);
+    lab->set_transform(Transform3D(gb(l.basis), v3(l.pos)));
+    parent->add_child(lab);
+}
+
+}  // namespace
+
+class TrainModel : public Node3D {
+    GDCLASS(TrainModel, Node3D)
+public:
+    struct Wheel {
+        Node3D* pivot = nullptr;
+        float radius = 0.45f;
+    };
+    std::vector<Node3D*> vehicles_;
+    std::vector<Wheel> wheels_;
+    std::vector<float> center_offsets_;
+    int train_index_ = -1;
+
+    void build(int index) {
+        for (Node3D* v : vehicles_) {
+            if (v) v->queue_free();
+        }
+        vehicles_.clear();
+        wheels_.clear();
+        train_index_ = index;
+        const tcore::TrainDef& def = tcore::train_def(index);
+        tcore::TrainModelData data = tcore::build_train(index);
+        for (size_t i = 0; i < data.vehicles.size(); i++) {
+            const tcore::VehicleModel& vm = data.vehicles[i];
+            Node3D* vnode = memnew(Node3D);
+            vnode->set_name("Vehicle_" + String::num_int64((int64_t)i));
+            MeshInstance3D* body = mesh_instance(vm.body, "Body");
+            body->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_ON);
+            vnode->add_child(body);
+            for (const auto& l : vm.labels) add_text(vnode, l);
+            float radius = def.vehicles[i].wheel_radius_m;
+            for (const auto& ax : vm.axles) {
+                Node3D* pivot = memnew(Node3D);
+                pivot->set_name("Axle");
+                pivot->set_position(Vector3(0.0, radius, ax.z));
+                pivot->add_child(mesh_instance(ax.mesh, "Wheels"));
+                vnode->add_child(pivot);
+                Wheel w;
+                w.pivot = pivot;
+                w.radius = radius;
+                wheels_.push_back(w);
+            }
+            add_child(vnode);
+            vehicles_.push_back(vnode);
+            center_offsets_.push_back(def.vehicle_center_offset((int)i));
+        }
+    }
+
+    int vehicle_count() const { return (int)vehicles_.size(); }
+    Node3D* vehicle(int i) const {
+        if (i < 0 || i >= (int)vehicles_.size()) return nullptr;
+        return vehicles_[i];
+    }
+    PackedFloat32Array center_offsets() const {
+        PackedFloat32Array a;
+        a.resize((int)center_offsets_.size());
+        for (size_t i = 0; i < center_offsets_.size(); i++) a.set((int)i, center_offsets_[i]);
+        return a;
+    }
+    // Spin the wheels for a distance run along the rail, metres (signed).
+    void set_wheel_distance(double metres) {
+        for (auto& w : wheels_) {
+            if (w.pivot) w.pivot->set_rotation(Vector3((float)(metres / w.radius), 0.0, 0.0));
+        }
+    }
+
+protected:
+    static void _bind_methods() {
+        ClassDB::bind_method(D_METHOD("vehicle_count"), &TrainModel::vehicle_count);
+        ClassDB::bind_method(D_METHOD("vehicle", "i"), &TrainModel::vehicle);
+        ClassDB::bind_method(D_METHOD("center_offsets"), &TrainModel::center_offsets);
+        ClassDB::bind_method(D_METHOD("set_wheel_distance", "metres"), &TrainModel::set_wheel_distance);
+    }
+};
+
+class CabInterior : public Node3D {
+    GDCLASS(CabInterior, Node3D)
+public:
+    struct DynNode {
+        tcore::CabDyn def;
+        MeshInstance3D* node = nullptr;
+        Ref<StandardMaterial3D> on_mat;
+        Ref<StandardMaterial3D> off_mat;
+        bool lit = false;
+    };
+    std::vector<DynNode> dyns_;
+    String cab_id_;
+
+    void build(const String& id) {
+        for (int i = get_child_count() - 1; i >= 0; i--) {
+            Node* c = get_child(i);
+            remove_child(c);
+            c->queue_free();
+        }
+        dyns_.clear();
+        cab_id_ = id;
+        tcore::CabData data = tcore::build_cab(id.utf8().get_data());
+        if (data.id.empty()) return;
+        MeshInstance3D* statics = mesh_instance(data.statics, "Interior");
+        add_child(statics);
+        for (const auto& l : data.labels) add_text(this, l, 1.0f);
+        for (const auto& lt : data.lights) {
+            OmniLight3D* light = memnew(OmniLight3D);
+            light->set_position(v3(lt.pos));
+            light->set_color(Color(lt.r, lt.g, lt.b));
+            light->set_param(Light3D::PARAM_ENERGY, (double)(lt.intensity / 140.0));
+            light->set_param(Light3D::PARAM_RANGE, (double)lt.range);
+            light->set_param(Light3D::PARAM_ATTENUATION, 1.1);
+            light->set_shadow(false);
+            add_child(light);
+        }
+        for (const auto& d : data.dynamics) {
+            DynNode dn;
+            dn.def = d;
+            dn.node = mesh_instance(d.mesh, d.kind.c_str());
+            dn.node->set_transform(Transform3D(gb(d.basis), v3(d.pivot)));
+            add_child(dn.node);
+            if (d.kind == "lamp") {
+                Ref<StandardMaterial3D> off;
+                off.instantiate();
+                off->set_albedo(Color(0.06f, 0.065f, 0.07f));
+                off->set_roughness(0.35f);
+                Ref<StandardMaterial3D> on;
+                on.instantiate();
+                on->set_albedo(Color(d.lr, d.lg, d.lb));
+                on->set_feature(BaseMaterial3D::FEATURE_EMISSION, true);
+                on->set_emission(Color(d.lr, d.lg, d.lb));
+                on->set_emission_energy_multiplier(3.2f);
+                dn.off_mat = off;
+                dn.on_mat = on;
+                dn.node->set_surface_override_material(0, off);
+            }
+            dyns_.push_back(dn);
+        }
+        refresh(0, 5, 1, 0, 90, 0, 100, 0, 82, 0);
+    }
+
+    double value_for(int kind, double throttle_n, double brake_n, int rev, double speed_kmh, double pipe_psi,
+                     double cyl_psi, double main_psi, double amps, double fuel_pct, double load_pct) const {
+        switch (kind) {
+            case cabdata::Val_SpeedMph: return speed_kmh / 1.609344;
+            case cabdata::Val_SpeedKmh: return speed_kmh;
+            case cabdata::Val_ThrottleNotch: return throttle_n;
+            case cabdata::Val_BrakePipeBar: return pipe_psi * 0.0689476;
+            case cabdata::Val_BrakeCylBar: return cyl_psi * 0.0689476;
+            case cabdata::Val_MainResBar: return main_psi * 0.0689476;
+            case cabdata::Val_BrakePipePsi: return pipe_psi;
+            case cabdata::Val_BrakeCylPsi: return cyl_psi;
+            case cabdata::Val_MainResPsi: return main_psi;
+            case cabdata::Val_Amps: return amps;
+            case cabdata::Val_Fuel: return fuel_pct;
+            case cabdata::Val_Reverser: return (double)rev;
+            case cabdata::Val_LoadPct: return load_pct;
+            default: return 0.0;
+        }
+    }
+
+    void refresh(double throttle_n, double brake_n, int rev, double speed_kmh, double pipe_psi, double cyl_psi,
+                 double main_psi, double amps, double fuel_pct, double load_pct) {
+        for (auto& dn : dyns_) {
+            const tcore::CabDyn& d = dn.def;
+            if (!dn.node) continue;
+            if (d.kind == "needle") {
+                double val = value_for(d.value_kind, throttle_n, brake_n, rev, speed_kmh, pipe_psi, cyl_psi, main_psi, amps, fuel_pct, load_pct);
+                double frac = d.vmax > d.vmin ? (val - d.vmin) / (d.vmax - d.vmin) : 0.0;
+                frac = frac < 0.0 ? 0.0 : (frac > 1.0 ? 1.0 : frac);
+                float ang = (float)(d.from_deg + (d.to_deg - d.from_deg) * frac);
+                // Compose the dial basis with a rotation about its local Z.
+                tcore::Basis lr = tcore::rot_z(ang);
+                tcore::Basis bb = d.basis;
+                tcore::Basis r = bb.mul(lr);
+                dn.node->set_transform(Transform3D(gb(r), v3(d.pivot)));
+            } else if (d.kind == "lever") {
+                double frac = 0.5;
+                if (d.key == "throttle") frac = throttle_n / 8.0;
+                else if (d.key == "brake") frac = brake_n / 5.0;
+                else if (d.key == "reverser") frac = rev / 2.0;
+                frac = frac < 0.0 ? 0.0 : (frac > 1.0 ? 1.0 : frac);
+                float ang = (float)(d.sweep_deg * (frac - 0.5));
+                tcore::Basis lr = d.axis == 'z' ? tcore::rot_z(ang) : tcore::rot_x(ang);
+                tcore::Basis r = d.basis.mul(lr);
+                dn.node->set_transform(Transform3D(gb(r), v3(d.pivot)));
+            }
+        }
+    }
+
+    void set_lamps(bool green, bool caution, bool danger, bool aws) {
+        for (auto& dn : dyns_) {
+            if (dn.def.kind != "lamp" || !dn.node) continue;
+            bool on = false;
+            if (dn.def.key == "Green") on = green;
+            else if (dn.def.key == "Caution") on = caution;
+            else if (dn.def.key == "Danger") on = danger;
+            else if (dn.def.key == "Aws") on = aws;
+            if (on != dn.lit) {
+                dn.lit = on;
+                dn.node->set_surface_override_material(0, on ? dn.on_mat : dn.off_mat);
+            }
+        }
+    }
+
+protected:
+    static void _bind_methods() {
+        ClassDB::bind_method(D_METHOD("refresh", "throttle_n", "brake_n", "rev", "speed_kmh", "pipe_psi", "cyl_psi", "main_psi", "amps", "fuel_pct", "load_pct"), &CabInterior::refresh);
+        ClassDB::bind_method(D_METHOD("set_lamps", "green", "caution", "danger", "aws"), &CabInterior::set_lamps);
+    }
+};
+
+class TrainSim : public RefCounted {
+    GDCLASS(TrainSim, RefCounted)
+public:
+    tcore::Sim sim;
+    bool enforce_limit = true;
+
+    void setup(int index) { sim.reset(index); }
+    void set_enforce_speed_limit(bool v) { enforce_limit = v; }
+    bool get_enforce_speed_limit() const { return enforce_limit; }
+
+    void step(double dt, double grade_pct, double limit_kmh) { sim.step((float)dt, (float)grade_pct, (float)limit_kmh, enforce_limit); }
+    void set_throttle(int n) { sim.throttle = n < 0 ? 0 : (n > 8 ? 8 : n); }
+    int get_throttle() const { return sim.throttle; }
+    void set_brake(int n) { sim.brake = n < 0 ? 0 : (n > 5 ? 5 : n); }
+    int get_brake() const { return sim.brake; }
+    void set_reverser(int n) { sim.reverser = ((n % 3) + 3) % 3; }
+    int get_reverser() const { return sim.reverser; }
+    void set_s_front(double s) { sim.s_front = (float)s; }
+    double get_s_front() const { return sim.s_front; }
+    void set_speed_mps(double v) { sim.speed_mps = (float)v; }
+    double get_speed_mps() const { return sim.speed_mps; }
+    double speed_kmh() const { return sim.speed_kmh(); }
+    double speed_mph() const { return sim.speed_mph(); }
+    double consist_length() const { return sim.consist_length; }
+    double loco_center_offset() const { return sim.loco_center_offset; }
+    double car_s(int car) const { return sim.car_s(car); }
+    double max_speed_kmh() const { return sim.max_speed_kmh(); }
+    double brake_pipe_psi() const { return sim.brake_pipe_psi; }
+    double brake_cyl_psi() const { return sim.brake_cyl_psi; }
+    double main_res_psi() const { return sim.main_res_psi; }
+    double amps() const { return sim.amps(); }
+    double fuel_pct() const { return sim.fuel_pct; }
+    double load_pct() const { return sim.load_pct(); }
+    double traction_kn() const { return sim.traction_n / 1000.0; }
+    double brake_force_kn() const { return sim.brake_force_n / 1000.0; }
+    double wheel_distance_m() const { return sim.wheel_distance_m; }
+    bool speeding() const { return sim.speeding; }
+    bool auto_brake_active() const { return sim.auto_brake; }
+    double distance_to_stop_m() const { return sim.distance_to_stop_m(); }
+    void notch_up() { sim.notch_up(); }
+    void notch_down() { sim.notch_down(); }
+    void brake_apply() { sim.brake_apply(); }
+    void brake_release() { sim.brake_release(); }
+    void cycle_reverser() { sim.cycle_reverser(); }
+    void emergency_brake() { sim.emergency_brake(); }
+    void set_controls(int throttle, int brake, int reverser) {
+        set_throttle(throttle);
+        set_brake(brake);
+        set_reverser(reverser);
+    }
+
+protected:
+    static void _bind_methods() {
+        ClassDB::bind_method(D_METHOD("setup", "index"), &TrainSim::setup);
+        ClassDB::bind_method(D_METHOD("step", "dt", "grade_pct", "limit_kmh"), &TrainSim::step);
+        ClassDB::bind_method(D_METHOD("set_throttle", "n"), &TrainSim::set_throttle);
+        ClassDB::bind_method(D_METHOD("get_throttle"), &TrainSim::get_throttle);
+        ClassDB::bind_method(D_METHOD("set_brake", "n"), &TrainSim::set_brake);
+        ClassDB::bind_method(D_METHOD("get_brake"), &TrainSim::get_brake);
+        ClassDB::bind_method(D_METHOD("set_reverser", "n"), &TrainSim::set_reverser);
+        ClassDB::bind_method(D_METHOD("get_reverser"), &TrainSim::get_reverser);
+        ClassDB::bind_method(D_METHOD("set_s_front", "s"), &TrainSim::set_s_front);
+        ClassDB::bind_method(D_METHOD("get_s_front"), &TrainSim::get_s_front);
+        ClassDB::bind_method(D_METHOD("set_speed_mps", "v"), &TrainSim::set_speed_mps);
+        ClassDB::bind_method(D_METHOD("get_speed_mps"), &TrainSim::get_speed_mps);
+        ClassDB::bind_method(D_METHOD("speed_kmh"), &TrainSim::speed_kmh);
+        ClassDB::bind_method(D_METHOD("speed_mph"), &TrainSim::speed_mph);
+        ClassDB::bind_method(D_METHOD("consist_length"), &TrainSim::consist_length);
+        ClassDB::bind_method(D_METHOD("loco_center_offset"), &TrainSim::loco_center_offset);
+        ClassDB::bind_method(D_METHOD("car_s", "car"), &TrainSim::car_s);
+        ClassDB::bind_method(D_METHOD("max_speed_kmh"), &TrainSim::max_speed_kmh);
+        ClassDB::bind_method(D_METHOD("brake_pipe_psi"), &TrainSim::brake_pipe_psi);
+        ClassDB::bind_method(D_METHOD("brake_cyl_psi"), &TrainSim::brake_cyl_psi);
+        ClassDB::bind_method(D_METHOD("main_res_psi"), &TrainSim::main_res_psi);
+        ClassDB::bind_method(D_METHOD("amps"), &TrainSim::amps);
+        ClassDB::bind_method(D_METHOD("fuel_pct"), &TrainSim::fuel_pct);
+        ClassDB::bind_method(D_METHOD("load_pct"), &TrainSim::load_pct);
+        ClassDB::bind_method(D_METHOD("traction_kn"), &TrainSim::traction_kn);
+        ClassDB::bind_method(D_METHOD("brake_force_kn"), &TrainSim::brake_force_kn);
+        ClassDB::bind_method(D_METHOD("wheel_distance_m"), &TrainSim::wheel_distance_m);
+        ClassDB::bind_method(D_METHOD("speeding"), &TrainSim::speeding);
+        ClassDB::bind_method(D_METHOD("auto_brake_active"), &TrainSim::auto_brake_active);
+        ClassDB::bind_method(D_METHOD("distance_to_stop_m"), &TrainSim::distance_to_stop_m);
+        ClassDB::bind_method(D_METHOD("notch_up"), &TrainSim::notch_up);
+        ClassDB::bind_method(D_METHOD("notch_down"), &TrainSim::notch_down);
+        ClassDB::bind_method(D_METHOD("brake_apply"), &TrainSim::brake_apply);
+        ClassDB::bind_method(D_METHOD("brake_release"), &TrainSim::brake_release);
+        ClassDB::bind_method(D_METHOD("cycle_reverser"), &TrainSim::cycle_reverser);
+        ClassDB::bind_method(D_METHOD("emergency_brake"), &TrainSim::emergency_brake);
+        ClassDB::bind_method(D_METHOD("set_controls", "throttle", "brake", "reverser"), &TrainSim::set_controls);
+        ClassDB::bind_method(D_METHOD("set_enforce_speed_limit", "v"), &TrainSim::set_enforce_speed_limit);
+        ClassDB::bind_method(D_METHOD("get_enforce_speed_limit"), &TrainSim::get_enforce_speed_limit);
+        ADD_PROPERTY(PropertyInfo(Variant::INT, "throttle"), "set_throttle", "get_throttle");
+        ADD_PROPERTY(PropertyInfo(Variant::INT, "brake"), "set_brake", "get_brake");
+        ADD_PROPERTY(PropertyInfo(Variant::INT, "reverser"), "set_reverser", "get_reverser");
+        ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "s_front"), "set_s_front", "get_s_front");
+        ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "speed_mps"), "set_speed_mps", "get_speed_mps");
+        ADD_PROPERTY(PropertyInfo(Variant::BOOL, "enforce_speed_limit"), "set_enforce_speed_limit", "get_enforce_speed_limit");
+    }
+};
+
+class TrainCore : public Object {
+    GDCLASS(TrainCore, Object)
+public:
+    int train_count() const { return tcore::train_count(); }
+
+    Dictionary train_info(int index) const {
+        const tcore::TrainDef& d = tcore::train_def(index);
+        Dictionary out;
+        out["index"] = index;
+        out["name"] = String::utf8(d.name.c_str());
+        out["number"] = String::utf8(d.number.c_str());
+        out["description"] = String::utf8(d.description.c_str());
+        out["kind"] = d.kind;
+        out["mass_kg"] = d.mass_kg;
+        out["power_kw"] = d.power_kw;
+        out["max_tractive_kn"] = d.max_tractive_kn;
+        out["max_brake_kn"] = d.max_brake_kn;
+        out["max_speed_kmh"] = d.max_speed_kmh;
+        out["length_m"] = d.consist_length_m();
+        out["cab"] = String::utf8(d.vehicles.empty() ? "" : d.vehicles[0].cab.c_str());
+        Array vehicles;
+        PackedFloat32Array offsets;
+        PackedFloat32Array lengths;
+        for (int i = 0; i < (int)d.vehicles.size(); i++) {
+            Dictionary v;
+            v["label"] = String::utf8(d.vehicles[i].label.c_str());
+            v["cab"] = String::utf8(d.vehicles[i].cab.c_str());
+            v["length_m"] = d.coupler_face_length_m(i);
+            v["kind"] = d.vehicles[i].kind;
+            vehicles.append(v);
+            offsets.append(d.vehicle_center_offset(i));
+            lengths.append(d.coupler_face_length_m(i));
+        }
+        out["vehicles"] = vehicles;
+        out["vehicle_offsets"] = offsets;
+        out["vehicle_lengths"] = lengths;
+        return out;
+    }
+
+    Node3D* build_train(int index) {
+        TrainModel* model = memnew(TrainModel);
+        model->build(index);
+        return model;
+    }
+
+    Node3D* build_cab(const String& id) {
+        CabInterior* cab = memnew(CabInterior);
+        cab->build(id);
+        return cab;
+    }
+
+    Dictionary cab_info(const String& id) const {
+        tcore::CabData data = tcore::build_cab(id.utf8().get_data());
+        Dictionary out;
+        out["has_cab"] = !data.id.empty();
+        out["id"] = String::utf8(data.id.c_str());
+        out["title"] = String::utf8(data.title.c_str());
+        out["eye_point"] = v3(data.eye_point);
+        out["start_pitch"] = data.start_pitch;
+        out["start_yaw"] = data.start_yaw;
+        out["limit_pitch"] = data.limit_pitch;
+        out["limit_yaw"] = data.limit_yaw;
+        Array readouts;
+        for (const auto& r : data.readouts) {
+            Dictionary rd;
+            rd["label"] = String::utf8(r.label.c_str());
+            rd["value"] = r.value;
+            rd["unit"] = String::utf8(r.unit.c_str());
+            rd["x"] = r.x;
+            rd["y"] = r.y;
+            rd["width"] = r.width;
+            rd["font_size"] = r.font_size;
+            rd["color"] = Color(r.r, r.g, r.b);
+            readouts.append(rd);
+        }
+        out["readouts"] = readouts;
+        return out;
+    }
+
+    Ref<TrainSim> new_sim(int index) {
+        Ref<TrainSim> s;
+        s.instantiate();
+        s->setup(index);
+        return s;
+    }
+
+    String reverser_text(int rev) const { return String::utf8(tcore::reverser_label(rev)); }
+    // Value enum ids used by cab readouts (kept in sync with cab_data.h).
+    int val_id(const String& name) const {
+        if (name == "SpeedKmh") return cabdata::Val_SpeedKmh;
+        if (name == "SpeedMph") return cabdata::Val_SpeedMph;
+        if (name == "ThrottleNotch") return cabdata::Val_ThrottleNotch;
+        if (name == "BrakePipeBar") return cabdata::Val_BrakePipeBar;
+        if (name == "BrakeCylBar") return cabdata::Val_BrakeCylBar;
+        if (name == "MainResBar") return cabdata::Val_MainResBar;
+        if (name == "BrakePipePsi") return cabdata::Val_BrakePipePsi;
+        if (name == "BrakeCylPsi") return cabdata::Val_BrakeCylPsi;
+        if (name == "MainResPsi") return cabdata::Val_MainResPsi;
+        if (name == "Amps") return cabdata::Val_Amps;
+        if (name == "Fuel") return cabdata::Val_Fuel;
+        if (name == "Reverser") return cabdata::Val_Reverser;
+        if (name == "LoadPct") return cabdata::Val_LoadPct;
+        return cabdata::Val_None;
+    }
+
+protected:
+    static void _bind_methods() {
+        ClassDB::bind_method(D_METHOD("train_count"), &TrainCore::train_count);
+        ClassDB::bind_method(D_METHOD("train_info", "index"), &TrainCore::train_info);
+        ClassDB::bind_method(D_METHOD("build_train", "index"), &TrainCore::build_train);
+        ClassDB::bind_method(D_METHOD("build_cab", "id"), &TrainCore::build_cab);
+        ClassDB::bind_method(D_METHOD("cab_info", "id"), &TrainCore::cab_info);
+        ClassDB::bind_method(D_METHOD("new_sim", "index"), &TrainCore::new_sim);
+        ClassDB::bind_method(D_METHOD("reverser_text", "rev"), &TrainCore::reverser_text);
+        ClassDB::bind_method(D_METHOD("val_id", "name"), &TrainCore::val_id);
+    }
+};
+
+static void initialize_train_module(ModuleInitializationLevel p_level) {
+    if (p_level != MODULE_INITIALIZATION_LEVEL_SCENE) return;
+    ClassDB::register_class<TrainCore>();
+    ClassDB::register_class<TrainModel>();
+    ClassDB::register_class<CabInterior>();
+    ClassDB::register_class<TrainSim>();
+}
+
+static void uninitialize_train_module(ModuleInitializationLevel p_level) {
+    if (p_level != MODULE_INITIALIZATION_LEVEL_SCENE) return;
+}
+
+extern "C" {
+GDExtensionBool GDE_EXPORT train_core_library_init(GDExtensionInterfaceGetProcAddress p_get_proc_address,
+                                                   GDExtensionClassLibraryPtr p_library,
+                                                   GDExtensionInitialization* r_initialization) {
+    GDExtensionBinding::InitObject init_obj(p_get_proc_address, p_library, r_initialization);
+    init_obj.register_initializer(initialize_train_module);
+    init_obj.register_terminator(uninitialize_train_module);
+    init_obj.set_minimum_library_initialization_level(MODULE_INITIALIZATION_LEVEL_SCENE);
+    return init_obj.init();
+}
+}
