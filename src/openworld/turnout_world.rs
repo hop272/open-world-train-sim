@@ -458,8 +458,9 @@ fn plan_junction(
 
     let mut main_before: Vec<Vec2> = arms_local[ma].iter().rev().copied().collect();
     let mut main_after = arms_local[mb].clone();
-    extend_start(&mut main_before, 200.0);
-    extend_end(&mut main_after, 200.0);
+    let ext = 200.0 + branch_indices.len() as f32 * turnout::TURNOUT_SPACING_M;
+    extend_start(&mut main_before, ext);
+    extend_end(&mut main_after, ext);
     let branch_arms_pts: Vec<Vec<Vec2>> = branch_indices
         .iter()
         .map(|&i| arms_local[i].clone())
@@ -471,19 +472,36 @@ fn plan_junction(
     }
 
     // Match each turnout back to the branch arm its join point lies on.
+    // Each branch gets at most one turnout; keep the closest join if two
+    // turnouts happen to project near the same arm.
     let mut matched: Vec<(usize, Turnout)> = Vec::new();
+    let mut used_branch: Vec<bool> = vec![false; branch_arms_pts.len()];
     for t in turnouts {
-        let mut best = (0usize, f32::INFINITY);
+        let mut best = (usize::MAX, f32::INFINITY);
         for (bi, pts) in branch_arms_pts.iter().enumerate() {
+            if used_branch[bi] {
+                continue;
+            }
             let d = dist_point_polyline(t.join, pts);
             if d < best.1 {
                 best = (bi, d);
             }
         }
-        if best.1 > 15.0 {
+        if best.0 == usize::MAX || best.1 > 15.0 {
             continue;
         }
+        used_branch[best.0] = true;
         matched.push((branch_indices[best.0], t));
+    }
+    if matched.len() < branch_indices.len() {
+        eprintln!(
+            "OW yard junction at ({:.1},{:.1}): {} arm(s), {} branch(es), {} turnout(s) matched",
+            node.x,
+            node.y,
+            junction.branches.len(),
+            branch_indices.len(),
+            matched.len()
+        );
     }
     if matched.is_empty() {
         return false;
@@ -1103,5 +1121,89 @@ mod tests {
             let join = *c.points.last().unwrap();
             assert!(toe.x < join.x || toe.x > join.x);
         }
+    }
+    #[test]
+    fn four_road_yard_fan_gets_a_turnout_for_each_road() {
+        let main = way(1, &[(-300.0, 0.0), (0.0, 0.0), (300.0, 0.0)], "branch", "");
+        let mut ways = vec![main];
+        for (i, (spacing, len)) in [(3.4f64, 320.0f64), (4.6, 280.0), (5.8, 250.0), (4.0, 210.0)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut pts = vec![(0.0, 0.0)];
+            for k in 1..=6 {
+                let t = k as f64 / 6.0;
+                let x = 70.0 * t;
+                let y = spacing * (3.0 * t * t - 2.0 * t * t * t);
+                pts.push((x, y));
+            }
+            let y = spacing;
+            let mut x = 70.0;
+            while x < len {
+                x = (x + 30.0).min(len);
+                pts.push((x, y));
+            }
+            let mut w = way(10 + i as i64, &pts, "", "yard");
+            w.tags.maxspeed_kmh = None;
+            ways.push(w);
+        }
+        let det = detect(&ways);
+        let plan = plan_detection(&det, &ways, base(), &main_route());
+        eprintln!(
+            "fan junctions={} branch_turnouts={} turnouts={} curves={} trims={} nodes={:?}",
+            plan.junctions,
+            plan.branch_turnouts,
+            plan.turnouts.len(),
+            plan.curves.len(),
+            plan.trims.len(),
+            det.junctions
+                .iter()
+                .map(|j| j.branches.len())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            plan.branch_turnouts, 4,
+            "every yard road gets a branch turnout"
+        );
+        assert_eq!(
+            plan.turnouts.len(),
+            4,
+            "every fan road has a real turnout assembly"
+        );
+    }
+    #[test]
+    fn near_parallel_four_road_yard_fan_gets_every_turnout() {
+        // Every yard road leaves the shared node almost parallel to the main
+        // line and only separates farther along, as tight fan roads do.
+        let main = way(1, &[(-300.0, 0.0), (0.0, 0.0), (300.0, 0.0)], "branch", "");
+        let mut ways = vec![main];
+        for (i, spacing) in [3.4f64, 4.5, 5.2, 6.1].into_iter().enumerate() {
+            let mut pts = vec![(0.0, 0.0), (25.0, 0.02 * (i + 1) as f64)];
+            for k in 1..=6 {
+                let t = k as f64 / 6.0;
+                let x = 25.0 + 100.0 * t;
+                let y = spacing * (3.0 * t * t - 2.0 * t * t * t);
+                pts.push((x, y));
+            }
+            let mut x = 125.0;
+            while x < 280.0 {
+                x += 30.0;
+                pts.push((x, spacing));
+            }
+            let mut w = way(10 + i as i64, &pts, "", "yard");
+            w.tags.maxspeed_kmh = None;
+            ways.push(w);
+        }
+        let det = detect(&ways);
+        let plan = plan_detection(&det, &ways, base(), &main_route());
+        assert_eq!(
+            plan.branch_turnouts, 4,
+            "every fan road gets a branch turnout"
+        );
+        assert_eq!(
+            plan.turnouts.len(),
+            4,
+            "every fan road has a real turnout assembly"
+        );
     }
 }

@@ -328,13 +328,17 @@ pub fn build_turnout(
     let cross = u.perp_dot(v0);
     let dot = u.dot(v0).clamp(-1.0, 1.0);
     let divergence = cross.abs().atan2(dot).abs();
-    if divergence < 0.002 {
+    if divergence < 1e-5 {
         return None;
     }
     let side = if cross >= 0.0 { 1.0 } else { -1.0 };
     let n = Vec2::new(-u.y, u.x) * side;
     let spec_angle = spec.crossing_angle_rad() as f32;
-    let alpha = spec_angle.min(divergence);
+    // A yard road that leaves the shared node almost parallel and only
+    // curves away farther on still gets a real turnout: use a small minimum
+    // lead arc angle so the switch, crossing and check rails exist, then the
+    // connector follows the true road to its join.
+    let alpha = spec_angle.min(divergence.max(0.015));
     let r = spec.radius_m as f32;
     let ls = spec.switch_length_m as f32;
 
@@ -475,8 +479,20 @@ pub fn layout_turnouts(
     let mut out = Vec::new();
     for (slot, (i, div)) in order.into_iter().enumerate() {
         let spec = choose_turnout_spec(div as f64, mainline);
-        let shift = slot as f32 * TURNOUT_SPACING_M;
-        if let Some(t) = build_turnout(main_before, main_after, &branches[i], node, spec, shift) {
+        let mut built: Option<Turnout> = None;
+        // Prefer staggered toes so switches in a fan do not overlap. If the
+        // available main line or the branch geometry cannot take that shift,
+        // try smaller shifts and finally zero: never drop a connected road
+        // just because it is not the first branch of the fan.
+        for factor in [1.0f32, 0.5, 0.0] {
+            let shift = slot as f32 * TURNOUT_SPACING_M * factor;
+            if let Some(t) = build_turnout(main_before, main_after, &branches[i], node, spec, shift)
+            {
+                built = Some(t);
+                break;
+            }
+        }
+        if let Some(t) = built {
             out.push(t);
         }
     }

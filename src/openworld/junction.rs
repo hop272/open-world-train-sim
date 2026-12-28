@@ -111,8 +111,254 @@ fn eligible(ways: &[RailWay]) -> Vec<usize> {
     out
 }
 
+/// Largest gap (metres) for closing a collinear end-to-end gap between two
+/// drivable ways that point at each other along the same track.
+const CONTINUATION_GAP_M: f64 = 8.0;
+/// Largest sideways offset (metres) for a straight continuation join.
+const CONTINUATION_SIDE_M: f64 = 0.8;
+/// Largest distance (metres) from a way end to another way's centre line for
+/// a meeting at a shallow angle to count as a real connection. This is below
+/// the minimum spacing between parallel tracks, so adjacent sidings that
+/// merely end side by side are never joined.
+const MEETING_ON_LINE_M: f64 = 1.2;
+/// Shallowest angle (degrees) between the outgoing way and the other line
+/// that still counts as a meeting; wider angles are crossings, not yard joins.
+const MEETING_MAX_ANGLE_DEG: f64 = 30.0;
+
+fn local_xy(origin: LatLon, p: LatLon) -> (f64, f64) {
+    let mx = 111_320.0 * origin.lat.to_radians().cos();
+    let my = 110_574.0;
+    ((p.lon - origin.lon) * mx, (p.lat - origin.lat) * my)
+}
+
+fn from_xy(origin: LatLon, x: f64, y: f64) -> LatLon {
+    let mx = 111_320.0 * origin.lat.to_radians().cos();
+    let my = 110_574.0;
+    LatLon::new(origin.lat + y / my, origin.lon + x / mx)
+}
+
+fn end_outward(pts: &[LatLon], at_start: bool) -> Option<(LatLon, f64, f64)> {
+    if pts.len() < 2 {
+        return None;
+    }
+    let (end, prev) = if at_start {
+        (pts[0], pts[1])
+    } else {
+        (pts[pts.len() - 1], pts[pts.len() - 2])
+    };
+    let (ex, ey) = local_xy(end, prev);
+    // from previous body point toward the end (outward from the way).
+    let dx = -ex;
+    let dy = -ey;
+    let len = (dx * dx + dy * dy).sqrt();
+    if len < 1e-9 {
+        return None;
+    }
+    Some((end, dx / len, dy / len))
+}
+
+/// Project a point onto a target polyline. Returns (distance, segment index,
+/// fraction, point) in local metres around `origin`.
+fn project_on_polyline(
+    p: LatLon,
+    pts: &[LatLon],
+    origin: LatLon,
+) -> Option<(f64, usize, f64, LatLon)> {
+    let (px, py) = local_xy(origin, p);
+    let mut best: Option<(f64, usize, f64, LatLon)> = None;
+    for j in 0..pts.len().saturating_sub(1) {
+        let (ax, ay) = local_xy(origin, pts[j]);
+        let (bx, by) = local_xy(origin, pts[j + 1]);
+        let vx = bx - ax;
+        let vy = by - ay;
+        let l2 = vx * vx + vy * vy;
+        let (t, qx, qy) = if l2 < 1e-12 {
+            (0.0, ax, ay)
+        } else {
+            let t = (((px - ax) * vx + (py - ay) * vy) / l2).clamp(0.0, 1.0);
+            (t, ax + vx * t, ay + vy * t)
+        };
+        let d = ((px - qx).powi(2) + (py - qy).powi(2)).sqrt();
+        if best.as_ref().map(|b| d < b.0).unwrap_or(true) {
+            let q = from_xy(origin, qx, qy);
+            best = Some((d, j, t, q));
+        }
+    }
+    best
+}
+
+fn points_share_node(a: &[LatLon], b: &[LatLon]) -> bool {
+    let keys: HashSet<NodeKey> = a.iter().map(|p| node_key(*p)).collect();
+    b.iter().any(|p| keys.contains(&node_key(*p)))
+}
+
+/// Repair yard connections that the map graph does not hold as shared nodes.
+/// Two general geometric cases are closed:
+///   * a drivable way ends on or within about a metre of another drivable
+///     way's centre line at a shallow angle (a fan road or crossover meeting
+///     a road that was mapped without a split node there): the end is snapped
+///     to the projection and a node is inserted into the other way;
+///   * two collinear ends face each other across a short gap along the same
+///     track: the ends are both moved to the midpoint of the gap.
+/// Parallel sidings that end side by side are left separate; they become
+/// dead ends with buffer stops.
+pub fn repair_connections(ways: &[RailWay]) -> Vec<RailWay> {
+    let mut out: Vec<RailWay> = ways.to_vec();
+    let eligible_idx = eligible(&out);
+
+    // Case 1: a way end lands on another way's centre line at a shallow angle.
+    for &si in &eligible_idx {
+        for at_start in [true, false] {
+            let Some((p, ux, uy)) = end_outward(&out[si].points, at_start) else {
+                continue;
+            };
+            let mut best: Option<(f64, usize, usize, LatLon)> = None;
+            for &ti in &eligible_idx {
+                if ti == si || out[ti].points.len() < 2 {
+                    continue;
+                }
+                if points_share_node(&out[si].points, &out[ti].points) {
+                    continue;
+                }
+                let Some((d, j, _t, q)) = project_on_polyline(p, &out[ti].points, p) else {
+                    continue;
+                };
+                if d > MEETING_ON_LINE_M {
+                    continue;
+                }
+                let (ax, ay) = local_xy(p, out[ti].points[j]);
+                let (bx, by) = local_xy(p, out[ti].points[j + 1]);
+                let (tx, ty) = (bx - ax, by - ay);
+                let tl = (tx * tx + ty * ty).sqrt();
+                if tl < 1e-9 {
+                    continue;
+                }
+                // Unsigned shallow angle between the way leaving its end and
+                // the other track's local direction.
+                let cosang = ((ux * tx + uy * ty) / tl).abs().clamp(0.0, 1.0);
+                let angle = cosang.acos().to_degrees();
+                if angle > MEETING_MAX_ANGLE_DEG {
+                    continue;
+                }
+                if best.as_ref().map(|b| d < b.0).unwrap_or(true) {
+                    best = Some((d, ti, j, q));
+                }
+            }
+            if let Some((d, ti, j, q)) = best {
+                if d < 1e-7 {
+                    // Same coordinates already share a node key.
+                    if node_key(p) == node_key(q) {
+                        continue;
+                    }
+                }
+                // Use the closest existing vertex of the target if it is
+                // almost at the projection, so no tiny segment is inserted.
+                let mut node = q;
+                let mut insert_at: Option<usize> = None;
+                let (da, _) = local_xy(q, out[ti].points[j]);
+                let (db, _) = local_xy(q, out[ti].points[j + 1]);
+                let d0 = (da * da).sqrt();
+                let d1 = (db * db).sqrt();
+                if d0 < 0.15 {
+                    node = out[ti].points[j];
+                } else if d1 < 0.15 {
+                    node = out[ti].points[j + 1];
+                } else {
+                    insert_at = Some(j + 1);
+                }
+                let end_idx = if at_start {
+                    0
+                } else {
+                    out[si].points.len() - 1
+                };
+                out[si].points[end_idx] = node;
+                if let Some(k) = insert_at {
+                    if out[ti].points.len() >= 2 {
+                        out[ti].points.insert(k, node);
+                    }
+                }
+            }
+        }
+    }
+
+    // Case 2: collinear ends face each other across a short gap.
+    let mut done: HashSet<(usize, bool)> = HashSet::new();
+    let mut ends: Vec<(usize, bool, LatLon, f64, f64)> = Vec::new();
+    for &wi in &eligible_idx {
+        for at_start in [true, false] {
+            if let Some((p, ux, uy)) = end_outward(&out[wi].points, at_start) {
+                ends.push((wi, at_start, p, ux, uy));
+            }
+        }
+    }
+    for a in 0..ends.len() {
+        let (wa, sa, pa, uax, uay) = ends[a];
+        if done.contains(&(wa, sa)) {
+            continue;
+        }
+        // The current endpoint position may have moved in a previous join.
+        let Some((pa_now, uax_now, uay_now)) = end_outward(&out[wa].points, sa) else {
+            continue;
+        };
+        let _ = (pa, uax, uay);
+        let mut best: Option<(f64, usize)> = None;
+        for b in 0..ends.len() {
+            let (wb, sb, _, _, _) = ends[b];
+            if wb == wa || done.contains(&(wb, sb)) {
+                continue;
+            }
+            if points_share_node(&out[wa].points, &out[wb].points) {
+                continue;
+            }
+            let Some((pb_now, ubx, uby)) = end_outward(&out[wb].points, sb) else {
+                continue;
+            };
+            let (vx, vy) = local_xy(pa_now, pb_now);
+            let d = (vx * vx + vy * vy).sqrt();
+            if d < 1e-4 || d > CONTINUATION_GAP_M {
+                continue;
+            }
+            let n = (vx / d, vy / d);
+            // Both ways point at each other.
+            if uax_now * n.0 + uay_now * n.1 < 0.9 || ubx * -n.0 + uby * -n.1 < 0.9 {
+                continue;
+            }
+            // And their outward headings are opposite (same track line).
+            if uax_now * ubx + uay_now * uby > -0.98 {
+                continue;
+            }
+            let side = (uax_now * vy - uay_now * vx).abs();
+            if side > CONTINUATION_SIDE_M {
+                continue;
+            }
+            if best.as_ref().map(|x| d < x.0).unwrap_or(true) {
+                best = Some((d, b));
+            }
+        }
+        if let Some((_, b)) = best {
+            let (wb, sb, _, _, _) = ends[b];
+            let Some((pb_now, _, _)) = end_outward(&out[wb].points, sb) else {
+                continue;
+            };
+            let mid = LatLon::new(
+                0.5 * (pa_now.lat + pb_now.lat),
+                0.5 * (pa_now.lon + pb_now.lon),
+            );
+            let ia = if sa { 0 } else { out[wa].points.len() - 1 };
+            let ib = if sb { 0 } else { out[wb].points.len() - 1 };
+            out[wa].points[ia] = mid;
+            out[wb].points[ib] = mid;
+            done.insert((wa, sa));
+            done.insert((wb, sb));
+        }
+    }
+    out
+}
+
 /// Find all shared nodes and split each eligible way into arms at them.
 pub fn detect(ways: &[RailWay]) -> Detection {
+    let repaired = repair_connections(ways);
+    let ways = &repaired;
     let eligible_idx = eligible(ways);
 
     // Count distinct ways that touch each node.
@@ -830,5 +1076,42 @@ mod tests {
         for j in &js {
             assert_eq!(j.branches.len(), 3, "two running arms plus crossover arm");
         }
+    }
+    #[test]
+    fn way_end_near_other_line_at_shallow_angle_repairs_to_shared_node() {
+        let main = way_tags(1, &[(-300.0, 0.0), (0.0, 0.0), (300.0, 0.0)], "main", "");
+        let mut y1 = way_tags(
+            2,
+            &[(10.0, 0.7), (60.0, 4.0), (180.0, 4.0), (300.0, 4.0)],
+            "",
+            "yard",
+        );
+        y1.tags.maxspeed_kmh = None;
+        let ways = vec![main, y1];
+        let repaired = repair_connections(&ways);
+        assert!(
+            repaired[0]
+                .points
+                .iter()
+                .any(|p| node_key(*p) == node_key(repaired[1].points[0])),
+            "the other way gets a node at the meeting point"
+        );
+        let det = detect(&ways);
+        assert_eq!(det.junctions.len(), 1);
+        assert_eq!(det.junctions[0].branches.len(), 3);
+    }
+
+    #[test]
+    fn parallel_siding_ends_side_by_side_are_not_joined() {
+        let mut a = way_tags(1, &[(0.0, 0.0), (100.0, 0.0)], "", "yard");
+        let mut b = way_tags(2, &[(0.0, 3.4), (100.0, 3.4)], "", "yard");
+        a.tags.maxspeed_kmh = None;
+        b.tags.maxspeed_kmh = None;
+        let repaired = repair_connections(&[a.clone(), b.clone()]);
+        assert_ne!(
+            node_key(repaired[0].points[0]),
+            node_key(repaired[1].points[0])
+        );
+        assert!(detect(&[a, b]).junctions.is_empty());
     }
 }

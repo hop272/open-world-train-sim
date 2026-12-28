@@ -979,13 +979,15 @@ pub fn build_alignment_with_os_progress(
     // geometry on the driven route. Without rail ways (tests) the plan is
     // used as-is.
     // Only lines in use take part in junction detection.
-    let live: Vec<super::map_data::RailWay> = corridor
-        .rail
-        .ways
-        .iter()
-        .filter(|w| w.tags.is_live())
-        .cloned()
-        .collect();
+    let live: Vec<super::map_data::RailWay> = super::junction::repair_connections(
+        &corridor
+            .rail
+            .ways
+            .iter()
+            .filter(|w| w.tags.is_live())
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
     // OSM ways keep the bridge and tunnel tags even when OS or the Network
     // Rail Track Model supplies the track geometry.
     let structure_sources: Vec<super::map_data::RailWay> = if corridor.osm_live_ways.is_empty() {

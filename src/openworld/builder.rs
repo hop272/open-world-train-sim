@@ -4366,12 +4366,14 @@ fn build_other_rails(
             let dir_w = Vec3::new(qb.x - qa.x, 0.0, qb.y - qa.y).normalize_or_zero();
             if sa.arc <= 1e-3 && sa.bed && !endpoint_connected(alignment, features, ri, sa.p) {
                 emit_track_end_cap(chunk, ma, dir_w, false);
+                super::track_look::emit_buffer_stop(chunk, ma, dir_w, false);
             }
             if sb.arc >= total - 1e-3
                 && sb.bed
                 && !endpoint_connected(alignment, features, ri, sb.p)
             {
                 emit_track_end_cap(chunk, mb, dir_w, true);
+                super::track_look::emit_buffer_stop(chunk, mb, dir_w, true);
             }
         }
     }
