@@ -141,8 +141,9 @@ Open World Train Sim - Linux release (branch main-rc-cpp)
 
 Run:   ./open-world-train-sim
        Starts in the start menu. Pick a start point and a train, then press
-       START DRIVING. Keys: W/S throttle, A/D brake/reverser area, R reverser,
-       Space brake, E, H, C, 1/2/3 cameras, F12 screenshot (see trains/README.md).
+       Start. Keys: W/S throttle, A/D brake/reverser area, R reverser,
+       Space brake, E, H, C, 1/2/3 cameras, F3 FPS, F12 screenshot
+       (see game/trains/README.md).
 
 World data:
        The core reads only cached data. Put OSM + DEM cache files in
@@ -151,7 +152,9 @@ World data:
            python3 game/tools/ow_fetch.py --cache <dir> --name <area> \
                --lat <lat> --lon <lon> --span-km 3
        The start points in the menu (scenarios/*.json) expect a cache named
-       tuebingen or stirling; set OW_CACHE to a folder that holds them.
+       stirling; set OW_CACHE to a folder that holds it. The Tuebingen yard
+       point is a hidden debug point: it is not in the menu and needs
+       OW_DEBUG_POINT=tuebingen in the environment.
 
 Contents:
        open-world-train-sim   launcher (sets library path and OW_CACHE)

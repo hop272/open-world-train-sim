@@ -25,7 +25,7 @@ See `../packaging/HOW_TO_RUN.md` for the full steps. Short form:
 bash godot/tools/build_native.sh                      # godot/bin/libow_native.so
 # train core: godot/trains/native/build.sh (TARGET=template_release, GODOT_CPP=... see HOW_TO_RUN.md)
 godot --headless --path godot --import                # register both GDExtensions
-OW_CACHE=/tmp/owcache godot --path godot              # start menu -> START DRIVING
+OW_CACHE=/tmp/owcache godot --path godot              # start menu -> Start
 GODOT_BIN=/path/to/godot bash packaging/build_linux.sh
 bash packaging/build_windows.sh                       # zip, UNTESTED
 ```
@@ -39,30 +39,42 @@ bash packaging/build_windows.sh                       # zip, UNTESTED
   `join_radius` get a Hermite turnout with frog and check rails; buffer stops only on
   OSM `railway=buffer_stop` nodes or true dead ends.
 - **Ground**: corridor grid tied to the formation level, cut/fill side slopes never
-  steeper than 1:2.5 (so cuttings show a rock-tinted slope, not a vertical wall),
-  capped at 220 m band width, closed shell.
+  steeper than 1:2.5 from the ballast toe, blended to the real DEM, no vertical faces
+  and no shelf at the toe; capped at 220 m band width, closed shell; folded quads
+  inside tight curves are skipped; `ground_height()` interpolates on the rendered
+  triangles so everything placed on it sits on the terrain.
 - **Lineside** (`godot/lineside/` via the bridge): highway ways that cross the driven
-  line become level crossings (deck flush with rail top, kerbs, ramps to road height);
-  OSM platforms on the driven line become platforms at real height; one name board per
-  station (a `Label3D`); footbridge/subway ways at stations become simple boxes.
-- **Game entry** (`core/main.gd`): the start menu's start point goes to
-  `TrackSource.build()`, which builds `OWWorld` from the cache and drives the selected
-  train on the real route (`OW_CACHE`, area files `osm_<area>.json` + `*.owdem`).
+  line become level crossings (deck ribbon flush with rail top and rail strips across
+  it, kerbs, ramps to road height, approach road on the graded ground, mitred ribbon
+  with no gaps); OSM platforms of every track in the corridor become platforms at
+  their real height and length, each at the edge offset of its own track, with
+  safety lines; one name board per station on the longest platform; footbridge ways
+  at stations become a deck with parapets and stairs with open railings down to the
+  platform (or the ground); subway ways become a floor, walls and ceiling below rail.
+- **Game entry** (`core/main.gd`): the start menu lists real-world start points only.
+  The chosen point goes to `TrackSource.build()`, which builds `OWWorld` from the cache
+  and drives the selected train on the real line (`OW_CACHE`, area files
+  `osm_<area>.json` + `*.owdem`). There is no demo route and no fallback line. The
+  Tuebingen yard point in `scenarios/tuebingen.json` has `"debug": true` and is used
+  only when `OW_DEBUG_POINT=tuebingen` (or `all`) is set.
 
 ## What is ready and what is not
 
 Ready and checked with frames from this machine (software Vulkan, Mesa llvmpipe):
-start menu; real line load from the menu pin and from scenario start points; HST 43159
-chase, side and cab frames with HUD + minimap + readout; one level crossing (Stirling
-corridor, "Ladysneuk Road") with deck flush (0.0000 m) and 3.55 % ramps; one station
-("Stirling") with 3 platforms, 2 footbridge boxes and 1 name board; Tuebingen yard
-turnouts that join with 7 mapped buffer stops and no stop on a join; Linux package from
-`packaging/build_linux.sh` that produced the proof frames.
+start menu in the Rust Open World look (real start points only); real line load from
+the menu and from the scenario points; HST 43159 chase, side, cab (with HUD and
+minimap) at Stirling and cab/chase along the cutting, plus an outside view of the
+1:2.5 cutting slope; station "Stirling" with 8 platforms at real height and length,
+safety lines, 2 footbridges (deck, parapets, stairs with open railings) and 1 name
+board; level crossing "Ladysneuk Road" with deck flush (0.0000 m), rail strips across
+the deck and 4.23 % ramps; Tuebingen yard turnouts that join with 7 mapped buffer stops
+and no stop on a join; Linux package from `packaging/build_linux.sh` whose launcher
+produced the same 16 proof frames.
 
 Not ready / not verified: Windows package (untested, no DLLs in the zip); no GPU
-rendering was tested (software Vulkan only); bridges/tunnels/signals/buildings are not
-drawn; the corridor is loaded once per start point (no streaming); only one crossing and
-one station exist in the Stirling corridor and none on the Tuebingen start; footbridges
-and subways are plain boxes; the turnout curve is a Hermite fit; rock-tinted cut slopes
-have a sharp colour border; occasional Godot hang at software-Vulkan frame start was
-seen during proof runs (a retry finished) and was not diagnosed.
+rendering was tested (software Vulkan only); bridges over the line, tunnel portals,
+signals and buildings are not drawn; the corridor is loaded once per start point (no
+streaming while driving yet); footbridge stairs are straight flights with open railings
+(no lifts, roofs or ramps); the turnout curve is a Hermite fit; the cutting slope is
+plain grass with patches of the ground texture; occasional Godot hang at software-Vulkan
+frame start was seen during proof runs (a retry finished) and was not diagnosed.

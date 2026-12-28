@@ -35,7 +35,7 @@ The core never touches the network; it reads cached Overpass OSM + Copernicus DE
 `godot/tools/ow_fetch.py` downloads them:
 
 ```sh
-# Stirling corridor (area "stirling"): 1 level crossing, 1 station with 3 platforms
+# Stirling corridor (area "stirling"): Stirling station, 3 level crossings
 python3 godot/tools/ow_fetch.py --cache /tmp/owcache --name stirling \
     --lat 56.11965 --lon -3.9343 --span-km 10
 
@@ -45,7 +45,9 @@ python3 godot/tools/ow_fetch.py --cache /tmp/owcache --name tuebingen \
 ```
 
 Start points and corridor sizes live in `godot/scenarios/*.json`; the menu
-default point "Stirling – Dunblane" uses area `stirling`.
+default point "Stirling – Dunblane" uses area `stirling`. The menu lists real-world
+start points only. `tuebingen` is a hidden debug point: it never appears in the menu
+and needs `OW_DEBUG_POINT=tuebingen` (or `all`) in the environment.
 
 ## 3. Run from the source tree
 
@@ -53,7 +55,7 @@ default point "Stirling – Dunblane" uses area `stirling`.
 OW_CACHE=/tmp/owcache godot --path godot
 ```
 
-The start menu opens. Pick a start point and a train, press **START DRIVING**.
+The start menu opens. Pick a start point and a train, press **Start**.
 Keys: W/S throttle, A/D, R reverser, Space brake, E, H, C, 1/2/3 cameras, F12 screenshot
 (see `godot/trains/README.md`).
 
@@ -70,9 +72,12 @@ OW_CACHE=/tmp/owcache OW_GAME_SHOTS=/tmp/gameshots \
   bash godot/tools/proof_linux.sh dist/open-world-train-sim-linux/open-world-train-sim
 ```
 
-With `OW_GAME_SHOTS=<dir>` the game saves ten PNG frames (start menu, HST 43159 chase
-and side, cab view with HUD and minimap, level crossing, station platforms and name
-board, division turnouts and yard) and quits.
+With `OW_GAME_SHOTS=<dir>` the game saves sixteen PNG frames and quits: 01 start menu;
+02/03 HST 43159 chase and side at Stirling; 04 HST at the platform; 05 cab view with HUD
+and minimap at speed; 06/07 cutting cab and chase; 08 cutting outside; 09-11 level
+crossing "Ladysneuk Road" (flush deck, approach, wide); 12 all 8 Stirling platforms;
+13 footbridge; 14 name board; 15/16 junction turnouts and yard overhead (Tuebingen,
+only when `OW_DEBUG_POINT=tuebingen` is set).
 
 ## 4. Linux package
 
@@ -106,9 +111,12 @@ zip lists the steps to build those DLLs on Windows and finish the package.
 
 - Windows package: untested, no DLLs.
 - The world is one corridor per start point (no streaming of new areas while driving).
-- Stations are platforms, safety lines, a footbridge/subway where OSM maps one, and one
-  name board per station; there are no buildings, canopies or signals.
+- Stations are the platforms of every track in the corridor (Stirling: 8 at their real
+  height and length, each at the edge offset of its own track) with safety lines, a
+  footbridge (deck, parapets, stairs with open railings) or subway where OSM maps one,
+  and one name board per station; there are no buildings, canopies or signals.
 - Level crossings are drawn from OSM highway ways that cross the driven line: deck flush
-  with rail top, kerbs and ramps to the road height; 0 on the Tuebingen start, 1 on
-  the Stirling corridor.
+  with rail top with rail strips across it, kerbs, ramps and approach road on the graded
+  ground; 3 on the Stirling corridor (Ladysneuk Road and 2 unnamed roads), 0 on the
+  Tuebingen start.
 - Proof rendering used software Vulkan (Mesa llvmpipe) only; no GPU was tested.
