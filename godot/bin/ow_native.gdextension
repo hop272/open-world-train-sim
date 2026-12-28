@@ -1,0 +1,9 @@
+[configuration]
+entry_symbol = "ow_library_init"
+compatibility_minimum = "4.3"
+reloadable = false
+
+[libraries]
+linux.debug.x86_64 = "res://bin/libow_native.so"
+linux.release.x86_64 = "res://bin/libow_native.so"
+linux.editor.x86_64 = "res://bin/libow_native.so"

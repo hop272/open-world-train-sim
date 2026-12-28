@@ -1,0 +1,54 @@
+{
+ "area": "tuebingen",
+ "start_lat": 48.5155,
+ "start_lon": 9.0555,
+ "heading_deg": 53.0,
+ "opts": {
+  "back": 520,
+  "ahead": 1050,
+  "ground_half": 420,
+  "track_half": 340,
+  "ground_cell": 5.0,
+  "join_radius": 28.0
+ },
+ "views": [
+  {
+   "name": "01_driver_eye",
+   "s": 440,
+   "lateral": 0.0,
+   "eye": 2.6,
+   "look_s": 560,
+   "look_lateral": 0.0,
+   "look_height": 1.2,
+   "fov": 62
+  },
+  {
+   "name": "02_overhead",
+   "top": true,
+   "look_s": 560,
+   "look_lateral": 30,
+   "height": 150,
+   "look_height": 0,
+   "fov": 55
+  },
+  {
+   "name": "03_far",
+   "s": 650,
+   "lateral": 0.0,
+   "eye": 9.0,
+   "look_s": 1000,
+   "look_lateral": 0.0,
+   "look_height": 0.0,
+   "fov": 55
+  },
+  {
+   "name": "04_yard",
+   "top": true,
+   "look_s": -260,
+   "look_lateral": 0,
+   "height": 170,
+   "look_height": 0,
+   "fov": 55
+  }
+ ]
+}

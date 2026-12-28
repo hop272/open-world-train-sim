@@ -1,0 +1,108 @@
+// Open World Train Sim - Godot 4 C++ core (world owner).
+// Pure C++ (no Godot types): data load, ground, track, junctions.
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace ow {
+
+struct Vec2 {
+    double x = 0, z = 0; // x = east metres, z = south metres
+};
+struct Vec3 {
+    double x = 0, y = 0, z = 0;
+};
+
+struct MeshBuf {
+    std::vector<float> pos; // xyz
+    std::vector<float> nrm; // xyz
+    std::vector<float> uv;  // uv
+    std::vector<uint32_t> idx;
+    void add_vertex(const Vec3 &p, const Vec3 &n, float u, float v) {
+        pos.push_back((float)p.x); pos.push_back((float)p.y); pos.push_back((float)p.z);
+        nrm.push_back((float)n.x); nrm.push_back((float)n.y); nrm.push_back((float)n.z);
+        uv.push_back(u); uv.push_back(v);
+    }
+    void add_tri(uint32_t a, uint32_t b, uint32_t c) { idx.push_back(a); idx.push_back(b); idx.push_back(c); }
+    void add_quad(uint32_t a, uint32_t b, uint32_t c, uint32_t d) { add_tri(a, b, c); add_tri(a, c, d); }
+    uint32_t vert_count() const { return (uint32_t)(pos.size() / 3); }
+    uint32_t tri_count() const { return (uint32_t)(idx.size() / 3); }
+};
+
+struct WorldConfig {
+    std::string cache_dir;
+    std::string area;          // cache name, e.g. "tuebingen" -> osm_<area>.json
+    double start_lat = 0, start_lon = 0;
+    double heading_deg = 90;   // 0 = north, 90 = east
+    double back = 200;         // metres loaded behind the start point
+    double ahead = 1100;       // metres loaded ahead of the start point
+    double ground_half = 420;  // metres each side of the route for the ground mesh
+    double track_half = 330;   // metres each side of the route for loaded track
+    // Ground rules (general, no place data):
+    double flat_half = 4.0;        // flat formation strip each side of every centre line
+    double side_slope = 2.5;       // 1 : 2.5 side slope (run per unit rise)
+    double slope_width_cap = 220;  // widest graded side slope in metres
+    double ground_cell = 5.0;      // ground grid cell in metres
+    double underside_below = 5.0;  // underside sits this far below natural ground
+    double join_radius = 28.0;     // a loose track end nearer than this to another track joins it
+    // Track cross-section (metres):
+    double gauge = 1.435;
+    double rail_height = 0.17;
+    double sleeper_len = 2.6;
+    double sleeper_spacing = 0.65;
+    double ballast_top_half = 1.70;
+    double ballast_bottom_half = 2.45;
+    double ballast_depth = 0.67;   // formation is rail top minus this
+    double rail_level = -1e9;      // optional fixed rail level for all tracks
+};
+
+struct WorldStats {
+    int ways = 0, edges = 0, track_edges = 0, connector_edges = 0;
+    int loose_ends = 0, near_joins = 0, shared_junctions = 0, dead_ends = 0;
+    int frogs = 0, check_rails = 0, buffer_stops = 0;
+    int osm_buffer_stops = 0, osm_buffer_stop_nodes = 0;
+    double route_len = 0, track_len = 0, ground_tris = 0, track_tris = 0;
+    double dem_min = 0, dem_max = 0, rails_min = 0, rails_max = 0;
+    double cut_max = 0, fill_max = 0;
+};
+
+class World {
+public:
+    WorldConfig cfg;
+    WorldStats stats;
+    std::string error;
+
+    MeshBuf ground;      // top surface
+    MeshBuf ground_shell; // skirt + underside (closed solid)
+    MeshBuf ballast;
+    MeshBuf sleepers;
+    MeshBuf rails;
+    MeshBuf steel;       // frog blocks, check rails
+    MeshBuf buffers;     // buffer stop paintwork
+
+    // Route (drivable main path found in the track graph from the start point).
+    struct RoutePoint { double s; Vec2 p; };
+    std::vector<RoutePoint> route;
+
+    ~World();
+    bool load_and_build(const WorldConfig &c);
+    bool load_data();
+    void build_route();
+    void build_ground();
+    void build_track();
+
+    // Helpers used by the Godot wrapper for cameras.
+    double rail_level_at_s(double s) const;
+    bool route_frame(double s, Vec2 &p, Vec2 &dir, Vec2 &lat_dir) const;
+    Vec3 rail_point(double s, double lateral, double above_rail) const;
+    double natural_height(double x, double z) const;
+    double ground_height(double x, double z) const;
+    double ground_rule(double x, double z) const;
+
+    struct Impl;
+    Impl *impl_ = nullptr;
+};
+
+} // namespace ow
