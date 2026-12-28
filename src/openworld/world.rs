@@ -752,6 +752,18 @@ pub struct OwPlatform {
     pub layer: &'static str,
     pub s: f32,
     pub radius: f32,
+    /// True when the platform way is tagged covered or shelter.
+    pub covered: bool,
+}
+
+/// A tagged station canopy, footbridge or subway from the map data.
+#[derive(Debug, Clone)]
+pub struct OwStationStructure {
+    pub kind: super::corridor::StationStructureKind,
+    pub outline: Vec<Vec2>,
+    pub area: bool,
+    pub s: f32,
+    pub radius: f32,
 }
 
 /// A named railway station beside the route. It carries the name board,
@@ -766,6 +778,8 @@ pub struct OwStation {
     pub radius: f32,
     /// True when mapped platform geometry already sits at this station.
     pub has_platform: bool,
+    /// Number of mapped platform ways grouped under this station node.
+    pub platform_count: usize,
     /// Half the platform length along the track, metres.
     pub platform_half_len: f32,
 }
@@ -852,6 +866,8 @@ pub struct OwFeatures {
     pub hedges: Vec<Vec<Vec2>>,
     hedge_ranges: Vec<(f32, f32)>,
     pub platforms: Vec<OwPlatform>,
+    /// Tagged canopies, footbridges and subways near stations.
+    pub station_structures: Vec<OwStationStructure>,
     /// Named stations beside the route.
     pub stations: Vec<OwStation>,
     pub masts: Vec<Vec2>,
@@ -934,6 +950,15 @@ impl OwFeatures {
                 .any(|x| x.s == p.s && x.radius == p.radius)
             {
                 self.platforms.push(p);
+            }
+        }
+        for s in other.station_structures {
+            if !self
+                .station_structures
+                .iter()
+                .any(|x| x.s == s.s && x.radius == s.radius)
+            {
+                self.station_structures.push(s);
             }
         }
         for st in other.stations {
@@ -1048,6 +1073,8 @@ impl OwFeatures {
             .retain(|feature| s_in_window(feature.s, 0.0, lo, hi));
         self.platforms
             .retain(|feature| s_in_window(feature.s, feature.radius, lo, hi));
+        self.station_structures
+            .retain(|feature| s_in_window(feature.s, feature.radius, lo, hi));
         self.stations
             .retain(|feature| s_in_window(feature.s, feature.radius, lo, hi));
         self.rails
@@ -1079,6 +1106,7 @@ impl OwFeatures {
             + self.trees.len()
             + self.hedges.len()
             + self.platforms.len()
+            + self.station_structures.len()
             + self.stations.len()
             + self.masts.len()
             + self.signals.len()
@@ -1135,6 +1163,9 @@ impl OwFeatures {
         }
         for p in &self.platforms {
             bytes += vec_bytes(&p.outline);
+        }
+        for s in &self.station_structures {
+            bytes += vec_bytes(&s.outline);
         }
         for st in &self.stations {
             bytes += string_bytes(&st.name) + string_bytes(&st.kind);
@@ -5544,6 +5575,16 @@ fn add_nwr_turnouts(
     }
 }
 
+fn local_point_segment_distance(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+    let ab = b - a;
+    let l2 = ab.length_squared();
+    if l2 < 1e-9 {
+        return p.distance(a);
+    }
+    let t = ((p - a).dot(ab) / l2).clamp(0.0, 1.0);
+    p.distance(a + ab * t)
+}
+
 fn dist_to_route_index(index: &LocalSegmentIndex, p: Vec2, max_distance: f32) -> f32 {
     index
         .project(p, max_distance)
@@ -5904,13 +5945,32 @@ fn project_features_indexed(
             layer: "railway=platform",
             s: nearest_s_index(route_index, c),
             radius,
+            covered: pf.covered,
         });
     }
 
-    // Stations beside the route: every named station in the source is kept
-    // whole, with its building, canopy and name board. A station without
-    // mapped platform geometry gets a platform beside the track in the
-    // chunk builder.
+    // Tagged station canopies, footbridges and subways near the route.
+    for st in &corridor.station_structures {
+        let pts: Vec<Vec2> = st.points.iter().map(|p| local(*p)).collect();
+        if pts.len() < 2 {
+            continue;
+        }
+        let c = centroid(&pts);
+        let radius = pts.iter().map(|p| p.distance(c)).fold(0.0f32, f32::max);
+        if !route_index.is_near(c, 320.0 + radius) {
+            continue;
+        }
+        out.station_structures.push(OwStationStructure {
+            kind: st.kind,
+            outline: pts,
+            area: st.area,
+            s: nearest_s_index(route_index, c),
+            radius,
+        });
+    }
+
+    // Stations beside the route: one station per map station/halt node (or
+    // station area way), with its platforms grouped under it.
     for st in &corridor.rail.stations {
         let pos = local(st.pos);
         if !route_index.is_near(pos, 320.0) {
@@ -5924,37 +5984,57 @@ fn project_features_indexed(
         {
             continue;
         }
-        let (mut min_s, mut max_s) = (f32::INFINITY, f32::NEG_INFINITY);
-        for pf in &out.platforms {
-            let nearest = pf
-                .outline
-                .iter()
-                .map(|p| p.distance(pos))
-                .fold(f32::INFINITY, f32::min);
-            if nearest <= 110.0 {
-                for p in &pf.outline {
-                    let ps = nearest_s_index(route_index, *p);
-                    min_s = min_s.min(ps);
-                    max_s = max_s.max(ps);
-                }
-            }
-        }
-        let has_platform = min_s.is_finite();
-        let platform_half_len = if has_platform {
-            ((max_s - min_s) * 0.5).clamp(20.0, 130.0)
-        } else {
-            60.0
-        };
-        let radius = platform_half_len + 16.0;
         out.stations.push(OwStation {
             name: st.name.clone(),
             pos,
             kind: st.kind.clone(),
             s,
-            radius,
-            has_platform,
-            platform_half_len,
+            radius: 76.0,
+            has_platform: false,
+            platform_count: 0,
+            platform_half_len: 60.0,
         });
+    }
+    // Group each platform way with the nearest station node within reach.
+    let mut station_spans: Vec<(f32, f32)> =
+        vec![(f32::INFINITY, f32::NEG_INFINITY); out.stations.len()];
+    for pf in &out.platforms {
+        let mut best: Option<(f32, usize)> = None;
+        for (si, st) in out.stations.iter().enumerate() {
+            let n = pf.outline.len();
+            let segs = if pf.area { n } else { n.saturating_sub(1) };
+            let near = (0..segs)
+                .map(|i| {
+                    local_point_segment_distance(st.pos, pf.outline[i], pf.outline[(i + 1) % n])
+                })
+                .fold(f32::INFINITY, f32::min);
+            let ds = (pf.s - st.s).abs();
+            if near <= 180.0 && ds <= 240.0 {
+                let score = near + ds * 0.1;
+                if best.map_or(true, |(b, _)| score < b) {
+                    best = Some((score, si));
+                }
+            }
+        }
+        if let Some((_, si)) = best {
+            out.stations[si].platform_count += 1;
+            for p in &pf.outline {
+                let ps = nearest_s_index(route_index, *p);
+                station_spans[si].0 = station_spans[si].0.min(ps);
+                station_spans[si].1 = station_spans[si].1.max(ps);
+            }
+        }
+    }
+    for (si, st) in out.stations.iter_mut().enumerate() {
+        let (min_s, max_s) = station_spans[si];
+        st.has_platform = st.platform_count > 0;
+        let half = if min_s.is_finite() {
+            ((max_s - min_s) * 0.5).clamp(20.0, 130.0)
+        } else {
+            60.0
+        };
+        st.platform_half_len = half;
+        st.radius = half + 16.0;
     }
     if !out.stations.is_empty() {
         info!(
@@ -9754,6 +9834,7 @@ mod stream_tests {
                 reference: "1".into(),
                 points: platform_pos,
                 area: true,
+                covered: false,
             }],
             ..Default::default()
         };
@@ -10843,6 +10924,7 @@ mod stream_tests {
             name: "Fixture Platform".into(),
             reference: "1".into(),
             area: true,
+            covered: false,
             points: [
                 c + r * 3.0 - a * 15.0,
                 c + r * 7.0 - a * 15.0,

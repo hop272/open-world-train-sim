@@ -604,11 +604,6 @@ fn station_world_check(
         has(SF::PlatformTop),
         "{name}: station platform must be built"
     );
-    assert!(has(SF::FlatRoof), "{name}: platform canopy must be built");
-    assert!(
-        has(SF::SlateRoof) || has(SF::TileRoof) || has(SF::FlatRoof),
-        "{name}: station building roof must be built"
-    );
     assert!(
         chunk.station_labels.iter().any(|l| l.name == name),
         "{name}: station name label must be built"
@@ -745,6 +740,10 @@ fn british_osm_station_and_platform_tags_reach_plan_and_chunks_both_ways() {
                 .find(|st| st.name == name)
                 .unwrap_or_else(|| panic!("{name} must reach the world features"));
             assert!(st.has_platform, "{name} has mapped platform data");
+            assert_eq!(
+                st.platform_count, 2,
+                "{name} groups both of its mapped platforms under the station node"
+            );
             let idx = (st.s / super::world::CHUNK_LEN_M).floor() as i32;
             let s0 = idx as f32 * super::world::CHUNK_LEN_M;
             let chunk = super::builder::build_photo_chunk(
@@ -793,6 +792,89 @@ fn british_osm_station_and_platform_tags_reach_plan_and_chunks_both_ways() {
             );
         }
     }
+}
+
+#[test]
+#[test]
+fn tagged_station_canopy_footbridge_subway_and_building_are_built_without_guessing() {
+    use super::corridor::*;
+    let json = r#"{
+      "elements": [
+        {"type":"way","id":1,"tags":{"railway":"rail","gauge":"1435","electrified":"contact_line","usage":"main"},
+         "geometry":[{"lat":56.099,"lon":-3.95},{"lat":56.111,"lon":-3.95}]},
+        {"type":"node","id":2,"lat":56.103,"lon":-3.95,"tags":{"railway":"station","name":"Tagged Halt"}},
+        {"type":"way","id":3,"tags":{"railway":"platform","ref":"1","covered":"yes"},
+         "geometry":[{"lat":56.0995,"lon":-3.94955},{"lat":56.0995,"lon":-3.9490},{"lat":56.1065,"lon":-3.9490},{"lat":56.1065,"lon":-3.94955},{"lat":56.0995,"lon":-3.94955}]},
+        {"type":"way","id":4,"tags":{"building":"station","name":"Tagged Halt","roof:shape":"gabled","height":"6"},
+         "geometry":[{"lat":56.1015,"lon":-3.9484},{"lat":56.1015,"lon":-3.9480},{"lat":56.1045,"lon":-3.9480},{"lat":56.1045,"lon":-3.9484},{"lat":56.1015,"lon":-3.9484}]},
+        {"type":"way","id":5,"tags":{"building":"roof"},
+         "geometry":[{"lat":56.1020,"lon":-3.9495},{"lat":56.1020,"lon":-3.94905},{"lat":56.1040,"lon":-3.94905},{"lat":56.1040,"lon":-3.9495},{"lat":56.1020,"lon":-3.9495}]},
+        {"type":"way","id":6,"tags":{"highway":"footway","bridge":"yes"},
+         "geometry":[{"lat":56.1060,"lon":-3.9507},{"lat":56.1060,"lon":-3.9492}]},
+        {"type":"way","id":7,"tags":{"highway":"footway","tunnel":"yes"},
+         "geometry":[{"lat":56.1080,"lon":-3.9507},{"lat":56.1080,"lon":-3.9492}]}
+      ]}"#;
+    let bbox = Bbox::new(56.09, -3.97, 56.12, -3.93);
+    let corridor = parse_overpass_corridor(json, bbox).expect("corridor");
+    assert_eq!(corridor.platforms.len(), 1);
+    assert!(corridor.platforms[0].covered);
+    assert_eq!(
+        corridor.station_structures.len(),
+        3,
+        "canopy, footbridge and subway tags make structures"
+    );
+    let (alignment, track, mut dem) = station_test_alignment(&[(56.099, -3.95), (56.111, -3.95)]);
+    let features = super::world::project_features(&alignment, &corridor, &mut dem);
+    let st = features
+        .stations
+        .iter()
+        .find(|st| st.name == "Tagged Halt")
+        .expect("station");
+    assert_eq!(
+        st.platform_count,
+        1,
+        "platform is grouped under the station (platforms {}, st.s {:.1}, pf.s {:?}, near {:?})",
+        features.platforms.len(),
+        st.s,
+        features.platforms.iter().map(|p| p.s).collect::<Vec<_>>(),
+        features
+            .platforms
+            .iter()
+            .map(|p| p
+                .outline
+                .iter()
+                .map(|q| q.distance(st.pos))
+                .fold(f32::INFINITY, f32::min))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(features.station_structures.len(), 3);
+    let s0 = (st.s / super::world::CHUNK_LEN_M).floor() * super::world::CHUNK_LEN_M;
+    let chunk = super::builder::build_photo_chunk(
+        &alignment,
+        &features,
+        &mut dem,
+        &track,
+        s0,
+        s0 + super::world::CHUNK_LEN_M,
+        crate::settings::Quality::Low,
+    );
+    use super::materials::Surface as SF;
+    let has = |surface: SF| {
+        chunk
+            .solid
+            .iter()
+            .any(|(s, m)| *s == surface && !m.positions.is_empty())
+    };
+    assert!(has(SF::PlatformTop), "platform built");
+    assert!(has(SF::FlatRoof), "tagged canopy built");
+    assert!(
+        features.buildings.iter().any(|b| b.kind == "station"),
+        "tagged station building footprint reaches the world"
+    );
+    assert!(
+        has(SF::SlateRoof) || has(SF::TileRoof) || has(SF::RustClad),
+        "tagged station building roof built"
+    );
 }
 
 #[test]

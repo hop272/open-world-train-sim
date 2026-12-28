@@ -941,74 +941,8 @@ pub fn build_chunk_meshes(
         }
     }
 
-    // --- Station platforms -------------------------------------------------
-    let platform_top_col = linear([0.62, 0.60, 0.56]);
-    let platform_edge_col = linear([0.82, 0.80, 0.74]);
-    for pf in &features.platforms {
-        if !in_chunk(pf.s, pf.radius + 10.0) {
-            continue;
-        }
-        let s_ref = pf.s.clamp(0.0, alignment.length_m);
-        let shift = frame_shift(alignment, track, s_ref);
-        let (_, y_rail) = alignment.local_at(s_ref);
-        let y_top = y_rail + 0.25;
-        if pf.area && pf.outline.len() >= 3 {
-            let pts: Vec<Vec2> = pf.outline.iter().map(|p| *p + shift).collect();
-            for tri in triangulate(&pf.outline) {
-                let a = pts[tri[0] as usize];
-                let b = pts[tri[1] as usize];
-                let c = pts[tri[2] as usize];
-                matte.triangle(
-                    Vec3::new(a.x, y_top, a.y),
-                    Vec3::new(c.x, y_top, c.y),
-                    Vec3::new(b.x, y_top, b.y),
-                    platform_top_col,
-                );
-            }
-            let n = pts.len();
-            for i in 0..n {
-                let a = pts[i];
-                let b = pts[(i + 1) % n];
-                let y_low = y_top - 0.85;
-                matte.quad_two_sided(
-                    Vec3::new(a.x, y_low, a.y),
-                    Vec3::new(b.x, y_low, b.y),
-                    Vec3::new(b.x, y_top, b.y),
-                    Vec3::new(a.x, y_top, a.y),
-                    platform_top_col,
-                );
-            }
-        } else if pf.outline.len() >= 2 {
-            for pair in pf.outline.windows(2) {
-                let a = pair[0] + shift;
-                let b = pair[1] + shift;
-                let dir = (b - a).normalize_or_zero();
-                let nrm = Vec2::new(-dir.y, dir.x);
-                let hw = 1.6;
-                let y_low = y_top - 0.85;
-                let a0 = a + nrm * hw;
-                let a1 = a - nrm * hw;
-                let b0 = b + nrm * hw;
-                let b1 = b - nrm * hw;
-                matte.quad_two_sided(
-                    Vec3::new(a0.x, y_top + 0.08, a0.y),
-                    Vec3::new(b0.x, y_top + 0.08, b0.y),
-                    Vec3::new(b1.x, y_top + 0.08, b1.y),
-                    Vec3::new(a1.x, y_top + 0.08, a1.y),
-                    platform_edge_col,
-                );
-                for (p, q) in [(a0, b0), (a1, b1)] {
-                    matte.quad_two_sided(
-                        Vec3::new(p.x, y_low, p.y),
-                        Vec3::new(q.x, y_low, q.y),
-                        Vec3::new(q.x, y_top + 0.08, q.y),
-                        Vec3::new(p.x, y_top + 0.08, p.y),
-                        platform_top_col,
-                    );
-                }
-            }
-        }
-    }
+    // Station platforms are built by the chunk builder (build_platforms)
+    // from OSM platform ways, with one shared height and clearance rule.
 
     // --- Buildings ---------------------------------------------------------
     for b in &features.buildings {

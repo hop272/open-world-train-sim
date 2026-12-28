@@ -39,6 +39,8 @@ pub struct CorridorData {
     /// Railway ways and stations, in the same form as the map overlay.
     pub rail: RailData,
     pub platforms: Vec<Platform>,
+    /// Tagged station structures: canopies, footbridges and subways.
+    pub station_structures: Vec<StationStructure>,
     /// Signals, catenary masts, buffer stops, crossings and other rail nodes.
     pub rail_nodes: Vec<RailNode>,
     pub buildings: Vec<Building>,
@@ -143,6 +145,12 @@ impl CorridorData {
         for p in &other.platforms {
             if !platform_ids.contains(&p.id) {
                 self.platforms.push(p.clone());
+            }
+        }
+        let structure_ids: HashSet<i64> = self.station_structures.iter().map(|s| s.id).collect();
+        for s in &other.station_structures {
+            if !structure_ids.contains(&s.id) {
+                self.station_structures.push(s.clone());
             }
         }
         for n in &other.rail_nodes {
@@ -322,6 +330,26 @@ pub struct Platform {
     pub reference: String,
     pub points: Vec<LatLon>,
     /// True for a platform area (closed way), false for a platform edge line.
+    pub area: bool,
+    /// `covered=yes` or `shelter=yes` on the platform way.
+    pub covered: bool,
+}
+
+/// A tagged station structure. Only tags in the map data make one; the
+/// builder never invents a canopy, footbridge, subway or station building.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StationStructureKind {
+    Canopy,
+    Footbridge,
+    Subway,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StationStructure {
+    pub id: i64,
+    pub kind: StationStructureKind,
+    pub points: Vec<LatLon>,
+    /// True for a closed outline (canopy area).
     pub area: bool,
 }
 
@@ -1430,6 +1458,7 @@ impl CorridorParser {
                     reference: tag(tags, "ref").unwrap_or("").to_string(),
                     points: vec![pos],
                     area: false,
+                    covered: is_yes(tag(tags, "covered")) || is_yes(tag(tags, "shelter")),
                 });
             } else if let Some(railway) = tag(tags, "railway") {
                 let live = rail_feature_is_live(|k| tag(tags, k));
@@ -1611,6 +1640,50 @@ impl CorridorParser {
                     points
                 },
                 area: closed,
+                covered: is_yes(tag(tags, "covered")) || is_yes(tag(tags, "shelter")),
+            });
+            return;
+        }
+
+        // Tagged station structures: canopies, footbridges and subways.
+        // Only these tags make a structure; no tag means nothing is built.
+        if matches!(tag(tags, "building"), Some("roof" | "canopy"))
+            || matches!(tag(tags, "amenity"), Some("canopy"))
+        {
+            let closed = points.len() >= 4
+                && (points[0].lat - points[points.len() - 1].lat).abs() < 1e-9
+                && (points[0].lon - points[points.len() - 1].lon).abs() < 1e-9;
+            if closed {
+                self.data.station_structures.push(StationStructure {
+                    id,
+                    kind: StationStructureKind::Canopy,
+                    points: open_outline(&points),
+                    area: true,
+                });
+            }
+            return;
+        }
+        let walkway = tag(tags, "highway")
+            .is_some_and(|h| matches!(h, "footway" | "pedestrian" | "path" | "steps"));
+        if walkway
+            && (is_bridge_tag(tag(tags, "bridge")) || tag(tags, "man_made") == Some("bridge"))
+        {
+            self.data.station_structures.push(StationStructure {
+                id,
+                kind: StationStructureKind::Footbridge,
+                points,
+                area: false,
+            });
+            return;
+        }
+        if walkway
+            && (is_tunnel_tag(tag(tags, "tunnel")) || tag(tags, "footway") == Some("underpass"))
+        {
+            self.data.station_structures.push(StationStructure {
+                id,
+                kind: StationStructureKind::Subway,
+                points,
+                area: false,
             });
             return;
         }
