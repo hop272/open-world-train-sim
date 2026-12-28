@@ -1,60 +1,94 @@
 extends Control
-# Open World launcher (start menu). Same layout and colours as the Rust game's
-# Open World screen: top bar, map on the left, route / start points / route
-# preview / train / START DRIVING panel on the right.
+# Start menu ported 1:1 from the Rust Open World mode main form (Rust game,
+# branch main-rc at 110c67de: ui/menu_ui.rs build_main, ui/menu_combo.rs,
+# ui/menu_actions.rs, ui/ui_theme.rs).
 #
-# Pick a train (the five built-in trains) and a start point (real lines from
-# the Open World map or the built-in routes), then press START DRIVING. The
-# host listens for `start_requested(train_index, point_id)` and builds the
-# session (see godot/trains/scripts/track_source.gd and proof/main.gd).
+# Windows Forms grey form (#F0F0F0), seven drop-down style fields on the
+# left (Route, Activity, Locomotive / consist, Starting at, Heading to, Time,
+# Weather), a white details panel on the right, the brand and the main
+# buttons along the bottom, and the key hint line at the very bottom.
+#
+# Only real world start points are listed (OpenStreetMap + Copernicus DEM);
+# there are no built-in demo routes.
 #
 # Signals: start_requested(train_index: int, point_id: String), back_requested
 # API:     setup(core, points, route_points), select_train(i), select_point(i),
-#          set_route_points(id, geometry), can_start(), press_start(),
-#          get_selected_train(), get_selected_point()
+#          get_selected_train(), get_selected_point(), can_start(), press_start()
 
 signal start_requested(train_index: int, point_id: String)
 signal back_requested
 
-const C_BG := Color(0.047, 0.078, 0.110, 1.0)
-const C_PANEL := Color(0.075, 0.114, 0.152, 1.0)
-const C_PANEL_LINE := Color(0.165, 0.235, 0.300, 1.0)
-const C_TOP := Color(0.063, 0.100, 0.137, 1.0)
-const C_FIELD := Color(0.035, 0.063, 0.090, 1.0)
-const C_BTN := Color(0.118, 0.180, 0.235, 1.0)
-const C_BTN_ACTIVE := Color(0.090, 0.420, 0.620, 1.0)
-const C_BTN_START := Color(0.110, 0.560, 0.330, 1.0)
-const C_BTN_OFF := Color(0.130, 0.160, 0.190, 1.0)
-const C_TEXT := Color(0.902, 0.933, 0.961, 1.0)
-const C_DIM := Color(0.560, 0.640, 0.720, 1.0)
-const C_GOOD := Color(0.420, 0.900, 0.600, 1.0)
-const C_WARN := Color(1.0, 0.760, 0.360, 1.0)
-const C_ERROR := Color(1.0, 0.440, 0.400, 1.0)
+const FONT_REGULAR := "res://ui/fonts/LiberationSans-Regular.ttf"
+const FONT_BOLD := "res://ui/fonts/LiberationSans-Bold.ttf"
 
-var _bold: Font = null
+# ui_theme.rs colours.
+const BG := Color(0.941, 0.941, 0.941)
+const LIST_BG := Color(1.0, 1.0, 1.0)
+const FIELD_BG := Color(1.0, 1.0, 1.0)
+const BUTTON := Color(0.882, 0.882, 0.882)
+const BUTTON_HOVER := Color(0.898, 0.945, 0.984)
+const BUTTON_PRESSED := Color(0.80, 0.894, 0.969)
+const SELECTED := Color(0.0, 0.471, 0.843)
+const SELECTED_HOVER := Color(0.125, 0.549, 0.922)
+const TEXT_MAIN := Color(0.0, 0.0, 0.0)
+const TEXT_DIM := Color(0.35, 0.35, 0.35)
+const TEXT_ERROR := Color(0.75, 0.0, 0.0)
+const BORDER := Color(0.49, 0.49, 0.49)
+const BUTTON_BORDER := Color(0.678, 0.678, 0.678)
+const FIELD_BORDER := Color(0.50, 0.62, 0.75)
+const BRAND_COL := Color(0.50, 0.50, 0.50)
+const WHITE := Color(1.0, 1.0, 1.0)
+
+const COMBO_ROWS := 8
+const ROW_H := 24.0
+const COMBO_FIELDS := ["route", "activity", "train", "start", "heading"]
+const CAPTIONS := {
+	"route": "Route:",
+	"activity": "Activity:",
+	"train": "Locomotive / consist:",
+	"start": "Starting at:",
+	"heading": "Heading to:",
+	"time": "Time:",
+	"weather": "Weather:",
+}
+const ROW_ORDER := ["route", "activity", "train", "start", "heading", "time", "weather"]
+const WEATHERS := ["Clear", "Cloudy", "Rain", "Snow", "Fog"]
+const HINT := "Click a box to open its list.  Up/Down: move.  Enter: pick.  Esc: close.  Type a letter: jump.  Left/Right: route.  M: activity.  [ / ]: start.  V: direction."
+const FOOTER := "Enter: Start   F2: Options   F1: Key Commands   F9: Resume/ Replay...   Esc: Quit"
+
 var _regular: Font = null
+var _bold: Font = null
 var _core = null
 var _trains: Array = []
 var _points: Array = []
 var _route_points := {}
 var _train_idx := 1
 var _point_idx := 0
-var _status := ""
+var _time_h := 12
+var _weather_i := 0
+var _open_field := ""
+var _focused := ""
 var _hover := ""
+var _selected := 0
+var _scroll := 0
+var _type_buf := ""
+var _status := ""
+var _help_open := false
+# layout cache
+var _fields := {}
 var _buttons: Array = []
-var _map_rect := Rect2()
-var _panel_rect := Rect2()
-var _pan := Vector2.ZERO
-var _zoom := 1.0
-var _dragging := false
-var _drag_last := Vector2.ZERO
+var _list_rect := Rect2()
+var _details_rect := Rect2()
+var _bar_y := 0.0
+var _w := 1280.0
+var _h := 720.0
 
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_STOP
-	_bold = _load_font("res://ui/fonts/LiberationSans-Bold.ttf")
-	_regular = _load_font("res://ui/fonts/LiberationSans-Regular.ttf")
+	_regular = _load_font(FONT_REGULAR)
+	_bold = _load_font(FONT_BOLD)
 	if _core == null and ClassDB.class_exists("TrainCore"):
 		_core = ClassDB.instantiate("TrainCore")
 		_load_catalog()
@@ -86,9 +120,6 @@ func _load_catalog() -> void:
 		_trains.append(_core.train_info(i))
 
 
-# Hand over the train catalog and the start points. route_points maps a point
-# id to {"points": PackedVector2Array, "limits": PackedFloat32Array} for the
-# map preview; real lines fill this in after the world core loads.
 func setup(core_obj, points: Array, route_points: Dictionary = {}) -> void:
 	_core = core_obj
 	_load_catalog()
@@ -96,6 +127,8 @@ func setup(core_obj, points: Array, route_points: Dictionary = {}) -> void:
 	_route_points = route_points
 	_train_idx = clampi(_train_idx, 0, maxi(0, _trains.size() - 1))
 	_point_idx = clampi(_point_idx, 0, maxi(0, _points.size() - 1))
+	_open_field = ""
+	_focused = ""
 	_status = ""
 	queue_redraw()
 
@@ -110,6 +143,7 @@ func select_train(i: int) -> void:
 		return
 	_train_idx = posmod(i, _trains.size())
 	_status = ""
+	_open_field = ""
 	queue_redraw()
 
 
@@ -117,9 +151,8 @@ func select_point(i: int) -> void:
 	if _points.is_empty():
 		return
 	_point_idx = posmod(i, _points.size())
-	_pan = Vector2.ZERO
-	_zoom = 1.0
 	_status = ""
+	_open_field = ""
 	queue_redraw()
 
 
@@ -137,7 +170,6 @@ func can_start() -> bool:
 	return _core != null and not _trains.is_empty() and not _points.is_empty()
 
 
-# Same as pressing the START DRIVING button.
 func press_start() -> bool:
 	if not can_start():
 		_status = "Pick a train and a start point first."
@@ -145,67 +177,303 @@ func press_start() -> bool:
 		return false
 	var pt := get_selected_point()
 	_status = ""
+	_open_field = ""
 	emit_signal("start_requested", _train_idx, str(pt.get("id", "")))
 	return true
 
 
-# ------------------------------------------------------------- input -------
-func _hit(pos: Vector2) -> Dictionary:
-	for i in range(_buttons.size() - 1, -1, -1):
-		var b: Dictionary = _buttons[i]
-		if (b["rect"] as Rect2).has_point(pos):
-			return b
-	return {}
+# ------------------------------------------------------------- model --------
+func _clean_name(n: String) -> String:
+	return n.replace(" (OpenRails)", "").strip_edges()
 
 
-func _trigger(id: String, data) -> void:
-	match id:
-		"back":
-			emit_signal("back_requested")
-		"zoom_in":
-			_zoom = clampf(_zoom * 1.25, 0.5, 4.0)
-			queue_redraw()
-		"zoom_out":
-			_zoom = clampf(_zoom / 1.25, 0.5, 4.0)
-			queue_redraw()
-		"point":
-			select_point(int(data))
+func _route_label(i: int) -> String:
+	if i < 0 or i >= _points.size():
+		return "(none)"
+	return str(_points[i].get("name", ""))
+
+
+func _point_field(p: Dictionary, key: String) -> String:
+	if key == "activity":
+		return "Explore Route"
+	if key == "start":
+		return str(p.get("start_name", ""))
+	if key == "heading":
+		var e: String = str(p.get("end_name", ""))
+		return e if e != "" else "Forward"
+	return ""
+
+
+func _choices(field: String) -> Array:
+	var out: Array = []
+	match field:
+		"route":
+			for i in range(_points.size()):
+				out.append(_route_label(i))
+		"activity":
+			out.append("Explore Route")
 		"train":
-			select_train(int(data))
-		"start":
-			press_start()
+			for t in _trains:
+				out.append(_clean_name(str(t.get("name", ""))))
+		"start", "heading":
+			out.append(_point_field(get_selected_point(), field))
+	return out
+
+
+func _field_label(field: String) -> String:
+	if field == "time":
+		return "%02d:00" % _time_h
+	if field == "weather":
+		return WEATHERS[_weather_i]
+	var items := _choices(field)
+	var idx := 0
+	match field:
+		"route":
+			idx = _point_idx
+		"train":
+			idx = _train_idx
+	if items.is_empty():
+		return ""
+	return str(items[clampi(idx, 0, items.size() - 1)])
+
+
+func _open(field: String) -> void:
+	if not COMBO_FIELDS.has(field):
+		return
+	_open_field = field
+	_focused = field
+	var items := _choices(field)
+	var idx := 0
+	if field == "route":
+		idx = _point_idx
+	elif field == "train":
+		idx = _train_idx
+	_selected = clampi(idx, 0, maxi(0, items.size() - 1))
+	_scroll = 0
+	_type_buf = ""
+	_keep_visible()
+	queue_redraw()
+
+
+func _close() -> void:
+	_open_field = ""
+	_type_buf = ""
+	queue_redraw()
+
+
+func _keep_visible() -> void:
+	var n := _choices(_open_field).size()
+	if n == 0:
+		_selected = 0
+		_scroll = 0
+		return
+	if _selected < _scroll:
+		_scroll = _selected
+	if _selected >= _scroll + COMBO_ROWS:
+		_scroll = _selected + 1 - COMBO_ROWS
+	_scroll = clampi(_scroll, 0, maxi(0, n - COMBO_ROWS))
+
+
+func _move(delta: int) -> void:
+	var n := _choices(_open_field).size()
+	if n == 0:
+		return
+	_selected = clampi(_selected + delta, 0, n - 1)
+	_keep_visible()
+	queue_redraw()
+
+
+func _pick(index: int) -> void:
+	var field := _open_field
+	var items := _choices(field)
+	if index < 0 or index >= items.size():
+		return
+	match field:
+		"route":
+			_point_idx = index
+		"train":
+			_train_idx = index
+	_open_field = ""
+	_focused = ""
+	_type_buf = ""
+	_status = ""
+	queue_redraw()
+
+
+func _type_jump(ch: String) -> void:
+	if _open_field == "":
+		return
+	if _type_buf.length() >= 32:
+		_type_buf = ""
+	_type_buf += ch.to_lower()
+	var items := _choices(_open_field)
+	for i in range(items.size()):
+		if str(items[i]).to_lower().begins_with(_type_buf):
+			_selected = i
+			_keep_visible()
+			break
+	queue_redraw()
+
+
+# ------------------------------------------------------------- layout -------
+func _layout() -> void:
+	_w = size.x
+	_h = size.y
+	if _w < 100.0 or _h < 100.0:
+		_w = 1280.0
+		_h = 720.0
+	var fr := _f(false)
+	var cap_h: float = fr.get_height(12.0)
+	var foot_h: float = fr.get_height(10.5)
+	var body_h: float = _h - 16.0 - 10.0 - 36.0 - 10.0 - foot_h - 16.0
+	_bar_y = 16.0 + body_h + 10.0
+	_details_rect = Rect2(18.0 + 340.0 + 14.0, 16.0, _w - 18.0 - 340.0 - 14.0 - 18.0, body_h)
+
+	_fields.clear()
+	var y := 16.0
+	for f in ROW_ORDER:
+		_fields[f] = {
+			"caption": Vector2(18.0, y),
+			"rect": Rect2(18.0, y + cap_h + 2.0, 340.0, 24.0),
+		}
+		y += cap_h + 2.0 + 24.0 + 7.0
+
+	# Open list.
+	if _open_field != "" and _fields.has(_open_field):
+		var r: Rect2 = _fields[_open_field]["rect"]
+		var n: int = mini(COMBO_ROWS, _choices(_open_field).size())
+		_list_rect = Rect2(r.position.x, r.end.y + 2.0, 340.0, 2.0 + 2.0 + maxf(1.0, float(n)) * ROW_H + 2.0)
+	else:
+		_list_rect = Rect2()
+
+	# Bottom bar buttons: brand left, buttons right, aligned to the bottom.
+	_buttons.clear()
+	var defs := [
+		{"id": "help", "label": "Key Commands", "primary": false},
+		{"id": "content", "label": "Content...", "primary": false},
+		{"id": "options", "label": "Options...", "primary": false},
+		{"id": "resume", "label": "Resume/ Replay...", "primary": false},
+		{"id": "owmode", "label": "Open World Mode", "primary": false},
+		{"id": "start", "label": "Start", "primary": true},
+	]
+	var widths: Array = []
+	var total := 0.0
+	for d in defs:
+		var bw: float = 108.0 if bool(d["primary"]) else maxf(92.0, fr.get_string_size(str(d["label"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x + 22.0)
+		widths.append(bw)
+		total += bw
+	total += 8.0 * (defs.size() - 1)
+	var bx: float = _w - 18.0 - total
+	for i in range(defs.size()):
+		var d: Dictionary = defs[i]
+		var bw: float = widths[i]
+		var bh: float = 36.0 if bool(d["primary"]) else 26.0
+		var by: float = _bar_y + 36.0 - bh
+		_buttons.append({"id": str(d["id"]), "label": str(d["label"]), "primary": bool(d["primary"]), "rect": Rect2(bx, by, bw, bh)})
+		bx += bw + 8.0
+
+
+# ------------------------------------------------------------- input --------
+func _hit(pos: Vector2) -> Dictionary:
+	# Open list rows first (they sit above everything).
+	if _open_field != "" and _list_rect.size.y > 0.0:
+		var inner := Rect2(_list_rect.position.x + 3.0, _list_rect.position.y + 3.0, _list_rect.size.x - 6.0, _list_rect.size.y - 6.0)
+		if inner.has_point(pos):
+			var row: int = int((pos.y - inner.position.y) / ROW_H)
+			var items := _choices(_open_field)
+			var index: int = _scroll + row
+			if index >= 0 and index < items.size():
+				return {"kind": "row", "index": index}
+			return {"kind": "list"}
+		if _list_rect.has_point(pos):
+			return {"kind": "list"}
+	for f in _fields.keys():
+		var r: Rect2 = _fields[f]["rect"]
+		if r.has_point(pos):
+			return {"kind": "field", "field": str(f)}
+	for b in _buttons:
+		if (b["rect"] as Rect2).has_point(pos):
+			return {"kind": "button", "id": str(b["id"])}
+	if _help_open:
+		return {"kind": "help"}
+	return {"kind": "none"}
+
+
+func _id_of(h: Dictionary) -> String:
+	match str(h.get("kind", "")):
+		"row":
+			return "row:%d" % int(h["index"])
+		"field":
+			return "field:" + str(h["field"])
+		"button":
+			return "button:" + str(h["id"])
+		"help":
+			return "help"
+	return ""
 
 
 func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion:
-		var mm: InputEventMouseMotion = event
-		if _dragging:
-			_pan += mm.position - _drag_last
-			_drag_last = mm.position
-			queue_redraw()
-		var h := _hit(mm.position)
-		var hid: String = str(h.get("id", ""))
+		_layout()
+		var h := _hit((event as InputEventMouseMotion).position)
+		var hid := _id_of(h)
 		if hid != _hover:
 			_hover = hid
 			queue_redraw()
 	elif event is InputEventMouseButton:
 		var mb: InputEventMouseButton = event
-		if mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed and _map_rect.has_point(mb.position):
-			_zoom = clampf(_zoom * 1.15, 0.5, 4.0)
+		if mb.button_index != MOUSE_BUTTON_LEFT or not mb.pressed:
+			return
+		_layout()
+		var h := _hit(mb.position)
+		_hover = _id_of(h)
+		match str(h.get("kind", "")):
+			"row":
+				_pick(int(h["index"]))
+			"field":
+				var f: String = str(h["field"])
+				if COMBO_FIELDS.has(f):
+					if _open_field == f:
+						_close()
+					else:
+						_open(f)
+				elif f == "time":
+					_time_h = (_time_h + 1) % 24
+					_open_field = ""
+					queue_redraw()
+				elif f == "weather":
+					_weather_i = (_weather_i + 1) % WEATHERS.size()
+					_open_field = ""
+					queue_redraw()
+			"button":
+				_trigger(str(h["id"]))
+			"help":
+				_help_open = false
+				queue_redraw()
+			_:
+				if _open_field != "":
+					_close()
+		accept_event()
+
+
+func _trigger(id: String) -> void:
+	match id:
+		"start":
+			press_start()
+		"owmode":
+			_open("route")
+		"help":
+			_help_open = not _help_open
 			queue_redraw()
-		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed and _map_rect.has_point(mb.position):
-			_zoom = clampf(_zoom / 1.15, 0.5, 4.0)
+		"content":
+			_status = "Content: the world is built from the OpenStreetMap and Copernicus DEM cache (OW_CACHE)."
 			queue_redraw()
-		elif mb.button_index == MOUSE_BUTTON_LEFT:
-			if mb.pressed:
-				var b := _hit(mb.position)
-				if not b.is_empty():
-					_trigger(str(b["id"]), b.get("data", null))
-				elif _map_rect.has_point(mb.position):
-					_dragging = true
-					_drag_last = mb.position
-			else:
-				_dragging = false
+		"options":
+			_status = "Options: not available in this build."
+			queue_redraw()
+		"resume":
+			_status = "Resume/ Replay: no saved session yet."
+			queue_redraw()
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
@@ -214,285 +482,203 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	var k: InputEventKey = event
 	if not k.pressed or k.echo:
 		return
-	match k.keycode:
-		KEY_UP, KEY_W:
-			select_train(_train_idx - 1)
-		KEY_DOWN, KEY_S:
-			select_train(_train_idx + 1)
-		KEY_LEFT, KEY_A:
-			select_point(_point_idx - 1)
-		KEY_RIGHT, KEY_D:
-			select_point(_point_idx + 1)
+	var key: int = k.keycode
+	if _help_open:
+		if key == KEY_ESCAPE or key == KEY_ENTER or key == KEY_F1 or key == KEY_SPACE:
+			_help_open = false
+			queue_redraw()
+			get_viewport().set_input_as_handled()
+		return
+	if _open_field != "":
+		match key:
+			KEY_UP:
+				_move(-1)
+			KEY_DOWN:
+				_move(1)
+			KEY_ENTER, KEY_KP_ENTER:
+				_pick(_selected)
+			KEY_ESCAPE:
+				_close()
+			_:
+				if k.unicode >= 32 and k.unicode <= 126:
+					_type_jump(char(k.unicode))
+		get_viewport().set_input_as_handled()
+		return
+	match key:
 		KEY_ENTER, KEY_KP_ENTER:
 			if press_start():
 				get_viewport().set_input_as_handled()
 		KEY_ESCAPE:
 			emit_signal("back_requested")
-		KEY_1, KEY_2, KEY_3, KEY_4, KEY_5:
-			select_train(k.keycode - KEY_1)
+			get_viewport().set_input_as_handled()
+		KEY_LEFT:
+			select_point(_point_idx - 1)
+		KEY_RIGHT:
+			select_point(_point_idx + 1)
+		KEY_UP:
+			select_train(_train_idx - 1)
+		KEY_DOWN:
+			select_train(_train_idx + 1)
+		KEY_F1:
+			_help_open = true
+			queue_redraw()
+		KEY_SPACE:
+			if _focused != "" and COMBO_FIELDS.has(_focused):
+				_open(_focused)
+			elif _focused == "time":
+				_time_h = (_time_h + 1) % 24
+				queue_redraw()
+			elif _focused == "weather":
+				_weather_i = (_weather_i + 1) % WEATHERS.size()
+				queue_redraw()
 
 
-# ------------------------------------------------------------- drawing -----
-func _limit_colour(l: float) -> Color:
-	if l >= 190.0:
-		return Color(0.55, 0.78, 1.0, 1.0)
-	if l >= 150.0:
-		return Color(0.50, 0.90, 0.60, 1.0)
-	if l >= 95.0:
-		return Color(1.0, 0.76, 0.30, 1.0)
-	return Color(1.0, 0.40, 0.36, 1.0)
+# ------------------------------------------------------------- drawing ------
+func _text(font: Font, x: float, y_top: float, s: String, fsize: float, col: Color, width: float = -1.0, align: int = HORIZONTAL_ALIGNMENT_LEFT) -> void:
+	draw_string(font, Vector2(x, y_top + font.get_ascent(fsize)), s, align, width, int(round(fsize)), col)
 
 
-func _truncate(text: String, max_chars: int) -> String:
-	if text.length() <= max_chars:
-		return text
-	return text.substr(0, max_chars - 1) + "…"
+func _wrap_height(font: Font, s: String, fsize: float, width: float) -> float:
+	if s == "":
+		return 0.0
+	return font.get_multiline_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, width, int(round(fsize))).y
 
 
-func _add_button(id: String, rect: Rect2, label: String, style: Color, bold: bool, fsize: float, data = null, label_col: Color = C_TEXT) -> void:
-	var hovered: bool = _hover == id
-	var col: Color = style.lightened(0.14) if hovered else style
-	draw_rect(rect, col, true)
-	draw_rect(rect, Color(1, 1, 1, 0.16 if hovered else 0.10), false, 1.0)
-	var font := _f(bold)
-	draw_string(font, Vector2(rect.position.x, rect.position.y + rect.size.y * 0.5 + fsize * 0.36), label, HORIZONTAL_ALIGNMENT_CENTER, rect.size.x, int(fsize), label_col)
-	_buttons.append({"id": id, "rect": rect, "data": data})
-
-
-func _caption(font: Font, x: float, y: float, text: String) -> float:
-	draw_string(font, Vector2(x, y + 10.0), text, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_DIM)
-	return y + 16.0
-
-
-func _line(font: Font, x: float, y: float, text: String, fsize: int, col: Color, width: float = -1.0) -> float:
-	draw_string(font, Vector2(x, y + fsize), text, HORIZONTAL_ALIGNMENT_LEFT, width, fsize, col)
-	return y + fsize + 3.0
-
-
-func _wrap(font: Font, x: float, y: float, text: String, fsize: int, col: Color, width: float, max_lines: int = 3) -> float:
-	if text == "":
-		return y
-	var sz: Vector2 = font.get_multiline_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, width, fsize, max_lines)
-	draw_multiline_string(font, Vector2(x, y + fsize), text, HORIZONTAL_ALIGNMENT_LEFT, width, fsize, max_lines, col)
-	return y + sz.y + 4.0
-
-
-func _button_row(x: float, y: float, width: float, items: Array, fsize: float, height: float) -> float:
-	# items: [{id, label, action, data, selected}]
-	var cx := x
-	var cy := y
-	for it in items:
-		var label: String = str(it["label"])
-		var selected: bool = bool(it.get("selected", false))
-		var font := _f(selected)
-		var bw: float = minf(width, font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, int(fsize)).x + 22.0)
-		if cx > x and cx + bw > x + width + 0.5:
-			cx = x
-			cy += height + 4.0
-		var rect := Rect2(cx, cy, bw, height)
-		var bid: String = str(it["action"]) + ":" + str(it["data"])
-		_add_button(bid, rect, label, C_BTN_ACTIVE if selected else C_BTN, selected, fsize, it["data"])
-		cx += bw + 5.0
-	return cy + height + 4.0
+func _draw_control(r: Rect2, fill: Color, border: Color) -> void:
+	draw_rect(r, fill, true)
+	if border.a > 0.0:
+		draw_rect(Rect2(r.position.x + 0.5, r.position.y + 0.5, r.size.x - 1.0, r.size.y - 1.0), border, false, 1.0)
 
 
 func _draw() -> void:
-	var w: float = size.x
-	var h: float = size.y
-	if w < 100.0 or h < 100.0:
-		w = 1280.0
-		h = 720.0
-	_buttons.clear()
-	var fb := _f(true)
+	_layout()
 	var fr := _f(false)
+	var fb := _f(true)
+	draw_rect(Rect2(0, 0, _w, _h), BG, true)
 
-	draw_rect(Rect2(0, 0, w, h), C_BG, true)
+	# ---- Left column: seven fields ----
+	for f in ROW_ORDER:
+		var cap: Vector2 = _fields[f]["caption"]
+		var r: Rect2 = _fields[f]["rect"]
+		_text(fr, cap.x, cap.y, str(CAPTIONS[f]), 12.0, TEXT_MAIN)
+		_draw_control(r, FIELD_BG, FIELD_BORDER)
+		# Current choice on the left, 5 px margin.
+		_text(fr, r.position.x + 6.0, r.position.y + (r.size.y - fr.get_height(12.0)) * 0.5, _field_label(f), 12.0, TEXT_MAIN, r.size.x - 6.0 - 19.0)
+		# Arrow button on the right: 19 px wide, grey, left border.
+		var ar := Rect2(r.end.x - 1.0 - 19.0, r.position.y + 1.0, 19.0, r.size.y - 2.0)
+		draw_rect(ar, BUTTON, true)
+		draw_line(Vector2(ar.position.x, ar.position.y), Vector2(ar.position.x, ar.end.y), BUTTON_BORDER, 1.0)
+		# Small down triangle (the Windows combo arrow); the font has no "▾" glyph.
+		var ac := ar.position + ar.size * 0.5
+		draw_colored_polygon(PackedVector2Array([ac + Vector2(-3.5, -1.5), ac + Vector2(3.5, -1.5), ac + Vector2(0.0, 2.5)]), TEXT_MAIN)
+	# Hint text under the fields (margin-top 6, 11 px, dim).
+	var last: Rect2 = _fields["weather"]["rect"]
+	var hint_y: float = last.end.y + 7.0 + 6.0
+	draw_multiline_string(fr, Vector2(18.0, hint_y + fr.get_ascent(11.0)), HINT, HORIZONTAL_ALIGNMENT_LEFT, 340.0, 11, -1, TEXT_DIM)
 
-	# ---- top bar ----
-	draw_rect(Rect2(0, 0, w, 40.0), C_TOP, true)
-	draw_line(Vector2(0, 40.0), Vector2(w, 40.0), C_PANEL_LINE, 1.0)
-	draw_string(fb, Vector2(12, 26), "OPEN WORLD MODE", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, C_TEXT)
-	var tw: float = fb.get_string_size("OPEN WORLD MODE", HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x
-	draw_string(fr, Vector2(12 + tw + 14, 25), "Real map · real railway · five British trains · pick a train and a start point, then drive", HORIZONTAL_ALIGNMENT_LEFT, maxf(10.0, w - 12 - tw - 14 - 150), 11, C_DIM)
-	_add_button("back", Rect2(w - 128, 7, 118, 26), "Back to Menu", C_BTN, false, 12.0)
-
-	# ---- body rects ----
-	var body_top := 48.0
-	var body_h: float = maxf(100.0, h - body_top - 8.0)
-	var panel_w := 398.0
-	_map_rect = Rect2(8.0, body_top, maxf(100.0, w - 16.0 - panel_w - 8.0), body_h)
-	_panel_rect = Rect2(_map_rect.end.x + 8.0, body_top, panel_w, body_h)
-
-	_draw_map(fr, fb)
-	_draw_panel(fr, fb)
-
-
-func _draw_map(fr: Font, fb: Font) -> void:
-	var m := _map_rect
-	draw_rect(m, Color(0.036, 0.060, 0.086, 1.0), true)
-	# Graticule
-	var step: float = 64.0 * clampf(_zoom, 0.5, 2.5)
-	var ox: float = fposmod(_pan.x, step)
-	var oy: float = fposmod(_pan.y, step)
-	var gx: float = m.position.x + ox
-	while gx < m.end.x:
-		draw_line(Vector2(gx, m.position.y + 1.0), Vector2(gx, m.end.y - 1.0), Color(0.10, 0.16, 0.21, 0.8), 1.0)
-		gx += step
-	var gy: float = m.position.y + oy
-	while gy < m.end.y:
-		draw_line(Vector2(m.position.x + 1.0, gy), Vector2(m.end.x - 1.0, gy), Color(0.10, 0.16, 0.21, 0.8), 1.0)
-		gy += step
-
+	# ---- Right column: white details panel ----
+	var d := _details_rect
+	_draw_control(d, LIST_BG, BORDER)
+	var dx: float = d.position.x + 11.0
+	var dw: float = d.size.x - 22.0
+	var dy: float = d.position.y + 11.0
 	var pt := get_selected_point()
-	var pid: String = str(pt.get("id", ""))
-	var geo = _route_points.get(pid, null)
-	var pts: PackedVector2Array = PackedVector2Array()
-	var lims: PackedFloat32Array = PackedFloat32Array()
-	if geo is Dictionary:
-		var gd: Dictionary = geo
-		pts = gd.get("points", PackedVector2Array())
-		lims = gd.get("limits", PackedFloat32Array())
-	elif geo is PackedVector2Array:
-		pts = geo
-	var inner: Rect2 = m.grow(-26.0)
-	if pts.size() >= 2:
-		var lo: Vector2 = pts[0]
-		var hi: Vector2 = pts[0]
-		for p in pts:
-			lo = Vector2(minf(lo.x, p.x), minf(lo.y, p.y))
-			hi = Vector2(maxf(hi.x, p.x), maxf(hi.y, p.y))
-		var span: Vector2 = Vector2(maxf(hi.x - lo.x, 1.0), maxf(hi.y - lo.y, 1.0))
-		var k: float = minf(inner.size.x / span.x, inner.size.y / span.y) * _zoom
-		var mid: Vector2 = (lo + hi) * 0.5
-		var ctr: Vector2 = inner.get_center() + _pan
-		for i in range(pts.size() - 1):
-			var a := Vector2(ctr.x + (pts[i].x - mid.x) * k, ctr.y - (pts[i].y - mid.y) * k)
-			var b := Vector2(ctr.x + (pts[i + 1].x - mid.x) * k, ctr.y - (pts[i + 1].y - mid.y) * k)
-			var col := _limit_colour(lims[i + 1] if i + 1 < lims.size() else 160.0)
-			draw_line(a, b, Color(0.02, 0.03, 0.05, 0.92), 5.5, true)
-			draw_line(a, b, col, 2.8, true)
-		var p0 := Vector2(ctr.x + (pts[0].x - mid.x) * k, ctr.y - (pts[0].y - mid.y) * k)
-		var p1 := Vector2(ctr.x + (pts[pts.size() - 1].x - mid.x) * k, ctr.y - (pts[pts.size() - 1].y - mid.y) * k)
-		draw_circle(p0, 5.0, C_TEXT)
-		draw_circle(p1, 5.0, C_ERROR)
-	else:
-		# Real line without cached geometry yet: show the pin and its place.
-		var c: Vector2 = m.get_center() + _pan
-		draw_circle(c, 30.0, Color(C_WARN.r, C_WARN.g, C_WARN.b, 0.10))
-		draw_circle(c, 15.0, Color(C_WARN.r, C_WARN.g, C_WARN.b, 0.22))
-		draw_circle(c, 8.0, C_WARN)
-		draw_circle(c, 3.5, C_BG)
-		draw_string(fb, Vector2(c.x - 240.0, c.y + 42.0), str(pt.get("start_name", "")).to_upper(), HORIZONTAL_ALIGNMENT_CENTER, 480.0, 15, C_TEXT)
-		var lat: float = float(pt.get("lat", 0.0))
-		var lon: float = float(pt.get("lon", 0.0))
-		var where := "%.4f° %s, %.4f° %s" % [absf(lat), "N" if lat >= 0.0 else "S", absf(lon), "E" if lon >= 0.0 else "W"]
-		draw_string(fr, Vector2(c.x - 240.0, c.y + 62.0), where + "  ·  real line, OpenStreetMap + Copernicus DEM", HORIZONTAL_ALIGNMENT_CENTER, 480.0, 11, C_DIM)
-		draw_string(fr, Vector2(c.x - 240.0, c.y + 80.0), "The track is built from the map cache when you press START DRIVING.", HORIZONTAL_ALIGNMENT_CENTER, 480.0, 10.5, C_DIM)
-
-	# Zoom buttons, top right of the map
-	_add_button("zoom_in", Rect2(m.end.x - 38.0, m.position.y + 8.0, 30.0, 28.0), "+", C_BTN, true, 16.0)
-	_add_button("zoom_out", Rect2(m.end.x - 38.0, m.position.y + 40.0, 30.0, 28.0), "–", C_BTN, true, 16.0)
-
-	# Caption bottom left
-	var cap := "Drag to pan · wheel to zoom · pick a start point and a train, then press START DRIVING"
-	var capw: float = fr.get_string_size(cap, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x + 16.0
-	draw_rect(Rect2(m.position.x + 10.0, m.end.y - 32.0, capw, 22.0), Color(0.02, 0.04, 0.06, 0.72), true)
-	draw_string(fr, Vector2(m.position.x + 18.0, m.end.y - 17.0), cap, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.85, 0.90, 0.95, 1.0))
-
-	# Map legend top left
-	var lx := m.position.x + 12.0
-	var ly := m.position.y + 22.0
-	draw_string(fb, Vector2(lx, ly), "ROUTE MAP", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_DIM)
-	draw_line(Vector2(lx, ly + 12.0), Vector2(lx + 22.0, ly + 12.0), Color(0.55, 0.78, 1.0), 2.8, true)
-	draw_string(fr, Vector2(lx + 28.0, ly + 16.0), "190+ km/h", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_DIM)
-	draw_line(Vector2(lx, ly + 26.0), Vector2(lx + 22.0, ly + 26.0), Color(1.0, 0.76, 0.30), 2.8, true)
-	draw_string(fr, Vector2(lx + 28.0, ly + 30.0), "95–150 km/h", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_DIM)
-	draw_line(Vector2(lx, ly + 40.0), Vector2(lx + 22.0, ly + 40.0), Color(1.0, 0.40, 0.36), 2.8, true)
-	draw_string(fr, Vector2(lx + 28.0, ly + 44.0), "below 95 km/h", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_DIM)
-
-	draw_rect(m, C_PANEL_LINE, false, 1.0)
-
-
-func _draw_panel(fr: Font, fb: Font) -> void:
-	var p := _panel_rect
-	draw_rect(p, C_PANEL, true)
-	draw_rect(p, C_PANEL_LINE, false, 1.0)
-	var x: float = p.position.x + 10.0
-	var iw: float = p.size.x - 20.0
-	var y: float = p.position.y + 10.0
-	var pt := get_selected_point()
-
-	# ---- ROUTE ----
-	y = _caption(fr, x, y, "ROUTE")
-	var start_name: String = str(pt.get("start_name", "—"))
-	var end_name: String = str(pt.get("end_name", "—"))
-	draw_string(fb, Vector2(x, y + 13.0), "Start", HORIZONTAL_ALIGNMENT_LEFT, 46.0, 12, C_DIM)
-	draw_string(fr, Vector2(x + 48.0, y + 13.0), start_name, HORIZONTAL_ALIGNMENT_LEFT, iw - 48.0, 12, C_TEXT)
-	y += 17.0
-	draw_string(fb, Vector2(x, y + 13.0), "End", HORIZONTAL_ALIGNMENT_LEFT, 46.0, 12, C_DIM)
-	draw_string(fr, Vector2(x + 48.0, y + 13.0), end_name, HORIZONTAL_ALIGNMENT_LEFT, iw - 48.0, 12, C_TEXT)
-	y += 19.0
-	y = _wrap(fr, x, y, str(pt.get("description", "")), 10.5, C_DIM, iw, 2)
-	if bool(pt.get("real", false)):
-		y = _line(fr, x, y, "Real line · shortcut pin selected from the Open World launcher", 10.5, C_WARN, iw)
-	else:
-		y = _line(fr, x, y, "Built-in line · works offline, no map cache needed", 10.5, C_WARN, iw)
-	y += 4.0
-
-	# ---- START POINTS ----
-	y = _caption(fr, x, y, "START POINTS")
-	var pitems: Array = []
-	for i in range(_points.size()):
-		var q: Dictionary = _points[i]
-		var nm: String = str(q.get("name", ""))
-		if not bool(q.get("real", false)):
-			nm += " (built-in)"
-		pitems.append({"id": "p%d" % i, "label": _truncate(nm, 40), "action": "point", "data": i, "selected": i == _point_idx})
-	y = _button_row(x, y, iw, pitems, 11.0, 23.0)
-	y += 3.0
-
-	# ---- ROUTE PREVIEW ----
-	y = _caption(fr, x, y, "ROUTE PREVIEW")
-	var tr: Dictionary = _trains[_train_idx] if _train_idx < _trains.size() else {}
-	var tname: String = str(tr.get("name", "—"))
-	var tnum: String = str(tr.get("number", ""))
-	var tmax: float = float(tr.get("max_speed_kmh", 160.0))
-	var lim: float = float(pt.get("limit_kmh", 160.0))
-	var km: float = float(pt.get("length_km", 0.0))
-	y = _line(fr, x, y, "%s · about %.1f km · line limit %d km/h" % [str(pt.get("name", "")), km, roundi(lim)], 11, C_TEXT, iw)
-	y = _line(fr, x, y, "Train: %s · max %d km/h · limit assist on" % [tname, roundi(tmax)], 11, C_DIM, iw)
-	y += 5.0
-
-	# ---- TRAIN ----
-	y = _caption(fr, x, y, "TRAIN")
-	var titems: Array = []
-	for i in range(_trains.size()):
-		var t: Dictionary = _trains[i]
-		titems.append({"id": "t%d" % i, "label": _truncate(str(t.get("name", "")), 26), "action": "train", "data": i, "selected": i == _train_idx})
-	y = _button_row(x, y, iw, titems, 11.0, 23.0)
-	y += 2.0
-	y = _wrap(fr, x, y, str(tr.get("description", "")), 11, C_DIM, iw, 3)
-	var mass_t: float = float(tr.get("mass_kg", 0.0)) / 1000.0
-	y = _line(fr, x, y, "Power %d kW · Tractive %.0f kN · Mass %.1f t · Max %d km/h" % [roundi(float(tr.get("power_kw", 0.0))), float(tr.get("max_tractive_kn", 0.0)), mass_t, roundi(tmax)], 10.5, C_TEXT, iw)
-	y += 8.0
-
-	# ---- START DRIVING ----
-	var ready := can_start()
-	var start_rect := Rect2(x, y, iw, 34.0)
-	_add_button("start", start_rect, "START DRIVING", C_BTN_START if ready else C_BTN_OFF, true, 14.5, null, C_TEXT if ready else C_DIM)
-	y += 40.0
-	if _status != "":
-		draw_string(fr, Vector2(x, y + 11.0), _status, HORIZONTAL_ALIGNMENT_LEFT, iw, 10.5, C_ERROR)
-	elif ready and not pt.is_empty():
-		draw_string(fr, Vector2(x, y + 11.0), "Ready: %s on %s" % [tname, str(pt.get("name", ""))], HORIZONTAL_ALIGNMENT_LEFT, iw, 10.5, C_GOOD)
-
-	# ---- credits (anchored to the bottom) ----
-	var credits := [
-		"Map data © OpenStreetMap contributors, ODbL 1.0  ·  Basemap: Natural Earth",
-		"Elevation: Copernicus DEM GLO-30 © DLR e.V. / Airbus DS  ·  Weather: Open-Meteo.com",
-		"Textures: procedural maps generated in game  ·  Five built-in British trains",
+	var tr: Dictionary = _trains[_train_idx] if _train_idx >= 0 and _train_idx < _trains.size() else {}
+	var route_name: String = str(pt.get("name", "")) if not pt.is_empty() else ""
+	var train_name: String = _clean_name(str(tr.get("name", "")))
+	var start_label: String = _point_field(pt, "start")
+	var heading_label: String = _point_field(pt, "heading")
+	var veh: Array = tr.get("vehicles", [])
+	var length_m: float = float(tr.get("length_m", 0.0))
+	var specs := "Number: %s\nVehicles: %d   Length: %.0f m   Max. speed: %.0f km/h" % [
+		str(tr.get("number", "")), veh.size(), length_m, float(tr.get("max_speed_kmh", 0.0))]
+	var path_line := "Starting at: %s\nHeading to: %s" % [start_label, heading_label]
+	var lines := [
+		{"t": ("Route: %s" % route_name) if route_name != "" else "Route: (none)", "bold": true, "size": 13.0},
+		{"t": str(pt.get("description", "")), "bold": false, "size": 12.5},
+		{"t": "Activity: Explore Route", "bold": true, "size": 13.0},
+		{"t": "Free drive. Pick a start point and direction. No schedule is forced.", "bold": false, "size": 12.5},
+		{"t": ("Locomotive / consist: %s" % train_name) if train_name != "" else "Locomotive / consist: (none)", "bold": true, "size": 13.0},
+		{"t": str(tr.get("description", "")), "bold": false, "size": 12.5},
+		{"t": specs, "bold": false, "size": 12.5},
+		{"t": path_line, "bold": false, "size": 12.5},
+		{"t": ("Content: OpenStreetMap + Copernicus DEM" if not pt.is_empty() else ""), "bold": false, "size": 12.0},
 	]
-	var cy: float = p.end.y - 12.0 - 13.0 * (credits.size() - 1)
-	for c in credits:
-		draw_string(fr, Vector2(x, cy), str(c), HORIZONTAL_ALIGNMENT_LEFT, iw, 9, C_DIM)
-		cy += 13.0
+	for ln in lines:
+		var txt: String = str(ln["t"])
+		var b: bool = bool(ln["bold"])
+		var sz: float = float(ln["size"])
+		var ff := fb if b else fr
+		if txt == "":
+			dy += ff.get_height(sz) + 2.0
+			continue
+		# Each line in the Rust panel is its own text block; wrap long ones to the panel width.
+		if txt.contains("\n"):
+			draw_multiline_string(ff, Vector2(dx, dy + ff.get_ascent(sz)), txt, HORIZONTAL_ALIGNMENT_LEFT, dw, int(round(sz)), -1, TEXT_MAIN)
+			dy += ff.get_multiline_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, dw, int(round(sz))).y + 2.0
+		else:
+			var th: float = ff.get_height(sz)
+			if ff.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(sz))).x > dw:
+				draw_multiline_string(ff, Vector2(dx, dy + ff.get_ascent(sz)), txt, HORIZONTAL_ALIGNMENT_LEFT, dw, int(round(sz)), -1, TEXT_MAIN)
+				dy += ff.get_multiline_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, dw, int(round(sz))).y + 2.0
+			else:
+				_text(ff, dx, dy, txt, sz, TEXT_MAIN, dw)
+				dy += th + 2.0
+	if _status != "":
+		var sy: float = d.end.y - 12.0 - fr.get_height(12.0)
+		draw_multiline_string(fr, Vector2(dx, sy + fr.get_ascent(12.0)), _status, HORIZONTAL_ALIGNMENT_LEFT, dw, 12, -1, TEXT_ERROR)
+
+	# ---- Bottom bar: brand and buttons ----
+	var brand_y: float = _bar_y + 36.0 - fb.get_height(18.0) - 1.0 - fr.get_height(10.5)
+	_text(fb, 18.0, brand_y, "Open World Train Sim", 18.0, BRAND_COL)
+	_text(fr, 18.0, brand_y + fb.get_height(18.0) + 1.0, "No saved session yet.", 10.5, TEXT_DIM)
+	for b in _buttons:
+		var r: Rect2 = b["rect"]
+		var primary: bool = bool(b["primary"])
+		var hovered: bool = _hover == "button:" + str(b["id"])
+		var fill: Color = BUTTON_HOVER if hovered else BUTTON
+		_draw_control(r, fill, BUTTON_BORDER)
+		var ff := fb if primary else fr
+		var sz: float = 13.0
+		var tw: float = ff.get_string_size(str(b["label"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
+		var tx: float = r.position.x + (r.size.x - tw) * 0.5
+		var ty: float = r.position.y + (r.size.y - ff.get_height(sz)) * 0.5
+		_text(ff, tx, ty, str(b["label"]), sz, TEXT_MAIN)
+
+	# ---- Footer hint ----
+	var foot_y: float = _bar_y + 36.0 + 10.0
+	_text(fr, 18.0, foot_y, FOOTER, 10.5, TEXT_DIM)
+
+	# ---- Open drop-down list (above everything, 100% field width) ----
+	if _open_field != "" and _list_rect.size.y > 0.0:
+		var lr := _list_rect
+		_draw_control(lr, LIST_BG, FIELD_BORDER)
+		var items := _choices(_open_field)
+		var start: int = _scroll
+		var end: int = mini(start + COMBO_ROWS, items.size())
+		var inner := Rect2(lr.position.x + 3.0, lr.position.y + 3.0, lr.size.x - 6.0, lr.size.y - 6.0)
+		if items.is_empty():
+			_text(fr, inner.position.x + 6.0, inner.position.y + 3.0, "No choices", 12.0, TEXT_DIM)
+		for i in range(start, end):
+			var rr := Rect2(inner.position.x, inner.position.y + (i - start) * ROW_H, inner.size.x, ROW_H)
+			var sel: bool = i == _selected
+			var hov: bool = _hover == "row:%d" % i
+			if sel:
+				draw_rect(rr, SELECTED_HOVER if hov else SELECTED, true)
+			elif hov:
+				draw_rect(rr, BUTTON_HOVER, true)
+			var lbl: String = str(items[i])
+			if lbl.length() > 56:
+				lbl = lbl.substr(0, 55) + "…"
+			_text(fr, rr.position.x + 6.0, rr.position.y + (ROW_H - fr.get_height(12.5)) * 0.5, lbl, 12.5, WHITE if sel else TEXT_MAIN, rr.size.x - 12.0)
+
+	# ---- Key commands panel (F1 / Key Commands) ----
+	if _help_open:
+		draw_rect(Rect2(0, 0, _w, _h), Color(0, 0, 0, 0.25), true)
+		var hw := 560.0
+		var hh := 320.0
+		var hr := Rect2((_w - hw) * 0.5, (_h - hh) * 0.5, hw, hh)
+		_draw_control(hr, BG, BORDER)
+		_text(fb, hr.position.x + 14.0, hr.position.y + 12.0, "Key Commands", 14.0, TEXT_MAIN)
+		var help := "Driving:  W / S throttle up / down   D brake apply   A brake release\n          R reverser   Space horn   E emergency   H lights\n                    C camera   1 cab   2 chase   3 side   F12 hide HUD\nMenu:     Enter Start   Esc Quit   Left/Right route   Up/Down train\n          Click a box to open its list; Up/Down move, Enter pick, Esc close\nClick anywhere to close."
+		draw_multiline_string(fr, Vector2(hr.position.x + 14.0, hr.position.y + 40.0 + fr.get_ascent(12.5)), help, HORIZONTAL_ALIGNMENT_LEFT, hw - 28.0, 12.5, -1, TEXT_MAIN)

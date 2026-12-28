@@ -7,7 +7,6 @@ extends Node3D
 # See godot/trains/README.md.
 
 const CAMERA_MODES := ["chase", "cab", "side"]
-const VAL_NAMES := ["SpeedKmh", "SpeedMph", "ThrottleNotch", "BrakePipeBar", "BrakeCylBar", "MainResBar", "BrakePipePsi", "BrakeCylPsi", "MainResPsi", "Amps", "Fuel", "Reverser", "LoadPct", "BrakeVacuumInHg"]
 
 var core
 var sim
@@ -15,7 +14,6 @@ var rig
 var path
 var hud
 var minimap
-var overlay
 var cam: Camera3D
 var info := {}
 var train_index := 1
@@ -23,7 +21,7 @@ var camera_mode := "chase"
 var input_enabled := true
 var lights_on := true
 var horn := false
-var _vid := {}
+var clock_s := 43200.0  # 12:00:00 clock shown on the HUD
 var _cam_index := 0
 var _headlight: SpotLight3D
 var _horn_player: AudioStreamPlayer
@@ -52,22 +50,16 @@ func setup(core_obj, index: int, track_path) -> void:
 	add_child(cam)
 	cam.make_current()
 
-	for n in VAL_NAMES:
-		_vid[n] = core.val_id(n)
-
-	# UI: HUD on top, minimap top-right, cab readout bar at the bottom.
+	# UI: quiet Rust-style HUD top-left and route mini map bottom-right.
 	var ui_layer := CanvasLayer.new()
 	ui_layer.layer = 5
 	add_child(ui_layer)
 	hud = load("res://ui/hud.gd").new()
 	ui_layer.add_child(hud)
-	overlay = load("res://ui/cab_overlay.gd").new()
-	ui_layer.add_child(overlay)
 	minimap = load("res://ui/minimap.gd").new()
 	ui_layer.add_child(minimap)
 	hud.visible = true
-	overlay.setup(rig.cab_info)
-	minimap.set_route(path.minimap_points(), path.l_arr, path.length)
+	minimap.set_route(path.minimap_points(), null, path.length)
 
 	if rig.cab != null:
 		rig.cab.set_lamps(true, false, false, true)
@@ -121,6 +113,7 @@ func _process(delta: float) -> void:
 	if sim == null:
 		return
 	var dt: float = minf(delta, 0.1)
+	clock_s = fposmod(clock_s + dt, 86400.0)
 	var sf: float = sim.get_s_front()
 	var smp: Dictionary = path.sample(sf)
 	sim.step(dt, float(smp["grade"]), path.speed_limit_for(sf, sim.consist_length()))
@@ -136,7 +129,6 @@ func _place() -> void:
 	rig.place(sim, path)
 	rig.update_cab(sim)
 	rig.set_cab_visible(camera_mode == "cab")
-	overlay.visible = camera_mode == "cab"
 	if _headlight != null:
 		_headlight.visible = lights_on
 	if _horn_player != null and bool(_horn_player.playing) != horn:
@@ -192,6 +184,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_3:
 				_cam_index = 2
 				camera_mode = "side"
+			KEY_F3:
+				hud.toggle_fps()
 			KEY_F12:
 				hud.visible = not hud.visible
 				minimap.visible = hud.visible
@@ -205,6 +199,8 @@ func set_camera_mode(mode: String) -> void:
 
 
 func _update_camera() -> void:
+	if cam != null and not cam.current:
+		cam.make_current()
 	var lt: Transform3D = rig.lead_vehicle.global_transform
 	var ll: float = 18.0
 	if not info.is_empty():
@@ -241,53 +237,47 @@ func _push_ui() -> void:
 	var sf: float = sim.get_s_front()
 	var lim: float = path.speed_limit_for(sf, sim.consist_length())
 	var rv: int = sim.get_reverser()
+	var smp: Dictionary = path.sample(sf)
 	var d := {
 		"name": str(info["name"]),
 		"number": str(info["number"]),
 		"speed_kmh": sim.speed_kmh(),
 		"speed_mph": sim.speed_mph(),
 		"limit_kmh": lim,
+		"next_limit": _next_limit_ahead(sf, lim),
 		"throttle": sim.get_throttle(),
 		"brake": sim.get_brake(),
-		"reverser": str(core.reverser_text(rv)),
+		"reverser_label": str(core.reverser_text(rv)).to_upper(),
 		"reverser_dir": rv,
 		"speeding": sim.speeding(),
 		"auto_brake": sim.auto_brake_active(),
 		"traction_kn": sim.traction_kn(),
 		"brake_kn": sim.brake_force_kn(),
-		"stop_m": sim.distance_to_stop_m(),
 		"pipe_psi": sim.brake_pipe_psi(),
 		"cyl_psi": sim.brake_cyl_psi(),
-		"main_psi": sim.main_res_psi(),
-		"amps": sim.amps(),
-		"fuel": sim.fuel_pct(),
-		"load_pct": sim.load_pct(),
 		"camera": camera_mode,
-		"horn": horn,
-		"lights": lights_on,
+		"grade": float(smp.get("grade", 0.0)),
+		"clock_s": clock_s,
 		"s": sf,
 		"length": path.length,
-		"grade": float(path.sample(sf)["grade"]),
 	}
 	hud.update_state(d)
-	var pos: Vector3 = path.sample(sf)["pos"]
-	minimap.set_train(Vector2(pos.x, pos.z), float(path.sample(sf)["heading"]), sf, lim)
-	var vals := {}
-	vals[int(_vid["SpeedKmh"])] = "%.0f" % sim.speed_kmh()
-	vals[int(_vid["SpeedMph"])] = "%.0f" % sim.speed_mph()
-	vals[int(_vid["ThrottleNotch"])] = "%d" % sim.get_throttle()
-	vals[int(_vid["BrakePipeBar"])] = "%.1f" % (sim.brake_pipe_psi() / 14.5038)
-	vals[int(_vid["BrakeCylBar"])] = "%.1f" % (sim.brake_cyl_psi() / 14.5038)
-	vals[int(_vid["MainResBar"])] = "%.1f" % (sim.main_res_psi() / 14.5038)
-	vals[int(_vid["BrakePipePsi"])] = "%.0f" % sim.brake_pipe_psi()
-	vals[int(_vid["BrakeCylPsi"])] = "%.0f" % sim.brake_cyl_psi()
-	vals[int(_vid["MainResPsi"])] = "%.0f" % sim.main_res_psi()
-	vals[int(_vid["Amps"])] = "%.0f" % sim.amps()
-	vals[int(_vid["Fuel"])] = "%d%%" % roundi(sim.fuel_pct())
-	vals[int(_vid["Reverser"])] = str(core.reverser_text(rv))
-	vals[int(_vid["LoadPct"])] = "%d%%" % roundi(sim.load_pct())
-	vals[int(_vid["BrakeVacuumInHg"])] = "0"
-	overlay.update_values(vals)
+	var pos: Vector3 = smp["pos"]
+	minimap.set_train(Vector2(pos.x, pos.z), float(smp["heading"]), sf, lim)
+
+
+# Next lower limit ahead of the train front on the path: [distance_m, limit_kmh]
+# or null when the line keeps the current limit to the end.
+func _next_limit_ahead(sf: float, cur: float) -> Variant:
+	var n: int = path.s_arr.size()
+	if n < 2:
+		return null
+	var i: int = path._segment_index(clampf(sf, 0.0, path.length))
+	for k in range(i + 1, n):
+		var l: float = path.l_arr[k]
+		if absf(l - cur) > 0.5:
+			return [maxf(0.0, path.s_arr[k] - sf), l]
+	return null
 
 
 # --- helpers for the proof scene and the merged game -----------------------
@@ -297,8 +287,10 @@ func simulate(seconds: float) -> void:
 	if sim == null:
 		return
 	var steps: int = int(seconds / 0.05)
+	clock_s = fposmod(clock_s + seconds, 86400.0)
 	for i in range(steps):
 		var sf: float = sim.get_s_front()
 		var smp: Dictionary = path.sample(sf)
 		sim.step(0.05, float(smp["grade"]), path.speed_limit_for(sf, sim.consist_length()))
 	_place()
+	_push_ui()

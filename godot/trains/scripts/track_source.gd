@@ -1,10 +1,15 @@
 extends RefCounted
 # Start points and track sources for the start menu and the driving session.
 #
-# Real lines come from the world core (OWWorld, branch main-rc-cpp): the
-# cached OpenStreetMap corridor and Copernicus DEM heights are built around the
-# start point, and the drivable route becomes a TrainPath. Built-in lines
-# (assets/routes/*.ron in the Rust game) work offline with no data.
+# Open World mode only: every line is the real world, built from the cached
+# OpenStreetMap corridor and Copernicus DEM heights by the world core (OWWorld
+# on branch main-rc-cpp). There are no built-in demo routes and no offline
+# fallback lines: if the world core or its cache is missing, build() returns
+# an error note and the game says so.
+#
+# Hidden debug points: a scenario file with "debug": true (res://scenarios)
+# is never listed in the menu. It can be started only when the environment
+# variable OW_DEBUG_POINT names its area (or "all").
 
 const TrainPath = preload("train_path.gd")
 const TrainEnv = preload("train_env.gd")
@@ -28,39 +33,11 @@ const REAL_POINTS := [
 	},
 ]
 
-# Built-in lines copied from the Rust game's assets/routes/*.ron. They work
-# without any cached map data, so the game is playable offline.
-const DEMO_POINTS := [
-	{
-		"id": "pennine",
-		"name": "Pennine Moors Line",
-		"start_name": "Moorland Junction",
-		"end_name": "Moorside Terminus",
-		"description": "Built-in moorland branch: a long climb to the high moor, a sweeping summit curve and a fast descent to the valley terminus.",
-		"kind": "demo",
-		"demo": "pennine",
-		"length_km": 6.4,
-		"limit_kmh": 100.0,
-		"real": false,
-	},
-	{
-		"id": "northline",
-		"name": "North Pennine Main Line",
-		"start_name": "Ribble Bridge",
-		"end_name": "Fell End",
-		"description": "Built-in CC0 sample route: 20 km, 125 mph line with 40 mph restrictions, stations and junctions.",
-		"kind": "demo",
-		"demo": "northline",
-		"length_km": 20.0,
-		"limit_kmh": 201.0,
-		"real": false,
-	},
-]
 
-
-# Real scenario lines dropped into res://scenarios/*.json by the world core
-# (for example scenarios/tuebingen.json on main-rc-cpp).
-static func scenario_points() -> Array:
+# Every real scenario line in res://scenarios/*.json (dropped in by the world
+# core, for example scenarios/stirling.json). `include_debug` adds the hidden
+# debug scenarios; `only_debug` returns only those.
+static func _scenario_points(include_debug: bool, only_debug: bool = false) -> Array:
 	var out: Array = []
 	var dir_path := "res://scenarios"
 	if not DirAccess.dir_exists_absolute(dir_path):
@@ -80,11 +57,14 @@ static func scenario_points() -> Array:
 		if not (data is Dictionary):
 			continue
 		var area := str(data.get("area", fname.get_basename().get_basename()))
+		var is_debug: bool = bool(data.get("debug", false))
+		if only_debug and not is_debug:
+			continue
+		if not only_debug and not include_debug and is_debug:
+			continue
 		var opts: Dictionary = data.get("opts", {})
 		var length_m: float = float(opts.get("back", 500.0)) + float(opts.get("ahead", 1000.0))
 		var nice := area.capitalize()
-		if area == "tuebingen":
-			nice = "Tübingen – Neckar Valley"
 		out.append({
 			"id": "scenario_" + area,
 			"name": nice,
@@ -100,40 +80,31 @@ static func scenario_points() -> Array:
 			"length_km": length_m / 1000.0,
 			"limit_kmh": 160.0,
 			"real": true,
+			"debug": is_debug,
 		})
 	return out
 
 
+# Menu start points: real world lines only. Stirling – Dunblane first.
 static func all_points() -> Array:
 	var out: Array = []
 	for p in REAL_POINTS:
 		out.append(p.duplicate(true))
-	for p in scenario_points():
+	for p in _scenario_points(false):
 		out.append(p)
-	for p in DEMO_POINTS:
-		out.append(p.duplicate(true))
 	return out
 
 
-static func demo_path(kind: String):
-	if kind == "pennine":
-		return TrainPath.pennine()
-	if kind == "northline":
-		return TrainPath.northline()
-	return TrainPath.demo()
-
-
-static func minimap_geometry(p) -> Dictionary:
-	return {"points": p.minimap_points(), "limits": p.l_arr}
-
-
-# Route geometry for the start menu map (built-in lines only; real lines have
-# no geometry until the world core loads them).
-static func menu_geometry() -> Dictionary:
-	var out := {}
-	for p in DEMO_POINTS:
-		var tp = demo_path(str(p["demo"]))
-		out[str(p["id"])] = minimap_geometry(tp)
+# Hidden debug points, only when OW_DEBUG_POINT names the area (or "all").
+static func debug_points() -> Array:
+	var flag := OS.get_environment("OW_DEBUG_POINT").strip_edges().to_lower()
+	if flag == "":
+		return []
+	var out: Array = []
+	for p in _scenario_points(true, true):
+		var area := str(p.get("area", "")).to_lower()
+		if flag == "all" or flag == area:
+			out.append(p)
 	return out
 
 
@@ -158,38 +129,33 @@ static func _dress_world(world) -> void:
 
 
 # Build the track for a start point. Returns
-#   {"path": TrainPath, "world": OWWorld or null, "point": point,
+#   {"path": TrainPath or null, "world": OWWorld or null, "point": point,
 #    "is_world": bool, "note": String}
-# If the world core or its cache is missing, the built-in demo line is used
-# and "note" says why.
+# No demo line is ever substituted: on failure "path" is null and "note" says
+# what is missing.
 static func build(host: Node3D, point: Dictionary, cache: String = "") -> Dictionary:
 	var note := ""
-	if str(point.get("kind", "demo")) == "world":
-		var cdir := cache if cache != "" else cache_dir()
-		if ow_available() and cdir != "":
-			var world = ClassDB.instantiate("OWWorld")
-			host.add_child(world)
-			_dress_world(world)
-			var opts: Dictionary = point.get("opts", {})
-			var ok: bool = world.build(cdir, str(point.get("area", "area")), float(point.get("lat", 0.0)), float(point.get("lon", 0.0)), float(point.get("heading_deg", 0.0)), opts)
-			if ok:
-				var wpath = TrainPath.from_world(world, 2.0, float(point.get("limit_kmh", 160.0)))
-				if wpath.length > 100.0:
-					return {"path": wpath, "world": world, "point": point, "is_world": true, "note": ""}
-				note = "The world core built a route shorter than 100 m."
-			else:
-				note = "The world core could not build this line: %s." % str(world.last_error())
-			host.remove_child(world)
-			world.queue_free()
-		elif not ow_available():
-			note = "The world core (OWWorld) is not loaded in this project."
-		else:
-			note = "No world data cache is set (OW_CACHE)."
-		if note != "":
-			note += " The built-in demo line was loaded instead."
-	var p
-	if str(point.get("kind", "demo")) == "world":
-		p = TrainPath.demo()
+	if str(point.get("kind", "")) != "world":
+		note = "Unknown start point."
+		return {"path": null, "world": null, "point": point, "is_world": false, "note": note}
+	var cdir := cache if cache != "" else cache_dir()
+	if not ow_available():
+		note = "The world core (OWWorld) is not loaded in this project."
+	elif cdir == "":
+		note = "No world data cache is set (OW_CACHE)."
 	else:
-		p = demo_path(str(point.get("demo", "demo")))
-	return {"path": p, "world": null, "point": point, "is_world": false, "note": note}
+		var world = ClassDB.instantiate("OWWorld")
+		host.add_child(world)
+		_dress_world(world)
+		var opts: Dictionary = point.get("opts", {})
+		var ok: bool = world.build(cdir, str(point.get("area", "area")), float(point.get("lat", 0.0)), float(point.get("lon", 0.0)), float(point.get("heading_deg", 0.0)), opts)
+		if ok:
+			var wpath = TrainPath.from_world(world, 2.0, float(point.get("limit_kmh", 160.0)))
+			if wpath.length > 100.0:
+				return {"path": wpath, "world": world, "point": point, "is_world": true, "note": ""}
+			note = "The world core built a route shorter than 100 m."
+		else:
+			note = "The world core could not build this line: %s." % str(world.last_error())
+		host.remove_child(world)
+		world.queue_free()
+	return {"path": null, "world": null, "point": point, "is_world": false, "note": note}

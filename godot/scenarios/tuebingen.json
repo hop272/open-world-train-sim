@@ -1,5 +1,6 @@
 {
  "area": "tuebingen",
+ "debug": true,
  "start_lat": 48.5155,
  "start_lon": 9.0555,
  "heading_deg": 53.0,

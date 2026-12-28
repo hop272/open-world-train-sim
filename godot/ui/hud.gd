@@ -1,29 +1,59 @@
 extends Control
-# Train HUD drawn over the 3D view: train name, speed, speed limit, throttle
-# and brake notches, reverser, traction and brake force, stopping distance,
-# camera / lights / horn state and the controls line.
+# Driving HUD ported 1:1 from the Rust Open World mode HUD (Rust game, branch
+# main-rc at 110c67de: ui/hud.rs).
+#
+# One small text column at the top left, no background panel: regular 12 px
+# captions 86 px wide in 0.82 grey, bold 13 px white values with a black
+# 1 px shadow. Rows: SPEED, THROTTLE, BRAKE, DIRECTION, TIME, LIMIT, SIGNAL,
+# FORCES, STATUS. A red / amber warning line appears under them only when
+# there is something to say. The FPS counter is off by default (F3).
+
+const FONT_REGULAR := "res://ui/fonts/LiberationSans-Regular.ttf"
+const FONT_BOLD := "res://ui/fonts/LiberationSans-Bold.ttf"
+
+const HUD_TEXT := Color(1.0, 1.0, 1.0)
+const HUD_DIM := Color(0.82, 0.82, 0.82)
+const HUD_AMBER := Color(1.0, 0.72, 0.20)
+const HUD_RED := Color(1.0, 0.42, 0.36)
+const SHADOW := Color(0.0, 0.0, 0.0, 0.85)
+
+const ROWS := ["SPEED", "THROTTLE", "BRAKE", "DIRECTION", "TIME", "LIMIT", "SIGNAL", "FORCES", "STATUS"]
+const CAMERA_LABELS := {"chase": "Chase cam", "cab": "Cab cam", "side": "Side cam"}
+const CYL_MAX_PSI := 54.0  # 64 psi * 0.85, train_core.cpp
 
 var state := {}
-var _t := 0.0
-var _font: Font
-
-const C_TEXT := Color(0.94, 0.95, 0.97, 1.0)
-const C_DIM := Color(0.66, 0.71, 0.78, 1.0)
-const C_AMBER := Color(1.0, 0.70, 0.25, 1.0)
-const C_RED := Color(1.0, 0.32, 0.28, 1.0)
-const C_GREEN := Color(0.45, 0.90, 0.55, 1.0)
+var show_fps := false
+var _fps := 0.0
+var _regular: Font = null
+var _bold: Font = null
 
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	anchor_left = 0.0
-	anchor_top = 0.0
-	anchor_right = 1.0
-	anchor_bottom = 1.0
-	offset_left = 0.0
-	offset_top = 0.0
-	offset_right = 0.0
-	offset_bottom = 0.0
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_regular = _load_font(FONT_REGULAR)
+	_bold = _load_font(FONT_BOLD)
+
+
+func _load_font(path: String) -> Font:
+	if FileAccess.file_exists(path):
+		var f := FontFile.new()
+		if f.load_dynamic_font(path) == OK:
+			return f
+	return null
+
+
+func _f(bold: bool) -> Font:
+	if bold and _bold != null:
+		return _bold
+	if _regular != null:
+		return _regular
+	return get_theme_default_font()
+
+
+func toggle_fps() -> void:
+	show_fps = not show_fps
+	queue_redraw()
 
 
 func update_state(d: Dictionary) -> void:
@@ -32,115 +62,110 @@ func update_state(d: Dictionary) -> void:
 
 
 func _process(delta: float) -> void:
-	_t += delta
-	if not state.is_empty():
+	if delta > 0.0001:
+		var instant: float = 1.0 / clampf(delta, 0.0001, 0.25)
+		_fps = instant if _fps <= 0.0 else _fps * 0.9 + instant * 0.1
+	if show_fps:
 		queue_redraw()
 
 
-func _txt(pos: Vector2, s: String, fsize: int, col: Color, align: int = HORIZONTAL_ALIGNMENT_LEFT, width: float = -1.0) -> void:
-	draw_string(_font, pos, s, align, width, fsize, col)
+func _txt(font: Font, pos: Vector2, s: String, fsize: float, col: Color, align: int = HORIZONTAL_ALIGNMENT_LEFT, width: float = -1.0, shadow: bool = true) -> void:
+	if shadow:
+		draw_string(font, pos + Vector2(1.0, 1.0), s, align, width, int(round(fsize)), SHADOW)
+	draw_string(font, pos, s, align, width, int(round(fsize)), col)
 
 
 func _draw() -> void:
-	if _font == null:
-		_font = get_theme_default_font()
-	if _font == null or state.is_empty():
+	var fr := _f(false)
+	var fb := _f(true)
+	if fr == null or fb == null:
 		return
-	var w: float = size.x
-	var h: float = size.y
+	var speed: float = float(state.get("speed_kmh", 0.0))
+	var limit: float = float(state.get("limit_kmh", 0.0))
+	var excess: float = speed - limit
+	var throttle_notch: int = int(state.get("throttle", 0))
+	var brake_notch: int = int(state.get("brake", 0))
+	var throttle_pct: float = 100.0 * float(throttle_notch) / 8.0
+	var brake_pct: float = 100.0 * float(brake_notch) / 5.0
+	var rv_label: String = str(state.get("reverser_label", "FWD")).to_upper()
+	var direction := "Forward"
+	if rv_label.begins_with("REV"):
+		direction = "Reverse"
+	elif rv_label.begins_with("NEUT") or rv_label == "N":
+		direction = "Neutral"
+	var cam_mode: String = str(state.get("camera", "chase"))
+	var cam_label: String = str(CAMERA_LABELS.get(cam_mode, "Chase cam"))
+	var grade: float = float(state.get("grade", 0.0))
+	var t_sec: float = float(state.get("clock_s", 43200.0))
+	var secs: int = int(floor(t_sec)) % 86400
+	if secs < 0:
+		secs += 86400
+	var time_text := "%02d:%02d:%02d" % [secs / 3600, (secs / 60) % 60, secs % 60]
 
-	# ---- main panel (top left) ----
-	var px := 16.0
-	var py := 16.0
-	var pw := 390.0
-	var ph := 208.0
-	draw_rect(Rect2(px, py, pw, ph), Color(0.02, 0.03, 0.05, 0.74), true)
-	draw_rect(Rect2(px, py, pw, ph), Color(1, 1, 1, 0.16), false, 1.0)
-	draw_rect(Rect2(px, py, 4.0, ph), C_AMBER, true)
-
-	# Title and number
-	_txt(Vector2(px + 14, py + 26), str(state["name"]), 17, C_TEXT)
-	_txt(Vector2(px + 14, py + 26), str(state["number"]), 14, C_DIM, HORIZONTAL_ALIGNMENT_RIGHT, pw - 28.0)
-
-	# Speed
-	var spd: float = float(state["speed_kmh"])
-	var spd_txt: String = "%d" % roundi(spd)
-	var big: int = 50
-	_txt(Vector2(px + 12, py + 88), spd_txt, big, C_TEXT)
-	var tw: float = _font.get_string_size(spd_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, big).x
-	_txt(Vector2(px + 12 + tw + 8, py + 88), "km/h", 15, C_DIM)
-
-	# Limit / speeding / auto brake (right side of the panel)
-	var lim: float = float(state["limit_kmh"])
-	var rx: float = px + pw - 14.0
-	var rw: float = 150.0
-	_txt(Vector2(rx - rw, py + 54), "SPEED LIMIT", 11, C_DIM, HORIZONTAL_ALIGNMENT_RIGHT, rw)
-	_txt(Vector2(rx - rw, py + 84), "%d" % roundi(lim), 28, C_TEXT, HORIZONTAL_ALIGNMENT_RIGHT, rw - 42.0)
-	_txt(Vector2(rx - rw, py + 84), "km/h", 12, C_DIM, HORIZONTAL_ALIGNMENT_RIGHT, rw)
-	if bool(state["speeding"]):
-		var on: bool = int(_t * 4.0) % 2 == 0
-		if on:
-			draw_rect(Rect2(rx - rw, py + 92, rw, 22), Color(0.75, 0.10, 0.08, 0.92), true)
-			_txt(Vector2(rx - rw, py + 108), "SPEEDING", 15, Color(1, 1, 1, 1), HORIZONTAL_ALIGNMENT_RIGHT, rw - 6.0)
-	elif bool(state["auto_brake"]):
-		_txt(Vector2(rx - rw, py + 109), "LIMIT BRAKE", 13, C_AMBER, HORIZONTAL_ALIGNMENT_RIGHT, rw)
+	var values := {}
+	var colours := {}
+	var speed_col := HUD_TEXT
+	if excess > 5.0:
+		speed_col = HUD_RED
+	elif excess > 0.5:
+		speed_col = HUD_AMBER
+	values["SPEED"] = "%.0f km/h" % speed
+	colours["SPEED"] = speed_col
+	values["THROTTLE"] = "%.0f %%" % throttle_pct
+	colours["THROTTLE"] = HUD_TEXT if throttle_notch > 0 else HUD_DIM
+	values["BRAKE"] = "%.0f %%" % brake_pct
+	colours["BRAKE"] = HUD_TEXT if brake_notch > 0 else HUD_DIM
+	values["DIRECTION"] = direction
+	colours["DIRECTION"] = HUD_TEXT
+	values["TIME"] = time_text
+	colours["TIME"] = HUD_TEXT
+	# LIMIT: current limit, then the next change ahead when there is one.
+	var next_txt := ""
+	var next = state.get("next_limit", null)
+	if next is Array and limit > 0.0 and (next as Array).size() >= 2:
+		next_txt = "  >  %.0f km/h in %.0f m" % [float(next[1]), maxf(0.0, float(next[0]))]
+	if limit > 0.0:
+		values["LIMIT"] = "%.0f km/h%s" % [limit, next_txt]
+		colours["LIMIT"] = speed_col
 	else:
-		var mph: float = float(state["speed_mph"])
-		_txt(Vector2(rx - rw, py + 108), "%d mph" % roundi(mph), 13, C_DIM, HORIZONTAL_ALIGNMENT_RIGHT, rw)
+		values["LIMIT"] = "--"
+		colours["LIMIT"] = HUD_TEXT
+	values["SIGNAL"] = "None"
+	colours["SIGNAL"] = HUD_DIM
+	var force_col := HUD_TEXT if (throttle_notch > 0 or brake_notch > 0) else HUD_DIM
+	values["FORCES"] = "trac %.0f kN  brk %.0f kN  grav 0 kN  res 0 kN  curve 0 kN  cpl 0 kN  cyl %.0f/%.0f psi  pipe %.0f psi  Clear" % [
+		float(state.get("traction_kn", 0.0)), float(state.get("brake_kn", 0.0)),
+		float(state.get("cyl_psi", 0.0)), CYL_MAX_PSI, float(state.get("pipe_psi", 0.0))]
+	colours["FORCES"] = HUD_DIM
+	values["STATUS"] = "%s  |  Grade %+.1f%%  |  %s" % [rv_label, grade, cam_label]
+	colours["STATUS"] = HUD_DIM
 
-	# Throttle bar
-	var bx := px + 78.0
-	var by := py + 126.0
-	_txt(Vector2(px + 14, by + 10), "POWER", 11, C_DIM)
-	var thr: int = int(state["throttle"])
-	for i in range(8):
-		var cr := Rect2(bx + i * 23.0, by, 19.0, 11.0)
-		draw_rect(cr, C_AMBER if i < thr else Color(1, 1, 1, 0.10), true)
-	_txt(Vector2(bx + 8 * 23.0 + 6.0, by + 10), "N%d" % thr, 12, C_AMBER)
+	# One column at (12, 10), rows 1 px apart.
+	var x := 12.0
+	var y := 10.0
+	var row_h: float = maxf(fr.get_height(12.0), fb.get_height(13.0)) + 1.0
+	var cap_h: float = fr.get_height(12.0)
+	var val_h: float = fb.get_height(13.0)
+	for name in ROWS:
+		var val: String = str(values.get(name, ""))
+		var vp := Vector2(x + 86.0 + 8.0, y + (row_h - val_h) * 0.5 + fb.get_ascent(13.0))
+		_txt(fr, Vector2(x, y + (row_h - cap_h) * 0.5 + fr.get_ascent(12.0)), name, 12.0, HUD_DIM)
+		_txt(fb, vp, val, 13.0, colours.get(name, HUD_TEXT))
+		y += row_h
 
-	# Brake bar
-	by += 18.0
-	_txt(Vector2(px + 14, by + 10), "BRAKE", 11, C_DIM)
-	var brk: int = int(state["brake"])
-	for i in range(5):
-		var cr := Rect2(bx + i * 23.0, by, 19.0, 11.0)
-		draw_rect(cr, C_RED if i < brk else Color(1, 1, 1, 0.10), true)
-	_txt(Vector2(bx + 5 * 23.0 + 6.0, by + 10), "B%d" % brk if brk < 5 else "EMERG", 12, C_RED if brk > 0 else C_DIM)
+	# Warning line: only when there is something to say.
+	var warning := ""
+	var warn_col := HUD_RED
+	if excess > 0.5:
+		if excess > 5.0:
+			warning = "OVERSPEED  +%.0f km/h (warning only)" % excess
+			warn_col = HUD_RED
+		else:
+			warning = "OVERSPEED  +%.0f km/h" % excess
+			warn_col = HUD_AMBER
+	if warning != "":
+		_txt(fb, Vector2(x, y + fb.get_ascent(13.0)), warning, 13.0, warn_col)
 
-	# Reverser + horn + lights + camera
-	_txt(Vector2(px + 14, by + 30), "REV %s" % str(state["reverser"]), 12, C_TEXT)
-	var flags: String = ""
-	if bool(state["horn"]):
-		flags += "HORN  "
-	if bool(state["lights"]):
-		flags += "LIGHTS  "
-	flags += "CAM %s" % str(state["camera"]).to_upper()
-	_txt(Vector2(px + 14, by + 30), flags, 12, C_DIM, HORIZONTAL_ALIGNMENT_RIGHT, pw - 28.0)
-
-	# Info line: power, brake force, stop distance
-	var tn: float = float(state["traction_kn"])
-	var bn: float = float(state["brake_kn"])
-	var sm: float = float(state["stop_m"])
-	var stop_txt: String = "STOP IN %d m" % roundi(sm) if sm >= 0.0 else "BRAKE NOT SET"
-	var info_txt: String = "PULL %d kN   BRAKE %d kN   %s" % [roundi(tn), roundi(bn), stop_txt]
-	_txt(Vector2(px + 14, py + ph - 22), info_txt, 12, C_DIM)
-
-	# Speed against limit bar along the bottom of the panel
-	var bar := Rect2(px + 14, py + ph - 12, pw - 28, 5)
-	draw_rect(bar, Color(1, 1, 1, 0.12), true)
-	var ratio: float = clampf(spd / maxf(10.0, lim), 0.0, 1.0)
-	var col: Color = C_GREEN
-	if spd > lim:
-		col = C_RED
-	elif spd > lim * 0.9:
-		col = C_AMBER
-	draw_rect(Rect2(bar.position.x, bar.position.y, bar.size.x * ratio, bar.size.y), col, true)
-
-	# ---- controls line (bottom) ----
-	var help_h := 30.0
-	var hx := 16.0
-	var hy := h - help_h - 12.0
-	draw_rect(Rect2(hx, hy, w - 32.0, help_h), Color(0.02, 0.03, 0.05, 0.72), true)
-	draw_rect(Rect2(hx, hy, w - 32.0, help_h), Color(1, 1, 1, 0.14), false, 1.0)
-	var help: String = "W / S  throttle up / down     D  brake apply     A  brake release     R  reverser     Space  horn     E  emergency     H  lights     C  camera     1 cab   2 chase   3 side"
-	_txt(Vector2(hx, hy + 20), help, 13, C_DIM, HORIZONTAL_ALIGNMENT_CENTER, w - 32.0)
+	# FPS counter, top right, off by default (F3).
+	if show_fps:
+		_txt(fr, Vector2(size.x - 12.0, 10.0 + fr.get_ascent(11.5)), "FPS %.0f" % maxf(_fps, 0.0), 11.5, HUD_DIM, HORIZONTAL_ALIGNMENT_RIGHT)

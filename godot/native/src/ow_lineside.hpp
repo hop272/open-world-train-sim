@@ -37,6 +37,14 @@ struct StationInfo {
     std::string name;
     double x = 0, y = 0, z = 0;
     int platforms = 0;
+    struct P3 { double x = 0, y = 0, z = 0; };
+    std::vector<P3> footbridges; // deck centres
+};
+
+// One track of the corridor (other than the driven line) with rail-top heights.
+struct CorridorRail {
+    long long id = 0;                   // OSM way id (0 if unknown)
+    std::vector<double> lat, lon, rail_y;
 };
 
 struct Input {
@@ -45,8 +53,11 @@ struct Input {
     double south = 0, west = 0, north = 0, east = 0; // corridor box (metadata)
     // Driven line: route polyline in lat/lon with the rail top height at each point.
     std::vector<double> lat, lon, rail_y;
-    // Natural ground height (metres) at a lat/lon point.
+    // Ground height (metres) at a lat/lon point: the rendered terrain surface.
     std::function<double(double lat, double lon)> ground_fn;
+    // Every track in the corridor (all tracks the core built), so platforms and
+    // other lineside items can be built for every track, not only the driven line.
+    std::vector<CorridorRail> rails;
 };
 
 struct Output {

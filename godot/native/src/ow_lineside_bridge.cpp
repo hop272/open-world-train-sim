@@ -353,7 +353,17 @@ bool build(const Input &in, Output &out) {
 
     ow::DrivenLine line(ll, proj, rail_top_at);
     ow::LinesideOptions opt;
-    ow::LinesideScene sc = ow::build_lineside(data, proj, line, rail_top_at, ground_at, opt);
+    std::vector<ow::ExtraRail> extra;
+    extra.reserve(in.rails.size());
+    for (const auto &r : in.rails) {
+        if (r.lat.size() < 2 || r.lat.size() != r.lon.size() || r.lat.size() != r.rail_y.size()) continue;
+        ow::ExtraRail er;
+        er.points.reserve(r.lat.size());
+        for (size_t i = 0; i < r.lat.size(); ++i) er.points.push_back({r.lat[i], r.lon[i]});
+        er.rail_y = r.rail_y;
+        extra.push_back(std::move(er));
+    }
+    ow::LinesideScene sc = ow::build_lineside(data, proj, line, rail_top_at, ground_at, opt, extra);
     copy_mesh(sc.road_mesh, out.road);
     copy_mesh(sc.ramp_mesh, out.ramp);
     copy_mesh(sc.deck_mesh, out.deck);
@@ -386,6 +396,7 @@ bool build(const Input &in, Output &out) {
         si.y = s.world.y;
         si.z = s.world.z;
         si.platforms = (int)s.platforms.size();
+        for (const auto &fb : s.footbridge_world) si.footbridges.push_back({fb.x, fb.y, fb.z});
         out.station_list.push_back(si);
     }
     for (const auto &c : sc.crossings) {

@@ -190,6 +190,13 @@ public:
             o["name"] = String::utf8(s.name.c_str());
             o["x"] = s.x; o["y"] = s.y; o["z"] = s.z;
             o["platforms"] = s.platforms;
+            Array fb;
+            for (const owx::StationInfo::P3 &p : s.footbridges) {
+                Dictionary f;
+                f["x"] = p.x; f["y"] = p.y; f["z"] = p.z;
+                fb.append(f);
+            }
+            o["footbridges"] = fb;
             st.append(o);
         }
         d["stations"] = st;

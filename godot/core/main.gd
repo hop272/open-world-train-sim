@@ -142,7 +142,7 @@ func _open_menu() -> void:
 		menu = load("res://ui/start_menu.gd").new()
 		_menu_layer.add_child(menu)
 		menu.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-		menu.setup(core, TrackSource.all_points(), TrackSource.menu_geometry())
+		menu.setup(core, TrackSource.all_points())
 		menu.start_requested.connect(_on_start_requested)
 		menu.back_requested.connect(_on_back_requested)
 	_menu_layer.visible = true
@@ -180,11 +180,16 @@ func _on_start_requested(train_index: int, point_id: String) -> void:
 	var res: Dictionary = TrackSource.build(self, point)
 	var build_ms := Time.get_ticks_msec() - t0
 	world = res.get("world")
-	path = res["path"]
+	path = res.get("path", null)
 	_active_point = point
 	var note := str(res.get("note", ""))
 	if note != "":
 		print("[game] ", note)
+	if world == null or path == null:
+		print("[game] could not build %s: %s" % [str(point.get("name", "")), note])
+		if _menu_layer != null:
+			_menu_layer.visible = true
+		return
 	if world != null:
 		_dress_world(world)
 		var st: Dictionary = world.stats()
@@ -211,6 +216,10 @@ func _on_start_requested(train_index: int, point_id: String) -> void:
 
 func _find_point(id: String) -> Dictionary:
 	for p in TrackSource.all_points():
+		if str(p.get("id", "")) == id:
+			return p
+	# Hidden debug points (OW_DEBUG_POINT=<area>): never listed in the menu.
+	for p in TrackSource.debug_points():
 		if str(p.get("id", "")) == id:
 			return p
 	return {}
@@ -275,76 +284,26 @@ func _run_proof(dir: String) -> void:
 	menu.select_point(0)
 	await _frames(2)
 	await _save(dir, "01_start_menu.png")
-	print("[proof] menu: train=%d point=%s" % [menu.get_selected_train(), str(menu.get_selected_point().get("name", ""))])
+	print("[proof] menu: train=%d point=%s; menu points=%s" % [menu.get_selected_train(), str(menu.get_selected_point().get("name", "")), str(TrackSource.all_points().map(func(p): return p["id"]))])
 
 	# Flow check through the menu signal: the default real pin (Stirling - Dunblane).
 	menu.start_requested.emit(1, "stirling_dunblane")
 	await _frames(2)
-	if session == null or world == null:
+	if session == null or world == null or path == null:
 		print("[proof] FAILED: START on the real pin did not open a real driving session")
 		get_tree().quit(1)
 		return
-	print("[proof] menu START (real pin): train=%s real_world=%s path=%.0f m" % [str(session.info["name"]), str(world != null), path.length])
+	print("[proof] menu START (real pin): train=%s number=%s real_world=%s path=%.0f m" % [str(session.info["name"]), str(session.info["number"]), str(world != null), path.length])
 
 	# Real line proof run: the full Stirling corridor on the HST 43159.
 	menu.start_requested.emit(1, "scenario_stirling")
 	await _frames(2)
-	if session == null or world == null:
+	if session == null or world == null or path == null:
 		print("[proof] FAILED: no real driving session for scenario_stirling")
 		get_tree().quit(1)
 		return
 	_freeze()
 	var inf: Dictionary = world.lineside_info()
-	session.set_camera_mode("chase")
-	session.sim.set_throttle(0)
-	session.sim.set_brake(0)
-	session.sim.set_reverser(0)
-	session.sim.set_s_front(330.0)
-	session.sim.set_speed_mps(0.0)
-	session.refresh_view()
-	await _save(dir, "02_hst_43159_chase.png")
-	print("[proof] 02 at path s=330 m (train front)")
-	session.set_camera_mode("side")
-	session.refresh_view()
-	await _save(dir, "03_hst_43159_side.png")
-	session.set_camera_mode("cab")
-	session.sim.set_s_front(420.0)
-	session.sim.set_speed_mps(0.0)
-	session.sim.set_throttle(6)
-	session.sim.set_brake(0)
-	session.sim.set_reverser(0)
-	session.simulate(22.0)
-	session.refresh_view()
-	await _save(dir, "04_hst_cab_hud_minimap.png")
-	print("[proof] 04 cab: speed=%.1f km/h s=%.0f m consist=%.0f m" % [session.sim.speed_kmh(), session.sim.get_s_front(), session.sim.consist_length()])
-
-	# Keep the train and its HUD out of the lineside close-ups.
-	session.rig.visible = false
-	session.hud.visible = false
-	session.minimap.visible = false
-	session.overlay.visible = false
-
-	var cr: Dictionary = {}
-	for c in inf.get("crossings", []):
-		cr = c
-		break
-	if not cr.is_empty():
-		var deck := Vector3(float(cr["x"]), float(cr["y"]), float(cr["z"]))
-		var rdir := Vector3(float(cr["dx"]), 0.0, float(cr["dz"])).normalized()
-		var sc := _path_s_near(deck.x, deck.z)
-		var sw := sc + float(world.route_first_s())
-		# Along the road approach, looking at the deck between the rails.
-		_cam(deck - rdir * 14.0 + Vector3(0, 4.4, 0), deck + Vector3(0, 0.1, 0), 55.0)
-		await _save(dir, "05_level_crossing_flush.png")
-		print("[proof] 05 crossing '%s' at route s=%.1f world=(%.1f,%.2f,%.1f) tracks=%d deck=%.2fx%.2f flush=%.4f m ramp=%.2f%% joined=%s" % [
-			str(cr["road"]), sw, deck.x, deck.y, deck.z, int(cr["tracks"]), float(cr["deck_len"]), float(cr["deck_w"]),
-			float(cr["flush"]), float(cr["ramp_grade"]) * 100.0, str(cr["joined"])])
-		# Driver's eye on approach along the line.
-		_cam(world.rail_point(sw - 26.0, 0.0, 2.5), world.rail_point(sw + 2.0, 0.0, 0.4), 55.0)
-		await _save(dir, "06_level_crossing_approach.png")
-	else:
-		print("[proof] no level crossing in this corridor")
-
 	var st: Dictionary = {}
 	for s in inf.get("stations", []):
 		st = s
@@ -353,40 +312,152 @@ func _run_proof(dir: String) -> void:
 	for b in inf.get("boards", []):
 		bd = b
 		break
+	var first_s: float = float(world.route_first_s())
+	var stw := Vector3.ZERO
+	var st_path_s := 300.0
 	if not st.is_empty():
-		var stw := Vector3(float(st["x"]), float(st["y"]), float(st["z"]))
-		var s_st := _path_s_near(stw.x, stw.z) + float(world.route_first_s())
-		_cam(world.rail_point(s_st - 48.0, 15.0, 8.5), world.rail_point(s_st + 6.0, -4.0, 1.0), 60.0)
-		await _save(dir, "07_station_platforms.png")
-		print("[proof] 07 station '%s' at route s=%.1f world=(%.1f,%.2f,%.1f) platforms=%d" % [str(st["name"]), s_st, stw.x, stw.y, stw.z, int(st["platforms"])])
+		stw = Vector3(float(st["x"]), float(st["y"]), float(st["z"]))
+		st_path_s = _path_s_near(stw.x, stw.z)
+	print("[proof] Stirling station at path s=%.1f (world s=%.1f) platforms=%d footbridges=%d boards=%d" % [st_path_s, st_path_s + first_s, int(st.get("platforms", 0)), (st.get("footbridges", []) as Array).size(), inf.get("boards", []).size()])
+
+	# ---- HST 43159 at Stirling: chase, side, cab with HUD + minimap ----
+	session.set_camera_mode("chase")
+	session.sim.set_throttle(0)
+	session.sim.set_brake(0)
+	session.sim.set_reverser(0)
+	session.sim.set_s_front(st_path_s + 55.0)
+	session.sim.set_speed_mps(0.0)
+	session.refresh_view()
+	await _save(dir, "02_hst_43159_chase_stirling.png")
+	session.set_camera_mode("side")
+	session.refresh_view()
+	await _save(dir, "03_hst_43159_side_stirling.png")
+	# HST at the platform, seen from outside across the platform.
+	session.sim.set_s_front(st_path_s + 14.0)
+	session.sim.set_speed_mps(0.0)
+	session.refresh_view()
+	var plat_s_w: float = st_path_s + first_s
+	_cam(world.rail_point(plat_s_w - 2.0, 20.0, 3.6), world.rail_point(plat_s_w + 9.0, 0.0, 2.0), 58.0)
+	await _save(dir, "04_hst_at_platform.png")
+
+	# ---- Drive test: throttle then brake (simulated), report speed and distance ----
+	session.set_camera_mode("cab")
+	session.sim.set_s_front(st_path_s + 40.0)
+	session.sim.set_speed_mps(0.0)
+	session.sim.set_throttle(0)
+	session.sim.set_brake(0)
+	session.sim.set_reverser(0)
+	session.simulate(2.0)
+	var s0: float = session.sim.get_s_front()
+	session.sim.set_throttle(6)
+	session.simulate(40.0)
+	var s1: float = session.sim.get_s_front()
+	var v1: float = session.sim.speed_kmh()
+	session.refresh_view()
+	await _save(dir, "05_hst_43159_cab_hud_minimap.png")
+	session.sim.set_throttle(0)
+	session.sim.set_brake(3)
+	var vb0: float = session.sim.speed_kmh()
+	session.simulate(18.0)
+	var s2: float = session.sim.get_s_front()
+	var v2: float = session.sim.speed_kmh()
+	print("[proof] drive HST: throttle 6 for 40 s: speed %.1f km/h, distance %.1f m (s %.1f -> %.1f); brake 3 for 18 s: speed %.1f -> %.1f km/h, distance %.1f m; clock %.0f s; next_limit=%s" % [
+		v1, s1 - s0, s0, s1, vb0, v2, s2 - s1, float(session.clock_s), str(session._next_limit_ahead(s2, path.speed_limit_for(s2, session.sim.consist_length())))])
+	session.sim.set_brake(5)
+	session.simulate(25.0)
+	print("[proof] drive HST: after brake 5 for 25 s: speed %.1f km/h, s=%.1f m" % [session.sim.speed_kmh(), session.sim.get_s_front()])
+
+	# ---- Cutting at Cornton (world route s ~ 2440-2520): cab, chase, outside ----
+	var cut_s: float = 2440.0 - first_s
+	session.set_camera_mode("cab")
+	session.sim.set_throttle(0)
+	session.sim.set_brake(0)
+	session.sim.set_s_front(cut_s)
+	session.sim.set_speed_mps(0.0)
+	session.refresh_view()
+	await _save(dir, "06_cutting_cab.png")
+	session.set_camera_mode("chase")
+	session.sim.set_s_front(cut_s + 75.0)
+	session.refresh_view()
+	await _save(dir, "07_cutting_chase.png")
+	# Keep the train and its HUD out of the lineside close-ups.
+	session.rig.visible = false
+	session.hud.visible = false
+	session.minimap.visible = false
+	# From outside the line, across the valley, looking at the 1:2.5 cut bank.
+	_cam(world.rail_point(cut_s + 155.0, -46.0, 8.0), world.rail_point(cut_s + 115.0, 55.0, 15.0), 62.0)
+	await _save(dir, "08_cutting_outside.png")
+
+	# ---- Level crossing: deck flush with the rail top, ramps, approach road ----
+	var cr: Dictionary = {}
+	for c in inf.get("crossings", []):
+		if str(c.get("road", "")) != "":
+			cr = c
+			break
+	if cr.is_empty() and not (inf.get("crossings", []) as Array).is_empty():
+		cr = inf["crossings"][0]
+	if not cr.is_empty():
+		var deck := Vector3(float(cr["x"]), float(cr["y"]), float(cr["z"]))
+		var rdir := Vector3(float(cr["dx"]), 0.0, float(cr["dz"])).normalized()
+		var sc := _path_s_near(deck.x, deck.z)
+		var sw: float = sc + first_s
+		_cam(deck - rdir * 14.0 + Vector3(0, 4.4, 0), deck + Vector3(0, 0.1, 0), 55.0)
+		await _save(dir, "09_level_crossing_flush.png")
+		print("[proof] 09 crossing '%s' at route s=%.1f world=(%.1f,%.2f,%.1f) tracks=%d deck=%.2fx%.2f flush=%.4f m ramp=%.2f%% joined=%s" % [
+			str(cr["road"]), sw, deck.x, deck.y, deck.z, int(cr["tracks"]), float(cr["deck_len"]), float(cr["deck_w"]),
+			float(cr["flush"]), float(cr["ramp_grade"]) * 100.0, str(cr["joined"])])
+		_cam(world.rail_point(sw - 26.0, 0.0, 2.5), world.rail_point(sw + 2.0, 0.0, 0.4), 55.0)
+		await _save(dir, "10_level_crossing_approach.png")
+		_cam(deck - rdir * 30.0 + Vector3(0, 9.0, 0) + rdir.cross(Vector3.UP) * 14.0, deck + Vector3(0, 0.2, 0), 55.0)
+		await _save(dir, "11_level_crossing_wide.png")
+	else:
+		print("[proof] no level crossing in this corridor")
+
+	# ---- Station: all platforms, one name board, footbridge ----
+	if not st.is_empty():
+		_cam(world.rail_point(plat_s_w - 48.0, -30.0, 12.0), world.rail_point(plat_s_w + 12.0, 0.0, 1.0), 62.0)
+		await _save(dir, "12_station_platforms.png")
+		print("[proof] 12 station '%s' at route s=%.1f platforms=%d" % [str(st["name"]), plat_s_w, int(st["platforms"])])
+		var fbs: Array = st.get("footbridges", [])
+		if not fbs.is_empty():
+			var f0: Dictionary = fbs[0]
+			var fpos := Vector3(float(f0["x"]), float(f0["y"]), float(f0["z"]))
+			var fps: float = _path_s_near(fpos.x, fpos.z) + first_s
+			_cam(world.rail_point(fps + 7.0, 17.0, 7.5), world.rail_point(fps - 1.0, 0.0, 4.6), 58.0)
+			await _save(dir, "13_station_footbridge.png")
+			print("[proof] 13 footbridge at route s=%.1f world=(%.1f,%.2f,%.1f)" % [fps, fpos.x, fpos.y, fpos.z])
 	if not bd.is_empty():
 		var bp := Vector3(float(bd["x"]), float(bd["y"]), float(bd["z"]))
 		var bf := Vector3(float(bd["fx"]), float(bd["fy"]), float(bd["fz"])).normalized()
 		_cam(bp + bf * 7.5 + Vector3(0, 0.9, 0), bp + Vector3(0, -0.12, 0), 48.0)
-		await _save(dir, "08_station_name_board.png")
-		print("[proof] 08 board '%s' at world=(%.1f,%.2f,%.1f) facing=(%.2f,%.2f,%.2f); boards in corridor=%d" % [str(bd["name"]), bp.x, bp.y, bp.z, bf.x, bf.y, bf.z, inf.get("boards", []).size()])
+		await _save(dir, "14_station_name_board.png")
+		print("[proof] 14 board '%s' at world=(%.1f,%.2f,%.1f) facing=(%.2f,%.2f,%.2f); boards in corridor=%d" % [str(bd["name"]), bp.x, bp.y, bp.z, bf.x, bf.y, bf.z, inf.get("boards", []).size()])
 
-	# Junctions: the Tuebingen yard on the real line (start point from the scenarios).
-	menu.start_requested.emit(1, "scenario_tuebingen")
-	await _frames(2)
-	if session == null or world == null:
-		print("[proof] FAILED: no real driving session for scenario_tuebingen")
-		get_tree().quit(1)
-		return
-	_freeze()
-	session.rig.visible = false
-	session.hud.visible = false
-	session.minimap.visible = false
-	session.overlay.visible = false
-	session.refresh_view()
-	var st2: Dictionary = world.stats()
-	_cam(world.rail_point(-243.0, 30.0, 7.5), world.rail_point(-211.0, 45.5, 0.3), 55.0)
-	await _save(dir, "09_junction_turnout.png")
-	_cam(world.rail_point(-250.0, 40.0, 255.0), world.rail_point(-250.0, 40.0, 0.0), 60.0, Vector3(0, 0, -1))
-	await _save(dir, "10_yard_joins_overhead.png")
-	print("[proof] 09/10 Tuebingen: loose_ends=%d near_joins=%d shared=%d dead_ends=%d frogs=%d check_rails=%d buffer_stops=%d cut=%.2f fill=%.2f" % [
-		int(st2.get("loose_ends", 0)), int(st2.get("near_joins", 0)), int(st2.get("shared_junctions", 0)),
-		int(st2.get("dead_ends", 0)), int(st2.get("frogs", 0)), int(st2.get("check_rails", 0)),
-		int(st2.get("buffer_stops", 0)), float(st2.get("cut_max", 0.0)), float(st2.get("fill_max", 0.0))])
+	# ---- Junctions and yard: hidden debug point (OW_DEBUG_POINT=tuebingen) ----
+	var dbg_pts := TrackSource.debug_points()
+	print("[proof] hidden debug points active: %s" % str(dbg_pts.map(func(p): return p["id"])))
+	if not dbg_pts.is_empty():
+		menu.start_requested.emit(1, "scenario_tuebingen")
+		await _frames(2)
+		if session == null or world == null or path == null:
+			print("[proof] FAILED: no real driving session for scenario_tuebingen")
+			get_tree().quit(1)
+			return
+		_freeze()
+		session.rig.visible = false
+		session.hud.visible = false
+		session.minimap.visible = false
+		session.refresh_view()
+		var st2: Dictionary = world.stats()
+		_cam(world.rail_point(-243.0, 30.0, 7.5), world.rail_point(-211.0, 45.5, 0.3), 55.0)
+		await _save(dir, "15_junction_turnout.png")
+		_cam(world.rail_point(-250.0, 40.0, 255.0), world.rail_point(-250.0, 40.0, 0.0), 60.0, Vector3(0, 0, -1))
+		await _save(dir, "16_yard_joins_overhead.png")
+		print("[proof] 15/16 Tuebingen yard: loose_ends=%d near_joins=%d shared=%d dead_ends=%d frogs=%d check_rails=%d buffer_stops=%d cut=%.2f fill=%.2f" % [
+			int(st2.get("loose_ends", 0)), int(st2.get("near_joins", 0)), int(st2.get("shared_junctions", 0)),
+			int(st2.get("dead_ends", 0)), int(st2.get("frogs", 0)), int(st2.get("check_rails", 0)),
+			int(st2.get("buffer_stops", 0)), float(st2.get("cut_max", 0.0)), float(st2.get("fill_max", 0.0))])
+	else:
+		print("[proof] OW_DEBUG_POINT not set: hidden Tuebingen yard frames skipped")
 	print("[proof] done")
 	get_tree().quit(0)

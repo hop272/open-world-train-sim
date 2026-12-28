@@ -7,11 +7,12 @@
 //     ramps no steeper than 1 in 25 on both approaches, road joined on both
 //     sides. No crossings on road bridges, footways, cycleways or sidings.
 //   * Stations from OSM station/platform tags: platform top 0.9 m above the
-//     rail top at the same point, edge 1.60 m from the track centre line,
+//     rail top of its own track, edge 1.60 m from that track's centre line,
 //     white safety line, platform on its mapped side and offset, clear of
-//     other lines and roads, one name board per station. Footbridges and
-//     subways only from tagged ways and clear of the loading gauge. No
-//     platforms from other tracks.
+//     other lines and roads, one name board per station. Platforms of every
+//     track in the corridor are built (the driven line and every extra track
+//     the core supplies). Footbridges and subways only from tagged ways and
+//     clear of the loading gauge.
 //
 // All geometry is in Godot world metres: x = east, y = up, z = -north.
 
@@ -143,6 +144,7 @@ struct PlatformResult {
   double top_y_min = 0.0, top_y_max = 0.0;
   double mapped_offset_m = 0.0;
   double mapped_width_m = 0.0;
+  int carrier = 0;                     // 0 = driven line, 1.. = extra track index + 1
 };
 
 struct StationResult {
@@ -157,6 +159,7 @@ struct StationResult {
   std::string board_name;
   int footbridges = 0;
   int subways = 0;
+  std::vector<Vec3> footbridge_world;  // deck centre of each footbridge at this station
   std::vector<std::string> notes;
 };
 
@@ -176,19 +179,27 @@ struct LinesideScene {
   bool write_json(const std::string& path) const;
 };
 
+// Another track in the corridor: polyline plus the rail-top height at each point.
+struct ExtraRail {
+  std::vector<LatLon> points;
+  std::vector<double> rail_y;
+};
+
 // Build crossings and stations from corridor data, the driven rail line and
 // height functions. rail_top_at returns the rail head top elevation (metres
-// above sea level) at a point; ground_at returns natural ground elevation.
+// above sea level) at a point; ground_at returns the ground surface elevation.
+// extra_rails are the other tracks of the corridor (for their platforms).
 LinesideScene build_lineside(const CorridorData& data, const Projection& proj,
                              const DrivenLine& line, HeightFn rail_top_at, HeightFn ground_at,
-                             const LinesideOptions& opt = LinesideOptions());
+                             const LinesideOptions& opt = LinesideOptions(),
+                             const std::vector<ExtraRail>& extra_rails = {});
 
 void build_crossings(const CorridorData& data, const Projection& proj, const DrivenLine& line,
                      HeightFn rail_top_at, HeightFn ground_at, const LinesideOptions& opt,
                      LinesideScene& scene);
 void build_stations(const CorridorData& data, const Projection& proj, const DrivenLine& line,
                     HeightFn rail_top_at, HeightFn ground_at, const LinesideOptions& opt,
-                    LinesideScene& scene);
+                    LinesideScene& scene, const std::vector<ExtraRail>& extra_rails = {});
 
 // Road width in metres from tags (0 if unknown).
 double road_width_m(const Road& road);

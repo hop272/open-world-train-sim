@@ -313,7 +313,7 @@ void build_crossings(const CorridorData& data, const Projection& proj, const Dri
       L2 rt = cl_arc.tangent;      // road direction
       L2 rperp = {-rt.n, rt.x};    // road left normal
       double w_road = road_width_m(road_ref);
-      double deck_w = w_road + 2.0 * opt.crossing_shoulder_m;
+      double deck_w = w_road + 2.0 * std::min(opt.crossing_shoulder_m, 0.4);
 
       // Find every rail way (at grade, not on a bridge/tunnel) that crosses
       // the road near this cluster, and measure the deck span along the road.
@@ -392,11 +392,54 @@ void build_crossings(const CorridorData& data, const Projection& proj, const Dri
       double rt_y = line.rail_top_at_s(ds_avg);
       double deck_top = rt_y;  // flush with the rail head
       double thickness = 0.30;
-      // Deck slab box: top face at rail top.
-      Vec3 du = world_vec(rt.x, rt.n), dv = world_vec(rperp.x, rperp.n), dw = {0, 1, 0};
-      Vec3 dc = world(proj, deck_mid.p, deck_top - thickness * 0.5);
-      scene.deck_mesh.add_box(dc, du, dv, dw, deck_len * 0.5, deck_w * 0.5, thickness * 0.5, 0.46f,
-                              0.46f, 0.44f);
+      // Deck ribbon along the road arc from deck_s_min to deck_s_max: the top face
+      // is at the rail head, and it follows the road exactly so the ramps join it
+      // with no gap even where the road bends at the crossing.
+      {
+        double hw = deck_w * 0.5;
+        int nd = std::max(2, (int)std::ceil(deck_len / 1.5));
+        std::vector<L2> dl;
+        dl.reserve(nd + 1);
+        for (int k = 0; k <= nd; ++k) dl.push_back(road_at(rpts, rcum, deck_s_min + deck_len * k / nd).p);
+        for (int k = 0; k < nd; ++k) {
+          L2 a = dl[k], b = dl[k + 1];
+          L2 ta = unit(b - a);
+          L2 na = {-ta.n, ta.x};
+          auto P = [&](L2 p, double off, double y) { return world(proj, p + na * off, y); };
+          scene.deck_mesh.add_quad_double(P(a, hw, deck_top), P(a, -hw, deck_top), P(b, -hw, deck_top),
+                                          P(b, hw, deck_top), 0.46f, 0.46f, 0.44f);
+          scene.deck_mesh.add_quad_double(P(a, hw, deck_top - thickness), P(b, hw, deck_top - thickness),
+                                          P(b, hw, deck_top), P(a, hw, deck_top), 0.40f, 0.40f, 0.38f);
+          scene.deck_mesh.add_quad_double(P(a, -hw, deck_top - thickness), P(b, -hw, deck_top - thickness),
+                                          P(b, -hw, deck_top), P(a, -hw, deck_top), 0.40f, 0.40f, 0.38f);
+        }
+        for (int e = 0; e < 2; ++e) {
+          ArcPoint ep = road_at(rpts, rcum, e == 0 ? deck_s_min : deck_s_max);
+          L2 tp = ep.tangent;
+          L2 np = {-tp.n, tp.x};
+          scene.deck_mesh.add_box(world(proj, ep.p, deck_top - thickness * 0.5), world_vec(tp.x, tp.n),
+                                  world_vec(np.x, np.n), {0, 1, 0}, 0.05, hw, thickness * 0.5, 0.40f,
+                                  0.40f, 0.38f);
+        }
+        // Rail heads across the deck: two steel strips at rail-head level so
+        // the train has rails through the crossing (flush with the deck).
+        if (!cl.empty()) {
+          L2 ip = cl.front().p;
+          L2 ut = cl.front().rail_tangent;
+          L2 un = {-ut.n, ut.x};
+          double half_along = 0.5 * deck_len * std::max(0.3, std::fabs(dot(ut, rt))) + 0.2;
+          double hg = opt.rail_gauge_m * 0.5;
+          double rlw = 0.037;
+          double ry = deck_top + 0.004;
+          for (int sgn = -1; sgn <= 1; sgn += 2) {
+            double oc = sgn * hg;
+            L2 c0 = ip - ut * half_along, c1 = ip + ut * half_along;
+            Vec3 aL = world(proj, c0 + un * (oc - rlw), ry), aR = world(proj, c0 + un * (oc + rlw), ry);
+            Vec3 bL = world(proj, c1 + un * (oc - rlw), ry), bR = world(proj, c1 + un * (oc + rlw), ry);
+            scene.deck_mesh.add_quad_double(aL, aR, bR, bL, 0.56f, 0.56f, 0.58f);
+          }
+        }
+      }
 
       // --- Approaches on both sides -------------------------------------
       double ramp_len[2] = {0.0, 0.0};
@@ -415,83 +458,133 @@ void build_crossings(const CorridorData& data, const Projection& proj, const Dri
         Side sd = sides[si];
         double mapped_avail = std::fabs(sd.limit_s - sd.edge_s);
         joined[si] = mapped_avail > 0.75;
-        // Iterate the ramp length until the slope is within 1 in 25.
-        double L = std::max(min_ramp, 12.0);
-        double end_y = ground_at(cl_ll);
-        for (int iter = 0; iter < 5; ++iter) {
-          ArcPoint ap_end = road_at(rpts, rcum, sd.edge_s + sd.dir * L);
-          LatLon ll_end = to_ll(proj, ap_end.p);
-          double gy = ground_at(ll_end);
-          double need = std::fabs(gy - deck_top) / std::max(1e-4, opt.ramp_max_grade);
-          need = std::max(need, min_ramp);
-          end_y = gy;
-          if (need <= L + 0.05) break;
-          L = need;
-        }
-        ArcPoint ap_end = road_at(rpts, rcum, sd.edge_s + sd.dir * L);
-        end_y = ground_at(to_ll(proj, ap_end.p));
-        // Final guard: length long enough for this height difference.
-        double need = std::max(min_ramp, std::fabs(end_y - deck_top) / opt.ramp_max_grade);
+        // Ramp from the deck edge down (or up) to the ground over a short run:
+        // L is the run needed for the height difference at the 1 in 25 limit,
+        // measured at 3 m from the deck edge and capped so a hillside never
+        // makes the ramp chase the terrain. Beyond L the road follows the
+        // graded ground. The ramp surface is never below the ground, so the
+        // terrain cannot bury it.
+        double gy_near = ground_at(to_ll(proj, road_at(rpts, rcum, sd.edge_s + sd.dir * 3.0).p)) + 0.12;
+        double L = std::clamp(std::fabs(gy_near - deck_top) / std::max(1e-4, opt.ramp_max_grade), min_ramp, 14.0);
+        double end_y = ground_at(to_ll(proj, road_at(rpts, rcum, sd.edge_s + sd.dir * L).p)) + 0.12;
+        double need = std::fabs(end_y - deck_top) / std::max(1e-4, opt.ramp_max_grade);
         if (need > L) {
-          L = need;
-          end_y = ground_at(to_ll(proj, road_at(rpts, rcum, sd.edge_s + sd.dir * L).p));
+          L = std::min(need, 30.0);
+          end_y = ground_at(to_ll(proj, road_at(rpts, rcum, sd.edge_s + sd.dir * L).p)) + 0.12;
         }
         ramp_len[si] = L;
         ramp_grade[si] = L > 1e-6 ? std::fabs(end_y - deck_top) / L : 0.0;
 
-        // Strip from the deck edge through the ramp and further along the
-        // mapped road (20 m beyond the ramp, and always to the road end when
-        // the road is short).
-        double extra = 20.0;
-        double span = L + extra;
-        if (joined[si]) span = std::min(span, mapped_avail + extra);  // cap at mapped + 20 m
+        // Strip from the deck edge through the ramp and along the mapped road
+        // up to its mapped end (or the ramp end when the road is not mapped
+        // beyond the crossing: no stub of road past the mapped road).
+        double span = joined[si] ? std::max(L, mapped_avail) : L;
         double step = 2.0;
-        int n = static_cast<int>(std::ceil(span / step));
-        std::vector<ArcPoint> strip;
-        for (int k = 0; k <= n; ++k) {
-          double d = std::min(span, k * step);
-          // interpolate within the last step for exact L boundary
-          ArcPoint ap = road_at(rpts, rcum, sd.edge_s + sd.dir * d);
-          LatLon ll = to_ll(proj, ap.p);
-          double y;
-          if (d <= L + 1e-6) {
-            double f = L > 1e-6 ? d / L : 1.0;
-            y = deck_top + (end_y - deck_top) * f;
-          } else {
-            y = ground_at(ll);
+        const double hw = w_road * 0.5;
+        // Ground height under the road at arc position sa: the highest of
+        // three points across the road width, so the strip never sinks under
+        // the terrain triangles between grid columns.
+        auto road_ground = [&](double sa) {
+          double g = -1e30;
+          // Sample along the road too (sa +- 0.8 m): a convex ground crease
+          // (cut crest) between two samples must not push through the strip.
+          for (double dsa : {-0.8, 0.0, 0.8}) {
+            double sb = std::max(0.0, sa + dsa);
+            ArcPoint ap = road_at(rpts, rcum, sd.edge_s + sd.dir * sb);
+            L2 nn = {-ap.tangent.n, ap.tangent.x};
+            for (double off : {-hw, 0.0, hw}) {
+              L2 q = ap.p + nn * off;
+              g = std::max(g, ground_at(to_ll(proj, q)));
+            }
           }
-          ap.y = y;
+          return g + 0.12;  // road surface sits just above the ground
+        };
+        std::vector<std::pair<double, double>> prof;  // (distance, y)
+        int nr = std::max(1, (int)std::ceil(L / step));
+        for (int k = 0; k <= nr; ++k) {
+          double dd = L * k / nr;
+          double gy = road_ground(dd);
+          double y;
+          if (k == 0)
+            y = deck_top;
+          else {
+            double chord = deck_top + (end_y - deck_top) * (dd / L);
+            y = std::max(chord, gy);  // never below the ground
+          }
+          prof.push_back({dd, y});
+        }
+        if (span > L + 0.05) {
+          int nm = std::max(1, (int)std::ceil((span - L) / step));
+          for (int k = 1; k <= nm; ++k) {
+            double dd = L + (span - L) * k / nm;
+            prof.push_back({dd, road_ground(dd)});  // follows the graded ground
+          }
+        }
+        // Seam y at d = L (end of ramp) so ramp and road meet exactly.
+        end_y = std::max(end_y, prof[nr].second);
+        for (int k = 0; k <= nr; ++k) {
+          double dd = L * k / nr;
+          if (k == 0) prof[k].second = deck_top;
+          else prof[k].second = std::max(deck_top + (end_y - deck_top) * (dd / L), prof[k].second);
+        }
+        std::vector<ArcPoint> strip;
+        for (auto& pr : prof) {
+          ArcPoint ap = road_at(rpts, rcum, sd.edge_s + sd.dir * pr.first);
+          ap.y = pr.second;
           strip.push_back(ap);
         }
-        // Ensure there is a sample exactly at d = L for a clean ramp/road seam.
         side_pts[si] = strip;
 
+        // Mitered left normals at every strip sample so neighbouring quads
+        // share their corner points exactly (no wedge gaps at road bends).
+        std::vector<L2> mit(strip.size());
+        for (std::size_t k = 0; k < strip.size(); ++k) {
+          L2 n_prev{0, 0}, n_next{0, 0};
+          if (k > 0) { L2 t = unit(strip[k].p - strip[k - 1].p); n_prev = {-t.n, t.x}; }
+          if (k + 1 < strip.size()) { L2 t = unit(strip[k + 1].p - strip[k].p); n_next = {-t.n, t.x}; }
+          L2 m = n_prev + n_next;
+          double ml = len2d(m);
+          L2 ref = k + 1 < strip.size() ? n_next : n_prev;
+          if (ml < 0.05) { mit[k] = ref; continue; }
+          L2 mu = m * (1.0 / ml);
+          mit[k] = mu * (1.0 / std::max(0.55, dot(mu, ref)));
+        }
         // Build quads. Ramp part (d <= L) goes to ramp_mesh, rest to road_mesh.
+        double acc = 0.0;
         for (std::size_t k = 0; k + 1 < strip.size(); ++k) {
           auto& a = strip[k];
           auto& b = strip[k + 1];
-          L2 ta = unit(b.p - a.p);
-          L2 na = {-ta.n, ta.x};
-          L2 nb = na;
-          // Use the road's left normal for a consistent ribbon; ta is the
-          // outward travel direction, ribs are perpendicular either way.
+          L2 na = mit[k];
+          L2 nb = mit[k + 1];
           double hw = w_road * 0.5;
           Vec3 aL = world(proj, a.p + na * hw, a.y);
           Vec3 aR = world(proj, a.p - na * hw, a.y);
           Vec3 bL = world(proj, b.p + nb * hw, b.y);
           Vec3 bR = world(proj, b.p - nb * hw, b.y);
-          double dm = 0.5 * ((k) * step + (k + 1) * step);
+          double seg = len2d(b.p - a.p);
+          double dm = acc + 0.5 * seg;
+          acc += seg;
           bool is_ramp = dm <= L + 0.01;
           Mesh& m = is_ramp ? scene.ramp_mesh : scene.road_mesh;
           float col = is_ramp ? 0.38f : 0.31f;
           m.add_quad_double(aR, aL, bL, bR, col, col, col + 0.02f);
           // Low kerb walls either side so the road approach reads as a road.
-          Vec3 aLl = world(proj, a.p + na * (hw + 0.18), a.y + 0.12);
-          Vec3 bLl = world(proj, b.p + nb * (hw + 0.18), b.y + 0.12);
-          Vec3 aRl = world(proj, a.p - na * (hw + 0.18), a.y + 0.12);
-          Vec3 bRl = world(proj, b.p - nb * (hw + 0.18), b.y + 0.12);
+          L2 aLo = a.p + na * (hw + 0.18), bLo = b.p + nb * (hw + 0.18);
+          L2 aRo = a.p - na * (hw + 0.18), bRo = b.p - nb * (hw + 0.18);
+          Vec3 aLl = world(proj, aLo, a.y + 0.12);
+          Vec3 bLl = world(proj, bLo, b.y + 0.12);
+          Vec3 aRl = world(proj, aRo, a.y + 0.12);
+          Vec3 bRl = world(proj, bRo, b.y + 0.12);
           m.add_quad_double(aL, aLl, bLl, bL, 0.60f, 0.60f, 0.58f);
           m.add_quad_double(aRl, aR, bR, bRl, 0.60f, 0.60f, 0.58f);
+          // Side skirt from the kerb down into the ground so the road edge is always closed
+          // (the road never floats and no terrain triangle pokes through it).
+          Vec3 aLg = world(proj, aLo, ground_at(to_ll(proj, aLo)) - 0.05);
+          Vec3 bLg = world(proj, bLo, ground_at(to_ll(proj, bLo)) - 0.05);
+          m.add_quad_double(aLl, aLg, bLg, bLl, 0.40f, 0.39f, 0.36f);
+          Vec3 aRg = world(proj, aRo, ground_at(to_ll(proj, aRo)) - 0.05);
+          Vec3 bRg = world(proj, bRo, ground_at(to_ll(proj, bRo)) - 0.05);
+          m.add_quad_double(aRg, aRl, bRl, bRg, 0.40f, 0.39f, 0.36f);
         }
       }
 

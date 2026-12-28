@@ -78,7 +78,7 @@ struct PendingStation {
 
 void build_stations(const CorridorData& data, const Projection& proj, const DrivenLine& line,
                     HeightFn /*rail_top_at*/, HeightFn ground_at, const LinesideOptions& opt,
-                    LinesideScene& scene) {
+                    LinesideScene& scene, const std::vector<ExtraRail>& extra_rails) {
   if (!line.valid()) return;
 
   struct RailPoly {
@@ -102,21 +102,60 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
     }
   }
 
-  std::vector<long long> driven_rail_ids;
-  for (auto& rp : rails) {
-    bool near = false;
-    for (auto& p : rp.pts) {
-      auto h = line.project({p.x, p.n});
-      if (h.dist < 2.5) {
-        near = true;
-        break;
-      }
-    }
-    if (near) driven_rail_ids.push_back(rp.id);
-  }
-  auto is_driven_rail = [&](long long id) {
-    return std::find(driven_rail_ids.begin(), driven_rail_ids.end(), id) != driven_rail_ids.end();
+  // Carrier tracks: 0 = the driven line, 1.. = every other track in the corridor.
+  // A platform is built along the track nearest to its centroid, so platforms of
+  // every track in the corridor are built at their own rail height and offset.
+  struct Carrier {
+    std::vector<L2> poly;
+    std::unique_ptr<DrivenLine> owned;
+    const DrivenLine* line = nullptr;
+    std::vector<const std::vector<L2>*> other_rails;  // OSM rails that are not this track
   };
+  std::vector<Carrier> carriers;
+  {
+    Carrier c;
+    for (auto& p : line.latlons()) c.poly.push_back(to_l2(proj, p));
+    c.line = &line;
+    carriers.push_back(std::move(c));
+  }
+  for (auto& er : extra_rails) {
+    if (er.points.size() < 2 || er.rail_y.size() != er.points.size()) continue;
+    Carrier c;
+    c.poly = to_local_poly(proj, er.points);
+    std::vector<L2> lp = c.poly;
+    std::vector<double> top = er.rail_y;
+    auto fn = [lp, top, &proj](LatLon p) -> double {
+      L2 q = to_l2(proj, p);
+      double best = 1e30, y = top.empty() ? 0.0 : top[0];
+      for (std::size_t i = 0; i + 1 < lp.size(); ++i) {
+        L2 d = lp[i + 1] - lp[i];
+        double l2 = dot(d, d);
+        double t = l2 > 1e-12 ? std::clamp(dot(q - lp[i], d) / l2, 0.0, 1.0) : 0.0;
+        L2 f = lp[i] + d * t;
+        double dd = len2d(q - f);
+        if (dd < best) {
+          best = dd;
+          y = top[i] + (top[i + 1] - top[i]) * t;
+        }
+      }
+      return y;
+    };
+    c.owned = std::make_unique<DrivenLine>(er.points, proj, fn);
+    c.line = c.owned.get();
+    carriers.push_back(std::move(c));
+  }
+  for (auto& c : carriers) {
+    for (auto& rp : rails) {
+      int near = 0, tot = 0;
+      for (auto& p : rp.pts) {
+        ++tot;
+        auto h = c.line->project({p.x, p.n});
+        if (h.ok && std::fabs(h.offset) < 2.5) ++near;
+      }
+      if (tot == 0 || near * 2 >= tot) continue;  // this OSM way is the carrier itself
+      c.other_rails.push_back(&rp.pts);
+    }
+  }
 
   struct StationNode {
     const Station* st;
@@ -134,18 +173,34 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
     for (auto& p : lp) centre = centre + p;
     centre = centre * (1.0 / lp.size());
 
+    // Nearest carrier track to the platform centroid.
+    int ci = -1;
+    double best_track = 1e30;
+    for (int c = 0; c < static_cast<int>(carriers.size()); ++c) {
+      double d = dist_point_polyline(centre, carriers[c].poly);
+      if (d < best_track - 0.05) {
+        best_track = d;
+        ci = c;
+      }
+    }
+    if (ci < 0 || best_track > opt.platform_reach_m + 6.0) {
+      char buf[220];
+      std::snprintf(buf, sizeof(buf),
+                    "platform %lld skipped: no track near it (nearest track %.1f m from centroid)",
+                    plat.id, best_track);
+      scene.diagnostics.push_back(buf);
+      continue;
+    }
+    const DrivenLine& L = *carriers[ci].line;
+    if (!L.valid()) continue;
+
     double sum_off = 0;
     int n_left = 0, n_right = 0;
     for (auto& p : lp) {
-      auto h = line.project({p.x, p.n});
+      auto h = L.project({p.x, p.n});
       if (!h.ok) continue;
-      if (h.offset >= 0) {
-        ++n_left;
-        sum_off += h.offset;
-      } else {
-        ++n_right;
-        sum_off += h.offset;
-      }
+      sum_off += h.offset;
+      if (h.offset >= 0) ++n_left; else ++n_right;
     }
     if (n_left + n_right == 0) continue;
     double side = (n_left >= n_right) ? 1.0 : -1.0;
@@ -155,7 +210,7 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
     }
     double s_min = 1e30, s_max = -1e30, min_abs = 1e30, max_abs = 0;
     for (auto& p : lp) {
-      auto h = line.project({p.x, p.n});
+      auto h = L.project({p.x, p.n});
       if (!h.ok) continue;
       double off = h.offset * side;
       if (off < -0.2) continue;
@@ -165,53 +220,37 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
       s_min = std::min(s_min, h.s);
       s_max = std::max(s_max, h.s);
     }
-    if (s_min > 1e29 || min_abs > opt.platform_reach_m) continue;
+    if (s_min > 1e29 || min_abs > opt.platform_reach_m) {
+      char buf[200];
+      std::snprintf(buf, sizeof(buf),
+                    "platform %lld skipped: %.1f m from its track (reach %.1f m)", plat.id,
+                    min_abs, opt.platform_reach_m);
+      scene.diagnostics.push_back(buf);
+      continue;
+    }
     double mapped_offset = 0.5 * (min_abs + max_abs);
     double mapped_width = max_abs - min_abs;
     if (mapped_width < 1.0) mapped_width = opt.platform_default_width_m;
     mapped_width = std::clamp(mapped_width, opt.platform_min_width_m, opt.platform_max_width_m);
 
-    // Platform must belong to the driven line, not another track.
-    double driven_dist = line.project({centre.x, centre.n}).dist;
-    double nearest_other = 1e30;
-    long long nearest_other_id = 0;
-    for (auto& rp : rails) {
-      if (is_driven_rail(rp.id)) continue;
-      double d = dist_point_polyline(centre, rp.pts);
-      if (d < nearest_other) {
-        nearest_other = d;
-        nearest_other_id = rp.id;
-      }
-    }
-    if (nearest_other < driven_dist - 4.0) {
-      char buf[220];
-      std::snprintf(buf, sizeof(buf),
-                    "platform %lld skipped: belongs to rail %lld (%.1f m from centroid) not the "
-                    "driven line (%.1f m)",
-                    plat.id, nearest_other_id, nearest_other, driven_dist);
-      scene.diagnostics.push_back(buf);
-      continue;
-    }
-
-    double s0 = std::clamp(s_min, 0.0, line.length());
-    double s1 = std::clamp(s_max, 0.0, line.length());
+    double s0 = std::clamp(s_min, 0.0, L.length());
+    double s1 = std::clamp(s_max, 0.0, L.length());
     if (s1 - s0 < 4.0) continue;
 
-    // Shrink width until clear of other rail lines and roads.
+    // Shrink width until clear of other tracks, OSM rails and roads.
     double width = mapped_width;
     bool fits = false;
     for (; width >= opt.platform_min_width_m - 1e-6; width -= 0.25) {
       bool ok = true;
       for (double s = s0; ok && s <= s1 + 1e-6; s += 2.0) {
         double tx = 0, ty = 0;
-        LocalPoint c = line.at(s, &tx, &ty);
+        LocalPoint c = L.at(s, &tx, &ty);
         L2 nrm = left_normal({tx, ty});
         for (double off = opt.platform_edge_m; ok && off <= opt.platform_edge_m + width + 1e-6;
              off += 0.5) {
           L2 p = L2{c.x, c.north} + nrm * (side * off);
-          for (auto& rp : rails) {
-            if (is_driven_rail(rp.id)) continue;
-            if (dist_point_polyline(p, rp.pts) < opt.platform_clearance_m - 1e-6) {
+          for (auto* rp : carriers[ci].other_rails) {
+            if (dist_point_polyline(p, *rp) < opt.platform_clearance_m - 1e-6) {
               ok = false;
               break;
             }
@@ -256,19 +295,23 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
       }
     }
     std::string st_name = best_st ? best_st->name : plat.name;
-    long long key;
-    if (best_st) {
-      key = best_st->id;
-    } else {
-      key = 0;
-      for (auto& kv : pending) {
-        if (kv.first < 0 && !st_name.empty() && lower(kv.second.res.name) == lower(st_name)) {
-          key = kv.first;
-          break;
+    long long key = best_st ? best_st->id : 0;
+    if (!st_name.empty()) {
+      bool have = false;
+      for (auto& kv : pending)
+        if (kv.first == key) have = true;
+      if (!have) {
+        // One station per name: merge with any pending station of this name nearby.
+        for (auto& kv : pending) {
+          if (lower(kv.second.res.name) != lower(st_name)) continue;
+          if (kv.first < 0 || len2d(kv.second.node_local - centre) < 400.0) {
+            key = kv.first;
+            break;
+          }
         }
       }
-      if (key == 0) key = -plat.id - 1;
     }
+    if (key == 0) key = -plat.id - 1;
     auto it = pending.find(key);
     if (it == pending.end()) {
       PendingStation ps;
@@ -288,6 +331,7 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
     pr.edge_m = opt.platform_edge_m;
     pr.mapped_offset_m = mapped_offset;
     pr.mapped_width_m = mapped_width;
+    pr.carrier = ci;
     it->second.res.platforms.push_back(pr);
   }
 
@@ -299,6 +343,7 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
     double best_len = -1;
     for (std::size_t pi = 0; pi < ps.res.platforms.size(); ++pi) {
       auto& p = ps.res.platforms[pi];
+      const DrivenLine& line = *carriers[p.carrier].line;  // platform of its own track
       int side = p.side;
       double w = p.width_m;
       double top_min = 1e30, top_max = -1e30;
@@ -359,9 +404,10 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
       }
     }
 
-    // One name board per station, on the longest platform.
+    // One name board per station, on the longest platform (along its own track).
     if (longest >= 0) {
       auto& p = ps.res.platforms[longest];
+      const DrivenLine& line = *carriers[p.carrier].line;
       double sm = 0.5 * (p.s0 + p.s1);
       // Prefer the station node's along-track position when it is on the platform.
       if (ps.has_node) {
@@ -399,7 +445,8 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
       ps.res.board_facing = facing;
       ps.res.board_name = ps.res.name;
     }
-    ps.res.world = world(ps.node_local, line.rail_top_at_s(line.project({ps.node_local.x, ps.node_local.n}).s) + opt.platform_height_m);
+    const DrivenLine& line0 = *carriers[0].line;
+    ps.res.world = world(ps.node_local, line0.rail_top_at_s(line0.project({ps.node_local.x, ps.node_local.n}).s) + opt.platform_height_m);
     if (ps.res.name.empty()) ps.res.name = "Station";
     scene.stations.push_back(ps.res);
   }
@@ -414,13 +461,16 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
     L2 centre;
   };
   std::vector<StationSpan> spans;
+  bool any_driven_platform = false;
   for (auto& st : scene.stations) {
     for (auto& p : st.platforms) {
+      if (p.carrier != 0) continue;  // spans and ramps are laid out on the driven line
+      any_driven_platform = true;
       spans.push_back({p.s0, p.s1, 0.5 * (p.top_y_min + p.top_y_max), p.side, p.edge_m,
                        p.width_m, to_l2(proj, st.pos)});
     }
   }
-  if (spans.empty()) return;
+  if (spans.empty() || !any_driven_platform) return;
 
   auto near_station = [&](double s) {
     for (auto& sp : spans)
@@ -486,72 +536,133 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
       // Underside must clear the loading gauge above the rail top.
       double underside = rail_y + opt.loading_gauge_m;
       double deck_mid_y = underside + opt.footbridge_thickness_m * 0.5;
-      double half_span = 8.0;
-      L2 pa = cp - way_dir * half_span, pb = cp + way_dir * half_span;
-      Vec3 u = world_vec(way_dir.x, way_dir.n), v = world_vec(perp.x, perp.n), wup = {0, 1, 0};
-      // Deck.
-      scene.bridge_mesh.add_box(world(cp, deck_mid_y), u, v, wup, half_span, opt.footbridge_width_m * 0.5,
-                                opt.footbridge_thickness_m * 0.5, 0.42f, 0.44f, 0.46f);
-      // Parapets both sides.
       double deck_top = underside + opt.footbridge_thickness_m;
-      for (double sd : {-1.0, 1.0}) {
-        L2 pp = cp + perp * (sd * (opt.footbridge_width_m * 0.5 - 0.08));
-        scene.bridge_mesh.add_box(world(pp, deck_top + opt.footbridge_parapet_m * 0.5), u, v, wup,
-                                  half_span, 0.08, opt.footbridge_parapet_m * 0.5, 0.55f, 0.57f,
-                                  0.60f);
+      double hw = opt.footbridge_width_m * 0.5;
+      Vec3 u = world_vec(way_dir.x, way_dir.n), v = world_vec(perp.x, perp.n), wup = {0, 1, 0};
+      // Deck ends: over the platform on that side when a platform exists at
+      // this bridge (the stairs then run along the platform), else a fixed
+      // span clear of the tracks.
+      L2 ends[2];
+      int plat_of[2] = {-1, -1};
+      for (int ei = 0; ei < 2; ++ei) {
+        double sd = (ei == 0 ? -1.0 : 1.0);
+        double lat = 8.0;
+        int best = -1;
+        double best_out = 0.0;
+        for (std::size_t spi = 0; spi < spans.size(); ++spi) {
+          auto& sp = spans[spi];
+          if (cs < sp.s0 - 2.0 || cs > sp.s1 + 2.0) continue;
+          // Platforms are reached along the bridge axis (way_dir), across the tracks.
+          double side_d = dot(sp.centre - cp, way_dir);
+          if (side_d * sd <= 0.0) continue;  // platform is on the other side
+          double outer = std::fabs(side_d) + sp.width * 0.5;
+          if (outer > best_out) { best_out = outer; best = (int)spi; }
+        }
+        if (best >= 0) {
+          lat = std::min(best_out - 0.2, opt.footbridge_reach_m + 6.0);
+          plat_of[ei] = best;
+        }
+        ends[ei] = cp + way_dir * (sd * lat);
       }
-      // Pans (abutments) at both ends, away from the track.
-      for (L2 end : {pa, pb}) {
+      L2 dmid = (ends[0] + ends[1]) * 0.5;
+      double half_span = 0.5 * len2d(ends[1] - ends[0]);
+      if (half_span < 1.0) continue;
+      // Deck.
+      scene.bridge_mesh.add_box(world(dmid, deck_mid_y), u, v, wup, half_span, hw,
+                                opt.footbridge_thickness_m * 0.5, 0.50f, 0.52f, 0.54f);
+      // Parapets both sides.
+      for (double sd : {-1.0, 1.0}) {
+        L2 pp = dmid + perp * (sd * (hw - 0.07));
+        scene.bridge_mesh.add_box(world(pp, deck_top + opt.footbridge_parapet_m * 0.5), u, v, wup,
+                                  half_span, 0.07, opt.footbridge_parapet_m * 0.5, 0.62f, 0.64f,
+                                  0.67f);
+      }
+      // Piers at ends that are not over a platform and stand clear of the rails.
+      for (int ei = 0; ei < 2; ++ei) {
+        if (plat_of[ei] >= 0) continue;
+        L2 end = ends[ei];
         double d_rail = 1e30;
         for (auto& rp : rails) d_rail = std::min(d_rail, dist_point_polyline(end, rp.pts));
         double ground = ground_at(to_ll(proj, end));
         if (d_rail < 2.6) continue;  // do not put a pier inside the gauge
         if (ground < underside - 0.2) {
-          scene.bridge_mesh.add_box(world(end, 0.5 * (ground + underside)), u, v, wup, 0.4,
-                                    opt.footbridge_width_m * 0.5, 0.5 * (underside - ground), 0.50f,
-                                    0.48f, 0.44f);
+          scene.bridge_mesh.add_box(world(end, 0.5 * (ground + underside)), u, v, wup, 0.4, hw,
+                                    0.5 * (underside - ground), 0.50f, 0.48f, 0.44f);
         }
       }
-      // Simple access ramps from both bridge ends down to a platform or ground.
+      // Stairs from both bridge ends: along the platform when the end is over
+      // one, else down to the ground along the way direction.
       for (int ei = 0; ei < 2; ++ei) {
-        L2 end = ei == 0 ? pa : pb;
-        double ex = line.project({end.x, end.n}).s;
-        L2 tgt = end;
-        double ty_final = ground_at(to_ll(proj, end));
-        bool on_platform = false;
-        for (auto& st : scene.stations)
-          for (auto& p : st.platforms) {
-            if (ex < p.s0 - 2.0 || ex > p.s1 + 2.0) continue;
-            double tx3 = 0, ty3 = 0;
-            LocalPoint c3 = line.at(ex, &tx3, &ty3);
-            L2 n3 = left_normal({tx3, ty3});
-            tgt = L2{c3.x, c3.north} + n3 * (p.side * (p.edge_m + 1.5));
-            ty_final = std::max(p.top_y_min, std::min(p.top_y_max, deck_top));
-            ty_final = p.top_y_max;
-            on_platform = true;
+        L2 end = ends[ei];
+        double dirn = (ei == 0 ? -1.0 : 1.0);
+        L2 tgt{0, 0};
+        double ty_final = 0.0;
+        bool ok = false;
+        if (plat_of[ei] >= 0) {
+          auto& p = spans[plat_of[ei]];
+          double s_end = line.project({end.x, end.n}).s;
+          double avail = dirn > 0 ? (p.s1 - 1.0 - s_end) : (s_end - (p.s0 + 1.0));
+          double rise = deck_top - p.top_y;
+          double run = std::clamp(std::fabs(rise) * 1.75, 2.0, 14.0);
+          if (avail > 2.0) run = std::min(run, avail);
+          if (run >= 1.5) {
+            tgt = end + way_dir * (dirn * run);
+            ty_final = p.top_y;
+            ok = true;
           }
-        if (!on_platform) {
-          tgt = cp + way_dir * ((ei == 0 ? -1.0 : 1.0) * half_span);
+        }
+        if (!ok) {
+          L2 near_out = end + way_dir * (dirn * 3.0);
+          double gy0 = ground_at(to_ll(proj, near_out));
+          double reach = std::clamp(std::fabs(deck_top - gy0) * 1.7, 2.0, 14.0);
+          tgt = end + way_dir * (dirn * reach);
           ty_final = ground_at(to_ll(proj, tgt));
+          ok = true;
         }
         L2 dvec = tgt - end;
         double run = len2d(dvec);
-        if (run < 0.5) continue;
+        double rise = ty_final - deck_top;
+        if (run < 0.4) continue;
         L2 dunit = unit(dvec);
         L2 dperp = left_normal(dunit);
-        double rise = ty_final - deck_top;
-        double slope_len = std::sqrt(run * run + rise * rise);
-        L2 mid = (end + tgt) * 0.5;
-        double mid_y = 0.5 * (deck_top + ty_final);
-        scene.bridge_mesh.add_box(world(mid, mid_y), world_vec(dunit.x, dunit.n),
-                                  world_vec(dperp.x, dperp.n), wup, slope_len * 0.5,
-                                  opt.footbridge_width_m * 0.5 * 0.7, 0.08, 0.40f, 0.42f, 0.45f);
+        int steps = std::max(2, static_cast<int>(std::ceil(std::fabs(rise) / 0.18)));
+        double tread = run / steps;  // horizontal run per step
+        double tw = hw * 0.86;
+        for (int k = 0; k < steps; ++k) {
+          double f1 = static_cast<double>(k + 1) / steps;
+          double tread_top = deck_top + rise * f1;
+          L2 c0 = end + dunit * (tread * (k + 0.5));
+          double thick = 0.24;
+          // Tread and riser.
+          scene.bridge_mesh.add_box(world(c0, tread_top - thick * 0.5), world_vec(dunit.x, dunit.n),
+                                    world_vec(dperp.x, dperp.n), wup, tread * 0.5, tw, thick * 0.5,
+                                    0.52f, 0.54f, 0.56f);
+          // Open railing on each side: handrail segment per step, and a post
+          // every second step down to the tread.
+          for (double sd : {-1.0, 1.0}) {
+            L2 cw = c0 + dperp * (sd * (tw + 0.05));
+            scene.bridge_mesh.add_box(world(cw, tread_top + 0.95), world_vec(dunit.x, dunit.n),
+                                      world_vec(dperp.x, dperp.n), wup, tread * 0.5 + 0.01, 0.035, 0.035,
+                                      0.30f, 0.32f, 0.35f);
+            if (k % 2 == 0) {
+              scene.bridge_mesh.add_box(world(cw, tread_top + 0.46), world_vec(dunit.x, dunit.n),
+                                        world_vec(dperp.x, dperp.n), wup, 0.03, 0.03, 0.46,
+                                        0.30f, 0.32f, 0.35f);
+            }
+          }
+        }
       }
-      // Count this bridge once on the nearest station.
-      for (auto& st : scene.stations) {
-        if (near_station(cs)) {
-          double d = std::fabs(line.project(proj.to_local(st.pos)).s - cs);
-          if (d < 40.0) st.footbridges += 1;
+      // Count this bridge once, on the nearest station within its reach.
+      {
+        int best_wi = -1;
+        double best_d = 1e30;
+        for (std::size_t si = 0; si < scene.stations.size(); ++si) {
+          double d = std::fabs(line.project(proj.to_local(scene.stations[si].pos)).s - cs);
+          if (d < best_d) { best_d = d; best_wi = (int)si; }
+        }
+        if (best_wi >= 0 && best_d <= opt.footbridge_reach_m + half_span) {
+          scene.stations[best_wi].footbridges += 1;
+          scene.stations[best_wi].footbridge_world.push_back(world(cp, deck_top));
         }
       }
       std::string note = "footbridge way " + std::to_string(r.id) + " at s=" +

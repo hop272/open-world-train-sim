@@ -63,8 +63,17 @@ export XDG_RUNTIME_DIR="$ROOT/run"
 export VK_ICD_FILENAMES="$ROOT/lvp_icd.json"
 export VK_DRIVER_FILES="$ROOT/lvp_icd.json"
 export LIBGL_ALWAYS_SOFTWARE=1
-DISP=":$(( 100 + ($$ % 500) ))"
-rm -f "/tmp/.X11-unix/X${DISP#:}" "/tmp/.X${DISP#:}-lock" 2>/dev/null || true
+# Pick a display number whose lock file and socket are free (other users on
+# the machine may hold /tmp/.X*-lock on low display numbers).
+DISP=""
+for _ in $(seq 1 60); do
+    CAND=$(( 2000 + (RANDOM % 9000) ))
+    if [ ! -e "/tmp/.X${CAND}-lock" ] && [ ! -e "/tmp/.X11-unix/X${CAND}" ]; then
+        DISP=":$CAND"
+        break
+    fi
+done
+[ -z "$DISP" ] && DISP=":$(( 100 + ($$ % 500) ))"
 "$ROOT/bin/Xvfb" "$DISP" -screen 0 1280x720x24 -ac > "$ROOT/xvfb.log" 2>&1 &
 XVFB_PID=$!
 for _ in $(seq 1 50); do [ -S "/tmp/.X11-unix/X${DISP#:}" ] && break; sleep 0.1; done

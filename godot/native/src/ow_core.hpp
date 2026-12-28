@@ -43,9 +43,9 @@ struct WorldConfig {
     double ground_half = 420;  // metres each side of the route for the ground mesh
     double track_half = 330;   // metres each side of the route for loaded track
     // Ground rules (general, no place data):
-    double flat_half = 4.0;        // flat formation strip each side of every centre line
+    double flat_half = 2.6;        // flat formation strip each side of every centre line (ballast toe)
     double side_slope = 2.5;       // 1 : 2.5 side slope (run per unit rise)
-    double slope_width_cap = 220;  // widest graded side slope in metres
+    double slope_width_cap = 220;  // widest graded side slope in metres (kept for config compatibility)
     double ground_cell = 4.0;      // ground grid step along the route and in the outer band (metres)
     double ground_fine_cell = 2.0; // ground grid step across the route in the fine band near the tracks
     double ground_fine_half = 100.0; // half width of the fine band each side of the route (metres)
@@ -70,6 +70,9 @@ struct WorldStats {
     double route_len = 0, track_len = 0, ground_tris = 0, track_tris = 0;
     double dem_min = 0, dem_max = 0, rails_min = 0, rails_max = 0;
     double cut_max = 0, fill_max = 0;
+    double ground_slope_max = 0;   // steepest emitted ground triangle (rise / run)
+    double ground_slope_s = 0, ground_slope_t = 0;
+    int ground_quads_skipped = 0;  // folded quads skipped inside curves
     // Lineside (level crossings, stations) from the lineside builder.
     int crossings = 0, stations = 0, platforms = 0, footbridges = 0, subways = 0;
     int crossing_tracks_max = 0, crossing_tracks_sum = 0, crossings_joined = 0;
@@ -114,7 +117,7 @@ public:
     bool route_frame(double s, Vec2 &p, Vec2 &dir, Vec2 &lat_dir) const;
     Vec3 rail_point(double s, double lateral, double above_rail) const;
     double natural_height(double x, double z) const;
-    double ground_height(double x, double z) const;
+    double ground_height(double x, double z) const; // built grid, bilinear (equals the rendered terrain)
     double ground_rule(double x, double z) const;
 
     struct Impl;

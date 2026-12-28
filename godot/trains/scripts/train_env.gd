@@ -118,7 +118,7 @@ static func install(parent: Node3D) -> Dictionary:
 	sky_mat.sky_top_color = Color(0.14, 0.30, 0.62)
 	sky_mat.sky_horizon_color = Color(0.72, 0.80, 0.89)
 	sky_mat.sky_curve = 0.11
-	sky_mat.ground_bottom_color = Color(0.14, 0.15, 0.12)
+	sky_mat.ground_bottom_color = Color(0.34, 0.37, 0.32)
 	sky_mat.ground_horizon_color = Color(0.66, 0.71, 0.74)
 	sky_mat.sun_angle_max = 14.0
 	sky_mat.sun_curve = 0.08
@@ -130,8 +130,9 @@ static func install(parent: Node3D) -> Dictionary:
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_sky_contribution = 1.0
-	env.ambient_light_energy = 1.0
+	env.ambient_light_color = Color(0.58, 0.63, 0.70)
+	env.ambient_light_sky_contribution = 0.6
+	env.ambient_light_energy = 1.25
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
 	env.tonemap_exposure = 1.05
@@ -182,4 +183,14 @@ static func install(parent: Node3D) -> Dictionary:
 	sun.shadow_opacity = 0.92
 	sun.light_angular_distance = 0.8
 	parent.add_child(sun)
-	return {"env": we, "sun": sun, "sky": sky}
+
+	# Soft fill from the opposite side so slopes and walls facing away from
+	# the sun keep their colour instead of going black-blue.
+	var fill := DirectionalLight3D.new()
+	fill.name = "FillLight"
+	fill.rotation_degrees = Vector3(-24.0, 128.0, 0.0)
+	fill.light_color = Color(0.82, 0.88, 0.98)
+	fill.light_energy = 0.32
+	fill.shadow_enabled = false
+	parent.add_child(fill)
+	return {"env": we, "sun": sun, "sky": sky, "fill": fill}

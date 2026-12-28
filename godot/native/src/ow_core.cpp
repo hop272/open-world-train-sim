@@ -211,6 +211,25 @@ struct World::Impl {
         lat = perp2(dir);
     }
 
+    // Nearest track: distance d (m) and formation level f (rail top - ballast depth).
+    void nearest_track(double x, double z, double *out_d, double *out_f) const {
+        double best = 1e30, by = 0;
+        for (const Track &tr : tracks) {
+            for (size_t i = 0; i + 1 < tr.pts.size(); ++i) {
+                V2 a = tr.pts[i], b = tr.pts[i + 1];
+                V2 ab = b - a;
+                double L2 = dot2(ab, ab);
+                double u = L2 > 1e-12 ? clampd(dot2(V2{x - a.x, z - a.z}, ab) / L2, 0.0, 1.0) : 0.0;
+                V2 q = a + ab * u;
+                double dx = x - q.x, dz = z - q.z;
+                double d2 = dx * dx + dz * dz;
+                if (d2 < best) { best = d2; by = tr.y[i] * (1 - u) + tr.y[i + 1] * u; }
+            }
+        }
+        if (out_d) *out_d = best < 1e29 ? std::sqrt(best) : 1e15;
+        if (out_f) *out_f = by - cfg->ballast_depth;
+    }
+
     double rail_level(double s) const {
         if (R.empty()) return 0;
         double f = (s - r_s0) / r_step;
@@ -948,36 +967,27 @@ double World::ground_height(double x, double z) const {
             int j = std::min(I.nt - 2, std::max(0, (int)(it - I.tcols.begin()) - 1));
             double ut = (t - I.tcols[j]) / (I.tcols[j + 1] - I.tcols[j]);
             auto H = [&](int a, int b) { return I.gh[(size_t)a * I.nt + b]; };
-            return (H(i, j) * (1 - ut) + H(i, j + 1) * ut) * (1 - us) + (H(i + 1, j) * (1 - ut) + H(i + 1, j + 1) * ut) * us;
+            // Interpolate on the same triangles the ground mesh uses (quad split
+            // along the diagonal a(i,j) - c(i+1,j+1)), so anything placed on
+            // ground_height() sits exactly on the rendered terrain.
+            if (us >= ut) return H(i, j) + (H(i + 1, j) - H(i, j)) * us + (H(i + 1, j + 1) - H(i + 1, j)) * ut;
+            return H(i, j) + (H(i + 1, j + 1) - H(i, j + 1)) * us + (H(i, j + 1) - H(i, j)) * ut;
         }
     }
     return ground_rule(x, z);
 }
 
 double World::ground_rule(double x, double z) const {
+    // Point rule (the mesh applies the same rule along each lateral profile so
+    // steep DEM slopes are graded back to 1 : side_slope from the ballast toe).
     const Impl &I = *impl_;
     const WorldConfig &cfg = this->cfg;
     double natural = I.dem_at_xy(x, z);
     if (I.tracks.empty()) return natural;
-    // The nearest track sets the formation under and beside the line.
-    double best = 1e30, by = 0;
-    for (const Track &tr : I.tracks) {
-        for (size_t i = 0; i + 1 < tr.pts.size(); ++i) {
-            V2 a = tr.pts[i], b = tr.pts[i + 1];
-            V2 ab = b - a;
-            double L2 = dot2(ab, ab);
-            double u = L2 > 1e-12 ? clampd(dot2(V2{x - a.x, z - a.z}, ab) / L2, 0.0, 1.0) : 0.0;
-            V2 q = a + ab * u;
-            double dx = x - q.x, dz = z - q.z;
-            double d2 = dx * dx + dz * dz;
-            if (d2 < best) { best = d2; by = tr.y[i] * (1 - u) + tr.y[i + 1] * u; }
-        }
-    }
-    double d = std::sqrt(best);
-    double f = by - cfg.ballast_depth;
-    if (d <= cfg.flat_half) return f; // flat formation strip: always below the ballast
-    double w = std::min(d - cfg.flat_half, cfg.slope_width_cap);
-    double rise = w / cfg.side_slope; // 1 : 2.5 side slope, never steeper, capped in width
+    double d = 0, f = 0;
+    I.nearest_track(x, z, &d, &f);
+    if (d <= cfg.flat_half) return f; // flat formation strip under the ballast
+    double rise = (d - cfg.flat_half) / cfg.side_slope; // 1 : 2.5 from the ballast toe, no shelf
     return clampd(natural, f - rise, f + rise);
 }
 
@@ -1012,21 +1022,73 @@ void World::build_ground() {
     I.gn.assign((size_t)I.ns * I.nt, 0.0);
     std::vector<double> wx((size_t)I.ns * I.nt), wz((size_t)I.ns * I.nt);
     double cut_max = 0, fill_max = 0;
+    // Terrain rule (general, no place data):
+    //  * flat formation at f = rail top - ballast depth from every track centre to the ballast toe;
+    //  * outside the toe the ground is the real DEM, limited so that it never rises or falls
+    //    faster than 1 : side_slope (1 : 2.5) along the lateral profile. Steep DEM banks are cut
+    //    back to a 1 : 2.5 slope and the slope blends back to the DEM where the DEM is gentler.
+    //  * a hard cap from the nearest track stops the lateral grid from exceeding 1 : 2.5 where
+    //    tracks are not parallel to the grid.
+    std::vector<double> row(static_cast<size_t>(I.nt));
+    std::vector<char> flat(static_cast<size_t>(I.nt));
+    std::vector<double> drow(static_cast<size_t>(I.nt)), frow(static_cast<size_t>(I.nt));
     for (int i = 0; i < I.ns; ++i) {
         double s = s0 + i * cell;
         V2 rp, dir, lat;
         I.route_frame(s, rp, dir, lat);
+        bool any_flat = false;
         for (int j = 0; j < I.nt; ++j) {
             double t = I.tcols[j];
             double x = rp.x + lat.x * t, z = rp.z + lat.z * t;
             size_t id = (size_t)i * I.nt + j;
             wx[id] = x; wz[id] = z;
             double nat = I.dem_at_xy(x, z);
-            double g = ground_rule(x, z);
             I.gn[id] = nat;
-            I.gh[id] = g;
-            cut_max = std::max(cut_max, nat - g);
-            fill_max = std::max(fill_max, g - nat);
+            double d = 0, f = 0;
+            I.nearest_track(x, z, &d, &f);
+            drow[j] = d; frow[j] = f;
+            if (d <= cfg.flat_half) {
+                flat[j] = 1; any_flat = true; row[j] = f;
+            } else {
+                flat[j] = 0; row[j] = nat;
+            }
+        }
+        if (!any_flat) {
+            for (int j = 0; j < I.nt; ++j) {
+                double rise = (drow[j] - cfg.flat_half) / cfg.side_slope;
+                row[j] = clampd(row[j], frow[j] - rise, frow[j] + rise);
+            }
+        } else {
+            // Sweeps use the true world distance between neighbouring columns, so the
+            // 1 : side_slope limit holds in metres even where rows converge on a curve.
+            for (int round = 0; round < 4; ++round) {
+                for (int j = 1; j < I.nt; ++j) {
+                    if (flat[j]) continue;
+                    size_t id = (size_t)i * I.nt + j, idp = id - 1;
+                    double ds = std::sqrt((wx[id] - wx[idp]) * (wx[id] - wx[idp]) +
+                                          (wz[id] - wz[idp]) * (wz[id] - wz[idp])) / cfg.side_slope;
+                    row[j] = clampd(row[j], row[j - 1] - ds, row[j - 1] + ds);
+                }
+                for (int j = I.nt - 2; j >= 0; --j) {
+                    if (flat[j]) continue;
+                    size_t id = (size_t)i * I.nt + j, idn = id + 1;
+                    double ds = std::sqrt((wx[idn] - wx[id]) * (wx[idn] - wx[id]) +
+                                          (wz[idn] - wz[id]) * (wz[idn] - wz[id])) / cfg.side_slope;
+                    row[j] = clampd(row[j], row[j + 1] - ds, row[j + 1] + ds);
+                }
+            }
+            for (int j = 0; j < I.nt; ++j) {
+                if (flat[j]) continue;
+                double rise = (drow[j] - cfg.flat_half) / cfg.side_slope;
+                row[j] = clampd(row[j], frow[j] - rise, frow[j] + rise);
+            }
+        }
+        for (int j = 0; j < I.nt; ++j) {
+            size_t id = (size_t)i * I.nt + j;
+            double nat = I.gn[id];
+            I.gh[id] = row[j];
+            cut_max = std::max(cut_max, nat - row[j]);
+            fill_max = std::max(fill_max, row[j] - nat);
         }
     }
     stats.cut_max = cut_max; stats.fill_max = fill_max;
@@ -1043,6 +1105,22 @@ void World::build_ground() {
         return norm3(Vec3{0, 1, 0} - slope);
     };
 
+    // Fold guard: where a route-aligned lateral row folds over itself on the inside of a curve
+    // (columns cross), skip the folded quads so the terrain has no overlapping sheets.
+    auto quad_area = [&](int i, int j) {
+        size_t id00 = (size_t)i * I.nt + j, id10 = (size_t)(i + 1) * I.nt + j,
+               id01 = (size_t)i * I.nt + j + 1;
+        double ax = wx[id10] - wx[id00], az = wz[id10] - wz[id00];
+        double bx = wx[id01] - wx[id00], bz = wz[id01] - wz[id00];
+        return ax * bz - az * bx;
+    };
+    double ref_sign = quad_area(I.ns / 2, I.nt / 2) >= 0 ? 1.0 : -1.0;
+    auto quad_ok = [&](int i, int j) {
+        double ar = quad_area(i, j) * ref_sign;
+        double nominal = I.g_ds * (I.tcols[j + 1] - I.tcols[j]);
+        return ar > 0.08 * nominal;
+    };
+
     // top surface
     std::vector<uint32_t> top_id((size_t)I.ns * I.nt);
     for (int i = 0; i < I.ns; ++i) {
@@ -1053,14 +1131,79 @@ void World::build_ground() {
             ground.add_vertex(V3(wx[id], I.gh[id], wz[id]), n, (float)(wx[id] / 7.0), (float)(wz[id] / 7.0));
         }
     }
+    double slope_max = 0;
+    int skipped = 0;
+    auto tri_slope = [&](size_t ia, size_t ib, size_t ic, int i, int j) {
+        double hx = wx[ib] - wx[ia], hz = wz[ib] - wz[ia], hy = I.gh[ib] - I.gh[ia];
+        double gx = wx[ic] - wx[ia], gz = wz[ic] - wz[ia], gy = I.gh[ic] - I.gh[ia];
+        double nx = hy * gz - hz * gy, nz = hx * gy - hy * gx, ny = hx * gz - hz * gx;
+        if (std::fabs(ny) < 1e-9) return;
+        double sl = std::sqrt(nx * nx + nz * nz) / std::fabs(ny);
+        if (sl > slope_max) {
+            slope_max = sl;
+            stats.ground_slope_s = I.g_s0 + i * I.g_ds;
+            stats.ground_slope_t = I.tcols[j];
+        }
+    };
     for (int i = 0; i + 1 < I.ns; ++i) {
         for (int j = 0; j + 1 < I.nt; ++j) {
+            if (!quad_ok(i, j)) { ++skipped; continue; }  // folded / collapsed inside a curve
             uint32_t a = top_id[(size_t)i * I.nt + j], b = top_id[(size_t)(i + 1) * I.nt + j];
             uint32_t c = top_id[(size_t)(i + 1) * I.nt + j + 1], d = top_id[(size_t)i * I.nt + j + 1];
             // Godot front faces wind clockwise: a,b,c,d is up-facing for this grid orientation.
             ground.add_tri(a, c, b);
             ground.add_tri(a, d, c);
+            tri_slope((size_t)i * I.nt + j, (size_t)(i + 1) * I.nt + j + 1, (size_t)(i + 1) * I.nt + j, i, j);
+            tri_slope((size_t)i * I.nt + j, (size_t)i * I.nt + j + 1, (size_t)(i + 1) * I.nt + j + 1, i, j);
         }
+    }
+    stats.ground_slope_max = slope_max;
+    stats.ground_quads_skipped = skipped;
+    stats.ground_slope_max = slope_max;
+    stats.ground_quads_skipped = skipped;
+    if (getenv("OW_GROUND_AUDIT")) {
+        double x0 = 1e30, x1 = -1e30, z0 = 1e30, z1 = -1e30;
+        for (size_t k = 0; k < wx.size(); ++k) { x0 = std::min(x0, wx[k]); x1 = std::max(x1, wx[k]); z0 = std::min(z0, wz[k]); z1 = std::max(z1, wz[k]); }
+        const double cs = 2.0;
+        int nx = (int)((x1 - x0) / cs) + 2, nz = (int)((z1 - z0) / cs) + 2;
+        std::vector<unsigned char> cov((size_t)nx * nz, 0);
+        auto mark = [&](double x, double z) {
+            int ix = (int)((x - x0) / cs), iz = (int)((z - z0) / cs);
+            for (int a = -1; a <= 1; ++a) for (int b = -1; b <= 1; ++b) {
+                int cx = ix + a, cz = iz + b;
+                if (cx >= 0 && cx < nx && cz >= 0 && cz < nz) cov[(size_t)cx * nz + cz] = 1;
+            }
+        };
+        auto covered = [&](double x, double z) {
+            int ix = (int)((x - x0) / cs), iz = (int)((z - z0) / cs);
+            if (ix < 0 || ix >= nx || iz < 0 || iz >= nz) return false;
+            return cov[(size_t)ix * nz + iz] != 0;
+        };
+        for (int i = 0; i + 1 < I.ns; ++i) for (int j = 0; j + 1 < I.nt; ++j) {
+            if (!quad_ok(i, j)) continue;
+            size_t a = (size_t)i * I.nt + j, b = (size_t)(i + 1) * I.nt + j, c = (size_t)(i + 1) * I.nt + j + 1, d = (size_t)i * I.nt + j + 1;
+            for (size_t k : {a, b, c, d}) mark(wx[k], wz[k]);
+            mark(0.5 * (wx[a] + wx[c]), 0.5 * (wz[a] + wz[c]));
+            mark(0.5 * (wx[b] + wx[d]), 0.5 * (wz[b] + wz[d]));
+        }
+        int holes = 0;
+        double hx0 = 1e30, hx1 = -1e30, hz0 = 1e30, hz1 = -1e30;
+        for (int i = 0; i + 1 < I.ns; ++i) for (int j = 0; j + 1 < I.nt; ++j) {
+            if (quad_ok(i, j)) continue;
+            size_t a = (size_t)i * I.nt + j, b = (size_t)(i + 1) * I.nt + j, c = (size_t)(i + 1) * I.nt + j + 1, d = (size_t)i * I.nt + j + 1;
+            double cxm = 0.25 * (wx[a] + wx[b] + wx[c] + wx[d]), czm = 0.25 * (wz[a] + wz[b] + wz[c] + wz[d]);
+            bool covd = covered(cxm, czm) || covered(wx[a], wz[a]) || covered(wx[b], wz[b]) || covered(wx[c], wz[c]) || covered(wx[d], wz[d]) ||
+                        covered(0.5 * (wx[a] + wx[c]), 0.5 * (wz[a] + wz[c]));
+            if (!covd) {
+                ++holes;
+                hx0 = std::min(hx0, cxm); hx1 = std::max(hx1, cxm);
+                hz0 = std::min(hz0, czm); hz1 = std::max(hz1, czm);
+                if (holes <= 12)
+                    printf("AUDIT hole quad i=%d s=%.0f t0=%.1f t1=%.1f at (%.1f, %.1f, y=%.1f)\n", i, I.g_s0 + i * I.g_ds,
+                           I.tcols[j], I.tcols[j + 1], cxm, czm, 0.25 * (I.gh[a] + I.gh[b] + I.gh[c] + I.gh[d]));
+            }
+        }
+        printf("AUDIT skipped=%d uncovered=%d bbox x %.0f..%.0f z %.0f..%.0f\n", skipped, holes, hx0, hx1, hz0, hz1);
     }
     // underside at natural ground minus a few metres, following the real terrain
     std::vector<uint32_t> bot_id((size_t)I.ns * I.nt);
@@ -1073,6 +1216,7 @@ void World::build_ground() {
     }
     for (int i = 0; i + 1 < I.ns; ++i) {
         for (int j = 0; j + 1 < I.nt; ++j) {
+            if (!quad_ok(i, j)) continue;
             uint32_t a = bot_id[(size_t)i * I.nt + j], b = bot_id[(size_t)(i + 1) * I.nt + j];
             uint32_t c = bot_id[(size_t)(i + 1) * I.nt + j + 1], d = bot_id[(size_t)i * I.nt + j + 1];
             ground_shell.add_tri(a, c, b);
@@ -1323,10 +1467,27 @@ void World::build_lineside() {
         in.lon.push_back(lon);
         in.rail_y.push_back(I.R[i]);
     }
-    in.ground_fn = [&I](double lat, double lon) {
+    // Terrain height for the lineside meshes: the built ground grid (bilinear), so
+    // road approaches and footbridge steps sit on the rendered ground, not on raw DEM.
+    in.ground_fn = [this, &I](double lat, double lon) {
         V2 p = I.to_local(lat, lon);
-        return I.dem_at_xy(p.x, p.z);
+        return ground_height(p.x, p.z);
     };
+    // Every track in the corridor, with its rail-top heights, so platforms of
+    // other tracks can be built at their real height and offset from their own track.
+    for (const Track &tr : I.tracks) {
+        if (tr.pts.size() < 2) continue;
+        owx::CorridorRail cr;
+        cr.id = (tr.raw_edge >= 0 && tr.raw_edge < (int)I.raw.size()) ? I.raw[tr.raw_edge].way_id : 0;
+        for (size_t k = 0; k < tr.pts.size(); ++k) {
+            double glat = 0, glon = 0;
+            I.to_geo(tr.pts[k].x, tr.pts[k].z, glat, glon);
+            cr.lat.push_back(glat);
+            cr.lon.push_back(glon);
+            cr.rail_y.push_back(tr.y[k]);
+        }
+        in.rails.push_back(std::move(cr));
+    }
     owx::Output out;
     if (!owx::build(in, out)) {
         lineside_note = out.error.empty() ? "lineside build failed" : out.error;
