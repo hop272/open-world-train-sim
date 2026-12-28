@@ -1,0 +1,9 @@
+[configuration]
+
+entry_symbol = "ow_library_init"
+compatibility_minimum = "4.4"
+reloadable = false
+
+[libraries]
+
+linux.x86_64 = "res://bin/libow_lineside.so"

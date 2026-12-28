@@ -463,10 +463,15 @@ void ptrcall_func(void* userdata, GDExtensionClassInstancePtr, const GDExtension
 
 GDExtensionObjectPtr create_instance(void*, GDExtensionBool) {
   SName parent("RefCounted");
-  return g.construct_object(parent.ptr());
+  GDExtensionObjectPtr obj = g.construct_object(parent.ptr());
+  auto* self = new int(1);
+  g.object_set_instance(obj, g_class_name_ptr(), self);
+  return obj;
 }
 
-void free_instance(void*, GDExtensionClassInstancePtr) {}
+void free_instance(void*, GDExtensionClassInstancePtr p_instance) {
+  delete static_cast<int*>(p_instance);
+}
 
 void register_method(const char* name, int id, std::initializer_list<ArgSpec> args) {
   SName sname(name);
