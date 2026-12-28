@@ -54,6 +54,26 @@ pub(crate) enum HudField {
 #[derive(Component)]
 pub(crate) struct MapTrainMarker;
 
+/// One piece of the route line drawn on the mini map. The line is rebuilt
+/// when the track geometry changes, for example when Open World adds a new
+/// stretch while the train is moving.
+#[derive(Component)]
+pub(crate) struct MapLinePart;
+
+#[derive(Component)]
+pub(crate) struct MapCanvas;
+
+/// Mini map projection state and the UI entities needed to rebuild its route
+/// line when the track grows. Bundled to keep the HUD system within the
+/// parameter limit.
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct MiniMapRefs<'w, 's> {
+    geom: ResMut<'w, MiniMapGeom>,
+    commands: Commands<'w, 's>,
+    canvas: Query<'w, 's, Entity, With<MapCanvas>>,
+    line_parts: Query<'w, 's, Entity, With<MapLinePart>>,
+}
+
 #[derive(Component)]
 pub(crate) struct CompassNeedle;
 
@@ -109,7 +129,10 @@ const MAP_H: f32 = 112.0;
 
 /// Mini map projection from real route X/Z into map pixels. North is +Z and
 /// up on the map; +X is to the left (west), which keeps left curves left.
-#[derive(Resource, Debug, Clone)]
+/// The bounds and scale come from the track as it is now. They are rebuilt
+/// when the track grows, so the map never keeps a projection from an older,
+/// shorter track.
+#[derive(Resource, Debug, Clone, PartialEq)]
 pub struct MiniMapGeom {
     min_x: f32,
     max_x: f32,
@@ -228,15 +251,60 @@ pub fn hud_input(keys: Res<ButtonInput<KeyCode>>, time: Res<Time>, mut hud: ResM
     }
 }
 
-pub fn setup_hud(mut commands: Commands, track: Res<TrackPath>) {
-    let geom = MiniMapGeom::from_track(&track, MAP_W, MAP_H);
-    let points: Vec<(f32, f32)> = (0..=160)
+/// Draw the route line for the current track into a mini map canvas.
+fn spawn_route_line(canvas: &mut ChildSpawnerCommands, track: &TrackPath, geom: &MiniMapGeom) {
+    let count = 160usize;
+    let points: Vec<(f32, f32)> = (0..=count)
         .map(|i| {
-            let s = track.length * i as f32 / 160.0;
+            let s = track.length * i as f32 / count as f32;
             let p = track.sample(s).position;
             geom.project(p.x, p.z)
         })
         .collect();
+    for pair in points.windows(2) {
+        let (x0, y0) = pair[0];
+        let (x1, y1) = pair[1];
+        let dx = x1 - x0;
+        let dy = y1 - y0;
+        let len = (dx * dx + dy * dy).sqrt();
+        if len < 0.2 {
+            continue;
+        }
+        let mx = (x0 + x1) * 0.5;
+        let my = (y0 + y1) * 0.5;
+        let rotation = Rot2::radians(dy.atan2(dx));
+        // Thin dark underlay keeps the line readable on snow.
+        canvas.spawn((
+            MapLinePart,
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(mx - len * 0.5),
+                top: px(my - 1.4),
+                width: px(len),
+                height: px(2.8),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.45)),
+            UiTransform::from_rotation(rotation),
+        ));
+        canvas.spawn((
+            MapLinePart,
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(mx - len * 0.5),
+                top: px(my - 0.7),
+                width: px(len),
+                height: px(1.4),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.95, 0.95, 0.95, 0.9)),
+            UiTransform::from_rotation(rotation),
+        ));
+    }
+}
+
+pub fn setup_hud(mut commands: Commands, track: Res<TrackPath>) {
+    let geom = MiniMapGeom::from_track(&track, MAP_W, MAP_H);
 
     // One small text column, top left, no background panel.
     commands
@@ -394,52 +462,18 @@ pub fn setup_hud(mut commands: Commands, track: Res<TrackPath>) {
                     });
                 });
             panel
-                .spawn(Node {
-                    width: px(MAP_W),
-                    height: px(MAP_H),
-                    position_type: PositionType::Relative,
-                    overflow: Overflow::clip(),
-                    ..default()
-                })
+                .spawn((
+                    MapCanvas,
+                    Node {
+                        width: px(MAP_W),
+                        height: px(MAP_H),
+                        position_type: PositionType::Relative,
+                        overflow: Overflow::clip(),
+                        ..default()
+                    },
+                ))
                 .with_children(|canvas| {
-                    for pair in points.windows(2) {
-                        let (x0, y0) = pair[0];
-                        let (x1, y1) = pair[1];
-                        let dx = x1 - x0;
-                        let dy = y1 - y0;
-                        let len = (dx * dx + dy * dy).sqrt();
-                        if len < 0.2 {
-                            continue;
-                        }
-                        let mx = (x0 + x1) * 0.5;
-                        let my = (y0 + y1) * 0.5;
-                        let rotation = Rot2::radians(dy.atan2(dx));
-                        // Thin dark underlay keeps the line readable on snow.
-                        canvas.spawn((
-                            Node {
-                                position_type: PositionType::Absolute,
-                                left: px(mx - len * 0.5),
-                                top: px(my - 1.4),
-                                width: px(len),
-                                height: px(2.8),
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.45)),
-                            UiTransform::from_rotation(rotation),
-                        ));
-                        canvas.spawn((
-                            Node {
-                                position_type: PositionType::Absolute,
-                                left: px(mx - len * 0.5),
-                                top: px(my - 0.7),
-                                width: px(len),
-                                height: px(1.4),
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgba(0.95, 0.95, 0.95, 0.9)),
-                            UiTransform::from_rotation(rotation),
-                        ));
-                    }
+                    spawn_route_line(canvas, &track, &geom);
                     canvas.spawn((
                         MapTrainMarker,
                         Node {
@@ -476,7 +510,7 @@ pub fn update_hud(
     aws: Res<AwsState>,
     _clock: Res<SessionClock>,
     hud: Res<HudState>,
-    geom: Res<MiniMapGeom>,
+    mut map: MiniMapRefs,
     hidden: Res<UiHidden>,
     paused: Res<crate::settings::Paused>,
     ow: OpenWorldClock,
@@ -660,7 +694,26 @@ pub fn update_hud(
         (bearing.round() as u32) % 360,
         compass_dirs[compass_index]
     );
-    let (map_x, map_y) = geom.project(loco_sample.position.x, loco_sample.position.z);
+    // Rebuild the mini map projection and route line when the track has
+    // grown (Open World adds new stretches as the train drives on). Without
+    // this the map keeps the bounds and scale of the start stretch, and the
+    // train marker leaves the map once the train reaches the new stretch.
+    let fresh = MiniMapGeom::from_track(&track, MAP_W, MAP_H);
+    if fresh != *map.geom {
+        *map.geom = fresh;
+        for entity in &map.line_parts {
+            map.commands.entity(entity).despawn();
+        }
+        if let Ok(canvas) = map.canvas.single() {
+            let geom_now = map.geom.clone();
+            map.commands.entity(canvas).with_children(|canvas| {
+                spawn_route_line(canvas, &track, &geom_now);
+            });
+        }
+    }
+    let (map_x, map_y) = map
+        .geom
+        .project(loco_sample.position.x, loco_sample.position.z);
     for mut node in &mut marker {
         node.left = px(map_x - 3.5);
         node.top = px(map_y - 3.5);
@@ -825,5 +878,56 @@ pub fn toggle_ui_hidden(
 ) {
     if *state.get() == crate::settings::AppState::Playing && keys.just_pressed(KeyCode::F12) {
         hidden.0 = !hidden.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::route::TrackPath;
+
+    fn straight_track(len: f32) -> TrackPath {
+        TrackPath::from_parts(
+            "test".to_string(),
+            String::new(),
+            vec![("line".to_string(), len, 0.0, 0.0)],
+        )
+        .expect("track")
+    }
+
+    #[test]
+    fn minimap_projection_follows_a_growing_track() {
+        // Open World starts with a short built stretch and adds more while
+        // the train moves. A projection made from the old track puts a point
+        // on the new stretch outside the map; a fresh projection keeps every
+        // point on the current track inside the map.
+        let start = straight_track(4500.0);
+        let grown = straight_track(8500.0);
+        let old_geom = MiniMapGeom::from_track(&start, MAP_W, MAP_H);
+        let new_geom = MiniMapGeom::from_track(&grown, MAP_W, MAP_H);
+        let p = grown.sample(6500.0).position;
+        let (old_x, old_y) = old_geom.project(p.x, p.z);
+        assert!(
+            old_x < 0.0 || old_x > MAP_W || old_y < 0.0 || old_y > MAP_H,
+            "stale map projection must put the new stretch off the map: {old_x}, {old_y}"
+        );
+        for s in [0.0, 2250.0, 4500.0, 6500.0, 8500.0] {
+            let q = grown.sample(s).position;
+            let (x, y) = new_geom.project(q.x, q.z);
+            assert!(
+                (0.0..=MAP_W).contains(&x) && (0.0..=MAP_H).contains(&y),
+                "fresh map projection must keep s {s} inside the map: {x}, {y}"
+            );
+        }
+        assert!(
+            new_geom.project(
+                grown.sample(1000.0).position.x,
+                grown.sample(1000.0).position.z
+            ) != new_geom.project(
+                grown.sample(6000.0).position.x,
+                grown.sample(6000.0).position.z
+            ),
+            "the train marker must move as the train moves"
+        );
     }
 }
