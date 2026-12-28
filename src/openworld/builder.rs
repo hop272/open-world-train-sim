@@ -15714,6 +15714,7 @@ mod tests {
             cutting: false,
             embankment: false,
             crossing: None,
+            skip_span_carve: false,
         };
         let roads = [road];
         let half = clearance::clearance_half_width();
