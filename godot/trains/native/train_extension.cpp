@@ -239,7 +239,7 @@ public:
             OmniLight3D* light = memnew(OmniLight3D);
             light->set_position(v3(lt.pos));
             light->set_color(Color(lt.r, lt.g, lt.b));
-            light->set_param(Light3D::PARAM_ENERGY, (double)(lt.intensity / 140.0));
+            light->set_param(Light3D::PARAM_ENERGY, (double)(lt.intensity / 620.0));
             light->set_param(Light3D::PARAM_RANGE, (double)lt.range);
             light->set_param(Light3D::PARAM_ATTENUATION, 1.1);
             light->set_shadow(false);

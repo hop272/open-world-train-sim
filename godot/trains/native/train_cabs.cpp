@@ -88,13 +88,18 @@ CabData build_cab(const std::string& id) {
         float roughness = m.roughness;
         float emissive = m.emissive;
         float opacity = m.opacity;
+        float cr = m.r, cg = m.g, cb = m.b;
         if (m.unlit) emissive = std::max(emissive, 0.25f);
         if (opacity < 0.99f) {
             // Glass: clear, glossy, alpha blended.
             metallic = 0.0f;
             roughness = std::min(roughness, 0.08f);
+            opacity = std::min(opacity, 0.10f);
+            cr = std::min(cr, 0.35f) * 0.8f;
+            cg = std::min(cg, 0.45f) * 0.8f;
+            cb = std::min(cb, 0.50f) * 0.8f;
         }
-        matmap[i] = mb.mat(m.name, m.r, m.g, m.b, metallic, roughness, emissive, opacity, m.unlit);
+        matmap[i] = mb.mat(m.name, cr, cg, cb, metallic, roughness, emissive, opacity, m.unlit);
     }
     auto mat_for = [&](const char* name) -> int {
         for (int i = 0; i < def->mat_count; i++) {
@@ -115,7 +120,22 @@ CabData build_cab(const std::string& id) {
         }
         V3 size(p.size[0], p.size[1], p.size[2]);
         const char* mesh = p.mesh;
-        if (std::strcmp(mesh, "box") == 0) {
+        bool glass_box = false;
+        for (int mi = 0; mi < def->mat_count; mi++) {
+            if (std::strcmp(def->mats[mi].name, p.material) == 0 && def->mats[mi].opacity < 0.5f) glass_box = true;
+        }
+        if (std::strcmp(mesh, "box") == 0 && glass_box) {
+            // Thin glass: one flat pane instead of a solid box, so it reads as
+            // a single clear sheet from inside the cab.
+            V3 h = size * 0.5f;
+            if (size.x <= size.y && size.x <= size.z) {
+                mb.quad_flat(m, pos + B.apply(V3(0, -h.y, -h.z)), pos + B.apply(V3(0, -h.y, h.z)), pos + B.apply(V3(0, h.y, h.z)), pos + B.apply(V3(0, h.y, -h.z)), B.apply(V3(1, 0, 0)));
+            } else if (size.z <= size.x && size.z <= size.y) {
+                mb.quad_flat(m, pos + B.apply(V3(-h.x, -h.y, 0)), pos + B.apply(V3(h.x, -h.y, 0)), pos + B.apply(V3(h.x, h.y, 0)), pos + B.apply(V3(-h.x, h.y, 0)), B.apply(V3(0, 0, 1)));
+            } else {
+                mb.quad_flat(m, pos + B.apply(V3(-h.x, 0, -h.z)), pos + B.apply(V3(h.x, 0, -h.z)), pos + B.apply(V3(h.x, 0, h.z)), pos + B.apply(V3(-h.x, 0, h.z)), B.apply(V3(0, 1, 0)));
+            }
+        } else if (std::strcmp(mesh, "box") == 0) {
             mb.box(pos, size, m, B);
         } else if (std::strcmp(mesh, "beam") == 0) {
             V3 to(p.to[0], p.to[1], p.to[2]);
@@ -163,7 +183,7 @@ CabData build_cab(const std::string& id) {
                 mb.quad_flat(bgm, P(-1, -1, 0.001f), P(1, -1, 0.001f), P(1, 1, 0.001f), P(-1, 1, 0.001f), B.apply(V3(0, 0, 1)));
             }
             Basis LB = B.mul(rot_y(180.0f));
-            add_label(out.labels, p.text, pos + B.apply(V3(0, 0, -0.0015f)), LB, std::max(0.012f, size.y * 0.82f), p.text_color[0],
+            add_label(out.labels, p.text, pos + B.apply(V3(0, 0, -0.0015f)), LB, std::max(0.012f, size.y * 0.62f), p.text_color[0],
                       p.text_color[1], p.text_color[2], 0, 0, 0, 0.0f, 0.0f);
         } else if (std::strcmp(mesh, "side_window") == 0) {
             float hl = size.x * 0.5f, hh = size.y * 0.5f, slant = size.z;
@@ -263,7 +283,9 @@ CabData build_cab(const std::string& id) {
                 }
             }
         } else if (std::strcmp(mesh, "panel") == 0) {
-            mb.box(pos, V3(size.x > 0 ? size.x : 2.3f, size.y > 0 ? size.y : 0.46f, 0.02f), m, B);
+            // The panel face sits behind the dials, levers and labels.
+            V3 ppos = pos + B.apply(V3(0, 0, 0.034f));
+            mb.box(ppos, V3(size.x > 0 ? size.x : 2.3f, size.y > 0 ? size.y : 0.46f, 0.016f), m, B);
         }
         // "shell" and any unknown mesh names are ignored.
     }
@@ -296,7 +318,7 @@ CabData build_cab(const std::string& id) {
         }
         bool amber = std::strcmp(d.face_style, "amber") == 0;
         int face_m = amber ? mb.mat("dial_amber", 0.05f, 0.045f, 0.035f, 0.0f, 0.45f, 0.10f)
-                           : mb.mat("dial_face", 0.86f, 0.84f, 0.76f, 0.0f, 0.5f, 0.32f);
+                           : mb.mat("dial_face", 0.82f, 0.80f, 0.72f, 0.0f, 0.5f, 0.06f);
         int tick_m = amber ? mb.mat("dial_tick_amber", 1.0f, 0.72f, 0.25f, 0.0f, 0.4f, 0.7f)
                            : mb.mat("dial_tick", 0.06f, 0.06f, 0.06f, 0.0f, 0.5f, 0.0f);
         int needle_m = amber ? mb.mat("needle_amber", 1.0f, 0.72f, 0.20f, 0.0f, 0.4f, 0.85f)
@@ -306,10 +328,10 @@ CabData build_cab(const std::string& id) {
         {
             MeshBuilder fb;
             fb.cyl(V3(0, 0, 0), R * 0.99f, 0.004f, fb.mat("f", 0.5f, 0.5f, 0.5f, 0.0f, 0.5f), 2, 28);
-            mb.add_override(fb, face_m, B, pos + B.apply(V3(0, 0, 0.002f)));
+            mb.add_override(fb, face_m, B, pos + B.apply(V3(0, 0, -0.002f)));
         }
         // Rim
-        mb.torus(pos + B.apply(V3(0, 0, 0.004f)), R, std::max(0.004f, R * 0.07f), 360.0f, dark_rim, B, 28, 6);
+        mb.torus(pos + B.apply(V3(0, 0, -0.004f)), R, std::max(0.004f, R * 0.07f), 360.0f, dark_rim, B, 28, 6);
         // Tick marks around the upper arc.
         int major_n = std::max(2, (int)std::round((d.max - d.min) / std::max(1e-6f, d.major_step)));
         int minor_n = (int)std::round((d.max - d.min) / std::max(1e-6f, d.minor_step));
@@ -326,17 +348,17 @@ CabData build_cab(const std::string& id) {
             float w = is_major ? R * 0.075f : R * 0.04f;
             float len = r_out - r_in;
             V3 mid = dir * ((r_out + r_in) * 0.5f);
-            mb.box(pos + B.apply(mid + V3(0, 0, 0.008f)), V3(w, len, 0.004f), is_major ? tick_m : dark_rim, B.mul(rot_z(ang)));
+            mb.box(pos + B.apply(mid + V3(0, 0, -0.008f)), V3(w, len, 0.004f), is_major ? tick_m : dark_rim, B.mul(rot_z(ang)));
         }
         // Labels around the dial.
         if (d.label[0]) {
-            add_label(out.labels, d.label, pos + B.apply(V3(0, -R * 1.32f, 0.012f)), B.mul(rot_y(180.0f)), R * 0.24f, 0.9f, 0.9f, 0.85f, 0, 0, 0, 0, 0);
+            add_label(out.labels, d.label, pos + B.apply(V3(0, -R * 1.32f, -0.012f)), B.mul(rot_y(180.0f)), R * 0.24f, 0.9f, 0.9f, 0.85f, 0, 0, 0, 0.0f, 5.0f);
         }
         if (d.label_left[0]) {
-            add_label(out.labels, d.label_left, pos + B.apply(V3(-R * 1.05f, -R * 1.05f, 0.012f)), B.mul(rot_y(180.0f)), R * 0.22f, 0.9f, 0.9f, 0.85f, 0, 0, 0, 0, 0);
+            add_label(out.labels, d.label_left, pos + B.apply(V3(-R * 1.05f, -R * 1.05f, -0.012f)), B.mul(rot_y(180.0f)), R * 0.22f, 0.9f, 0.9f, 0.85f, 0, 0, 0, 0.0f, 5.0f);
         }
         if (d.label_right[0]) {
-            add_label(out.labels, d.label_right, pos + B.apply(V3(R * 1.05f, -R * 1.05f, 0.012f)), B.mul(rot_y(180.0f)), R * 0.22f, 0.9f, 0.9f, 0.85f, 0, 0, 0, 0, 0);
+            add_label(out.labels, d.label_right, pos + B.apply(V3(R * 1.05f, -R * 1.05f, -0.012f)), B.mul(rot_y(180.0f)), R * 0.22f, 0.9f, 0.9f, 0.85f, 0, 0, 0, 0.0f, 5.0f);
         }
         // Needle(s): meshes with the pivot at the dial centre.
         int needles = d.has_value2 ? 2 : 1;
@@ -344,7 +366,7 @@ CabData build_cab(const std::string& id) {
             CabDyn dyn;
             dyn.kind = "needle";
             dyn.key = d.key;
-            dyn.pivot = pos + B.apply(V3(0, 0, 0.014f + 0.004f * nidx));
+            dyn.pivot = pos + B.apply(V3(0, 0, -0.014f - 0.004f * nidx));
             dyn.basis = B;
             dyn.value_kind = nidx == 0 ? d.value : d.value2;
             dyn.has_value2 = d.has_value2;

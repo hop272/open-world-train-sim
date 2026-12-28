@@ -692,11 +692,11 @@ void Sim::step(float dt, float grade_pct, float limit_kmh, bool enforce_limit) {
             v = 0.0f;
         } else {
             float dir = drive > 0 ? 1.0f : -1.0f;
-            v = dir * (std::fabs(drive) - hold) / mass * dt;
+            v += dir * (std::fabs(drive) - hold) / mass * dt;
         }
     } else {
         float sgn = v > 0 ? 1.0f : -1.0f;
-        float a = (drive + res - sgn * brk) / mass;
+        float a = (drive - res - sgn * brk) / mass;
         float nv = v + a * dt;
         if ((v > 0 && nv < 0) || (v < 0 && nv > 0)) {
             // Brakes stopped the train: hold it if the drive cannot pull away.

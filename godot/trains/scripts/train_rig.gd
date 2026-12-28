@@ -1,0 +1,67 @@
+extends Node3D
+# Visual rig for one train: the C++ TrainModel (vehicles with wheels) plus
+# the 3D cab interior, placed on a track path.
+
+var core
+var index := 1
+var model
+var cab
+var lead_vehicle: Node3D
+var cab_info := {}
+var cab_vehicle_index := 0
+var _lead_body: Array = []
+
+
+func setup(core_obj, train_index: int) -> void:
+	core = core_obj
+	index = train_index
+	model = core.build_train(index)
+	add_child(model)
+	var info: Dictionary = core.train_info(index)
+	lead_vehicle = model.vehicle(0)
+	var cab_id: String = str(info["cab"])
+	cab_info = core.cab_info(cab_id)
+	cab = core.build_cab(cab_id)
+	lead_vehicle.add_child(cab)
+	cab.position = Vector3.ZERO
+	cab.visible = false
+	# Direct MeshInstance3D children of the leading vehicle are its outer
+	# shell (the wheels sit under axle pivots).
+	for c in lead_vehicle.get_children():
+		if c is MeshInstance3D or c is Label3D:
+			_lead_body.append(c)
+
+
+# Put every vehicle on the line at its own position along the path.
+func place(sim, path) -> void:
+	var n: int = model.vehicle_count()
+	for i in range(n):
+		var v: Node3D = model.vehicle(i)
+		v.global_transform = path.transform_at(sim.car_s(i))
+	model.set_wheel_distance(sim.wheel_distance_m())
+
+
+func update_cab(sim) -> void:
+	if cab == null:
+		return
+	cab.refresh(sim.get_throttle(), sim.get_brake(), sim.get_reverser(), sim.speed_kmh(), sim.brake_pipe_psi(), sim.brake_cyl_psi(), sim.main_res_psi(), sim.amps(), sim.fuel_pct(), sim.load_pct())
+
+
+func set_cab_visible(v: bool) -> void:
+	if cab != null:
+		cab.visible = v
+	# In cab view the leading vehicle's outer shell is hidden: the cab sits
+	# inside it and the shell has no interior faces, so hiding it keeps the
+	# view out of the cab windows clear.
+	for b in _lead_body:
+		var n3: Node3D = b
+		n3.visible = not v
+
+
+func cab_eye_global() -> Vector3:
+	return lead_vehicle.global_transform * (cab_info["eye_point"] as Vector3)
+
+
+func vehicle_transform(i: int) -> Transform3D:
+	var v: Node3D = model.vehicle(i)
+	return v.global_transform

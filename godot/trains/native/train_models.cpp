@@ -127,7 +127,7 @@ struct Kit {
         m[MR_ACCENT] = mb.mat("accent", ar, ag, ab, 0.10f, 0.40f);
         m[MR_BAND2] = mb.mat("band2", dr, dg, db, 0.25f, 0.38f);
         m[MR_ROOF] = mb.mat("roof", 0.20f, 0.21f, 0.225f, 0.25f, 0.62f);
-        m[MR_GLASS] = mb.mat("glass", 0.025f, 0.045f, 0.065f, 0.35f, 0.04f, 0.0f, 0.80f);
+        m[MR_GLASS] = mb.mat("glass", 0.05f, 0.08f, 0.11f, 0.5f, 0.04f, 0.0f, 0.86f);
         m[MR_BLACK] = mb.mat("black", 0.022f, 0.024f, 0.027f, 0.15f, 0.5f);
         m[MR_UNDER] = mb.mat("underframe", 0.095f, 0.10f, 0.11f, 0.35f, 0.7f);
         m[MR_WHEEL] = mb.mat("wheel", 0.16f, 0.16f, 0.17f, 0.75f, 0.38f);
@@ -154,7 +154,7 @@ using ColourFn = std::function<int(float z, float y, bool on_roof)>;
 
 // Loft a body shell along the stations, choosing the material of each face
 // from the paint function. Normals are smooth around the section.
-static void add_shell(MeshBuilder& mb, const std::vector<Station>& st, const std::vector<float>& extra_y, const ColourFn& colour) {
+static void add_shell(MeshBuilder& mb, const std::vector<Station>& st, const std::vector<float>& extra_y, const ColourFn& colour, int end_mat = -1) {
     int ns = (int)st.size();
     if (ns < 2) return;
     std::vector<std::vector<V3>> rings(ns);
@@ -189,7 +189,7 @@ static void add_shell(MeshBuilder& mb, const std::vector<Station>& st, const std
     auto cap = [&](int s, float dir) {
         float z = st[s].z;
         V3 centre(0.0f, (st[s].y0 + st[s].y1) * 0.5f, z);
-        int mat = colour(z, centre.y, false);
+        int mat = end_mat >= 0 ? end_mat : colour(z, centre.y, false);
         for (int i = 0; i < n; i++) {
             V3 a = rings[s][i], b = rings[s][(i + 1) % n];
             mb.tri_flat(mat, V3(a.x, a.y, z), V3(b.x, b.y, z), centre, V3(0, 0, dir));
@@ -337,7 +337,7 @@ static VehicleModel build_hst_power_car(const VehicleDef& v) {
     };
     std::vector<Station> st;
     for (auto& s : HST_ST) st.push_back({s[0], s[1], s[2], s[3], s[4], s[5]});
-    add_shell(mb, st, {1.88f, 2.16f, 2.29f, 2.45f, 2.57f}, colour);
+    add_shell(mb, st, {1.88f, 2.16f, 2.29f, 2.45f, 2.57f}, colour, ROOF);
 
     // Windscreen on the raked nose.
     {
@@ -422,7 +422,7 @@ static VehicleModel build_hst_coach(const VehicleDef& v) {
         {6.0f, 1.41f, 1.02f, 3.80f, 0.32f, 0.20f}, {hl - 0.35f, 1.41f, 1.02f, 3.80f, 0.32f, 0.20f},
         {hl, 1.36f, 1.02f, 3.62f, 0.28f, 0.14f},
     };
-    add_shell(mb, st, {2.29f, 2.45f, 2.57f}, colour);
+    add_shell(mb, st, {2.29f, 2.45f, 2.57f}, colour, ROOF);
     // Windows: eight per side, dark glass in black frames.
     for (int i = 0; i < 8; i++) {
         float z = -7.9f + i * 2.14f;
@@ -711,7 +711,7 @@ static VehicleModel build_class390_car(const VehicleDef& v, bool cab_car, bool p
             {hl, 1.32f, 1.02f, 3.45f, 0.26f, 0.14f},
         };
     }
-    add_shell(mb, st, {1.16f, 1.50f, 1.70f, 2.66f, 3.42f}, colour);
+    add_shell(mb, st, {1.16f, 1.50f, 1.70f, 2.66f, 3.42f}, colour, ROOF);
     // Side windows inside the dark band.
     float z0 = cab_car ? -10.6f : -10.8f, z1 = cab_car ? 8.6f : 10.8f;
     for (float z = z0; z <= z1 + 0.01f; z += 1.92f) {

@@ -270,11 +270,14 @@ def emit(d):
         L.append(f"static const Dial {cid}_dials[] = {{")
         for dl in d["dials"]:
             pp = vec2(dl.get("panel_pos")) if dl.get("panel_pos") is not None else vec2(dl.get("pos"))
+            po = dl.get("panel_offset")
+            if po is None:
+                po = 0.0 if dl.get("panel_pos") is not None else vec3(dl.get("pos"))[2]
             v2 = dl.get("value2")
             L.append(
                 f'  {{ {cstr(dl.get("key"))}, {cstr(dl.get("label"))}, {cstr(dl.get("label_left"))}, {cstr(dl.get("label_right"))}, '
                 f'value_from_name({cstr(dl.get("value"))}), value_from_name({cstr(v2)}), {"true" if v2 is not None else "false"}, '
-                f'{"true" if dl.get("panel") else "false"}, {{{pp[0]:.4f}f, {pp[1]:.4f}f}}, {num(dl.get("panel_offset")):.4f}f, '
+                f'{"true" if dl.get("panel") else "false"}, {{{pp[0]:.4f}f, {pp[1]:.4f}f}}, {num(po):.4f}f, '
                 f'{num(dl.get("radius"), 0.08):.4f}f, {num(dl.get("min")):.3f}f, {num(dl.get("max"), 100.0):.3f}f, '
                 f'{num(dl.get("minor_step"), 1.0):.3f}f, {num(dl.get("major_step"), 5.0):.3f}f, {num(dl.get("from_deg"), 225.0):.2f}f, '
                 f'{num(dl.get("to_deg"), 135.0):.2f}f, {cstr(dl.get("unit"))}, {int(num(dl.get("decimals"), 0))}, {cstr(dl.get("face_style"))} }},'
@@ -295,9 +298,12 @@ def emit(d):
         L.append(f"static const Lamp {cid}_lamps[] = {{")
         for lp in d["lamps"]:
             pp = vec2(lp.get("panel_pos")) if lp.get("panel_pos") is not None else vec2(lp.get("pos"))
+            lpo = lp.get("panel_offset")
+            if lpo is None:
+                lpo = 0.0 if lp.get("panel_pos") is not None else vec3(lp.get("pos"))[2]
             L.append(
                 f'  {{ {["Green", "Caution", "Danger", "Aws"].index(s(lp.get("kind"), "Green")) if s(lp.get("kind")) in ["Green", "Caution", "Danger", "Aws"] else 0}, {"true" if lp.get("panel") else "false"}, '
-                f'{{{pp[0]:.4f}f, {pp[1]:.4f}f}}, {num(lp.get("panel_offset"), 0.01):.4f}f, {num(lp.get("radius"), 0.016):.4f}f }},'
+                f'{{{pp[0]:.4f}f, {pp[1]:.4f}f}}, {num(lpo):.4f}f, {num(lp.get("radius"), 0.016):.4f}f }},'
             )
         L.append("};")
         L.append(f"static const Readout {cid}_readouts[] = {{")

@@ -2,3 +2,5 @@
 .godot/
 native/bin/
 build/
+.sconsign.dblite
+*.o
