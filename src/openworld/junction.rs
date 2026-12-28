@@ -11,13 +11,13 @@
 //!   `railway=light_rail`, standard gauge (1435 mm +/- 15 mm, or untagged so
 //!   1435 mm is assumed). Abandoned, disused, dismantled, razed, tram, narrow
 //!   gauge and other non-rail ways are ignored.
-//! * Service ways `service=siding`, `service=yard` and `service=spur` are
-//!   ignored unless the way is clearly part of the drivable line: it has
-//!   `usage=main` or `usage=branch`, it has a `maxspeed` tag, or it is at
-//!   least 500 m long. A `service=crossover` is a short connection between
-//!   two running lines: it stays eligible, so each end is found as a junction
-//!   where the crossover leaves or joins the running line. `usage=branch` is
-//!   kept as a normal drivable way; it only ranks below `usage=main` when the
+//! * Service ways `service=siding`, `service=yard`, `service=spur` and
+//!   `service=crossover` take part in junction detection like any other
+//!   drivable track way. A yard road or siding that shares an OSM node with
+//!   the running line or with another yard road is a real mapped switch, so
+//!   its throat gets a turnout. A service way that shares no node with
+//!   another way ends blunt and gives no junction; the game never joins it
+//!   by guessing a gap. `usage=branch` ranks below `usage=main` when the
 //!   main line is chosen at a junction.
 //! * Each way is split at every node it shares with another eligible track
 //!   way. A node shared by only one way (a bend or a bridge/tunnel split in
@@ -40,8 +40,7 @@
 //!   for junction detection (a balloon loop, not a running-line turnout).
 //! * A shared node where the only other way is a dead end (a way that ends
 //!   at the node without a second arm) and the through way continues has
-//!   only two arms, so it is a continuation, not a junction. A dead-end
-//!   service spur or siding was already skipped above.
+//!   only two arms, so it is a continuation, not a junction.
 
 use crate::openworld::LatLon;
 use crate::openworld::map_data::{RailTags, RailWay, haversine_m};
@@ -95,19 +94,9 @@ fn is_closed_loop(points: &[LatLon]) -> bool {
     points.len() >= 4 && node_key(points[0]) == node_key(points[points.len() - 1])
 }
 
-/// True for a way whose service tag says it is not part of the running line,
-/// unless the tags or length show it is clearly a running line.
-fn service_skipped(tags: &RailTags, length_m: f64) -> bool {
-    if !matches!(tags.service.as_str(), "siding" | "yard" | "spur") {
-        return false;
-    }
-    let usage_ok = matches!(tags.usage.as_str(), "main" | "branch");
-    let speed_ok = tags.maxspeed_kmh.is_some();
-    let long_ok = length_m >= 500.0;
-    !(usage_ok || speed_ok || long_ok)
-}
-
-/// Eligible drivable track ways for junction detection.
+/// Eligible drivable track ways for junction detection. Yard roads,
+/// sidings and spurs take part wherever they share a node with another
+/// track way, so a mapped yard throat is found without guesswork.
 fn eligible(ways: &[RailWay]) -> Vec<usize> {
     let mut out = Vec::new();
     for (i, w) in ways.iter().enumerate() {
@@ -115,10 +104,6 @@ fn eligible(ways: &[RailWay]) -> Vec<usize> {
             continue;
         }
         if is_closed_loop(&w.points) {
-            continue;
-        }
-        let len = way_length(&w.points);
-        if service_skipped(&w.tags, len) {
             continue;
         }
         out.push(i);
@@ -308,7 +293,14 @@ pub fn select_main_pair(junction: &Junction) -> Option<(usize, usize)> {
             let take = match &best {
                 None => true,
                 Some((_, _, best_angle, best_tie)) => {
-                    if angle > *best_angle + 1.0 {
+                    // The running line stays the main pair even where it
+                    // curves past a straighter yard or siding road: compare
+                    // the map usage class first, then straightness.
+                    let rank = usage_rank(&a.usage) + usage_rank(&b.usage);
+                    let best_rank = best_tie.0;
+                    if rank != best_rank {
+                        rank > best_rank
+                    } else if angle > *best_angle + 1.0 {
                         true
                     } else if angle >= *best_angle - 1.0 {
                         tie > *best_tie
@@ -540,6 +532,29 @@ mod tests {
         assert_eq!(ids, [31, 31]);
     }
 
+    /// Running line that curves past a straight yard road: the running line
+    /// stays the main pair because its map usage class is higher.
+    #[test]
+    fn running_line_is_main_pair_past_straighter_yard_road() {
+        let mut main = way_tags(
+            1,
+            &[(-100.0, 20.0), (0.0, 0.0), (100.0, 20.0)],
+            "branch",
+            "",
+        );
+        main.tags.maxspeed_kmh = Some(60.0);
+        let mut yard = way_tags(2, &[(-100.0, 0.0), (0.0, 0.0), (100.0, 0.0)], "", "yard");
+        yard.tags.maxspeed_kmh = Some(40.0);
+        let d = detect(&[main, yard]);
+        assert_eq!(d.junctions.len(), 1);
+        let j = &d.junctions[0];
+        assert_eq!(j.branches.len(), 4);
+        let (a, b) = select_main_pair(j).unwrap();
+        let ids = [j.branches[a].way_id, j.branches[b].way_id];
+        assert_eq!(ids, [1, 1], "curved running line stays the main pair");
+        assert_eq!(branch_indices(j).len(), 2, "both yard arms are branches");
+    }
+
     /// Two tracks crossing with no shared node: no junction.
     #[test]
     fn diamond_crossing_without_shared_node_is_not_a_junction() {
@@ -572,17 +587,19 @@ mod tests {
         assert_eq!(j.branches[b].way_id, 1);
     }
 
-    /// Siding off a main line is skipped: no junction.
+    /// A siding that shares an OSM node with the main line is a real mapped
+    /// switch: it is a junction and gets a turnout.
     #[test]
-    fn siding_off_main_line_is_skipped_and_not_a_junction() {
+    fn siding_off_main_line_at_shared_node_is_a_junction() {
         let mut main = way(1, &[(-100.0, 0.0), (0.0, 0.0), (100.0, 0.0)]);
         main.tags.way_id = 1;
         let mut siding = way_tags(2, &[(0.0, 0.0), (20.0, 15.0), (120.0, 15.0)], "", "siding");
         siding.tags.maxspeed_kmh = None;
         let d = detect(&[main.clone(), siding]);
-        assert!(d.junctions.is_empty());
-        assert!(d.continuations.is_empty());
-        // The main way is not split either.
+        assert_eq!(d.junctions.len(), 1);
+        assert_eq!(d.junctions[0].branches.len(), 3);
+        assert_eq!(branch_indices(&d.junctions[0]).len(), 1);
+        // The main way alone has no shared node and gives nothing.
         assert!(detect_junctions(&[main]).is_empty());
     }
 
@@ -598,20 +615,22 @@ mod tests {
         assert_eq!(d.junctions.len(), 1);
     }
 
-    /// Spur off a main line is skipped: no junction.
+    /// A spur connected to a main line at a shared node is a junction.
     #[test]
-    fn spur_is_skipped() {
+    fn spur_at_shared_node_is_a_junction() {
         let mut spur = way_tags(2, &[(0.0, 0.0), (80.0, 40.0)], "", "spur");
         spur.tags.maxspeed_kmh = None;
         let ways = vec![way(1, &[(-100.0, 0.0), (0.0, 0.0), (100.0, 0.0)]), spur];
         let d = detect(&ways);
-        assert!(d.junctions.is_empty());
+        assert_eq!(d.junctions.len(), 1);
+        assert_eq!(d.junctions[0].branches.len(), 3);
     }
 
-    /// Yard throat: yard ways tagged service=yard are skipped, but the
-    /// running-line turnouts at the throat are detected.
+    /// Yard throat: yard roads tagged service=yard share nodes with the
+    /// running line and with each other, so each mapped connection is a
+    /// junction and gets a turnout.
     #[test]
-    fn yard_throat_detects_only_running_line_turnouts() {
+    fn yard_throat_detects_shared_node_turnouts() {
         let mut yard1 = way_tags(2, &[(0.0, 0.0), (80.0, 20.0)], "", "yard");
         yard1.tags.maxspeed_kmh = None;
         let mut yard2 = way_tags(3, &[(0.0, 0.0), (80.0, -20.0)], "", "yard");
@@ -621,20 +640,47 @@ mod tests {
             yard1,
             yard2,
         ];
-        assert!(detect(&ways).junctions.is_empty());
-        // Real yard throat: running line splits into two drivable running
-        // lines which then fan into skipped yard roads.
-        let mut yard3 = way_tags(10, &[(100.0, 0.0), (180.0, 25.0)], "", "yard");
+        let d = detect(&ways);
+        assert_eq!(d.junctions.len(), 1);
+        // Two running arms plus the two yard roads: four arms at the throat.
+        assert_eq!(d.junctions[0].branches.len(), 4);
+
+        // Chained yard fan: a yard road leaves the throat and then fans
+        // into two more yard roads at a later shared node.
+        let mut yard3 = way_tags(13, &[(80.0, 20.0), (180.0, 45.0)], "", "yard");
         yard3.tags.maxspeed_kmh = None;
+        let mut yard4 = way_tags(14, &[(80.0, 20.0), (160.0, -5.0)], "", "yard");
+        yard4.tags.maxspeed_kmh = None;
         let ways = vec![
             way(8, &[(-100.0, 0.0), (0.0, 0.0)]),
             way(9, &[(0.0, 0.0), (100.0, 0.0)]),
-            way(10, &[(0.0, 0.0), (100.0, -30.0)]),
+            way_tags(10, &[(0.0, 0.0), (100.0, -30.0)], "main", ""),
+            way_tags(12, &[(0.0, 0.0), (80.0, 20.0)], "", "yard"),
             yard3,
+            yard4,
         ];
         let d = detect(&ways);
-        assert_eq!(d.junctions.len(), 1);
-        assert_eq!(d.junctions[0].branches.len(), 3);
+        // Throat at (0,0): 4 arms; yard fan node at (80,20): 3 arms.
+        assert_eq!(d.junctions.len(), 2);
+        let mut arm_counts: Vec<usize> = d.junctions.iter().map(|j| j.branches.len()).collect();
+        arm_counts.sort_unstable();
+        assert_eq!(arm_counts, vec![3, 4]);
+    }
+
+    /// Parallel yard roads that end near the running line and near each other
+    /// with no shared OSM node are not joined by guesswork.
+    #[test]
+    fn parallel_yard_ways_without_shared_nodes_give_no_junction() {
+        let mut y1 = way_tags(2, &[(0.0, 20.0), (100.0, 20.0)], "", "yard");
+        y1.tags.maxspeed_kmh = None;
+        let mut y2 = way_tags(3, &[(0.0, 25.0), (100.0, 25.0)], "", "yard");
+        y2.tags.maxspeed_kmh = None;
+        let mut y3 = way_tags(4, &[(0.0, 30.0), (100.0, 30.0)], "", "yard");
+        y3.tags.maxspeed_kmh = None;
+        let main = way(1, &[(-100.0, 0.0), (0.0, 0.0), (100.0, 0.0), (200.0, 0.0)]);
+        let d = detect(&[main, y1, y2, y3]);
+        assert!(d.junctions.is_empty());
+        assert!(d.continuations.is_empty());
     }
 
     /// Station throat: two running lines join and split into platform lines,

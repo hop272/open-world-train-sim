@@ -3897,10 +3897,13 @@ fn emit_turnout(
     if node_s < s0 || node_s >= s1 {
         return;
     }
-    // Do not draw a turnout that is far from the driven alignment at an
-    // unrelated route point with the same nearest arc coordinate.
+    // Do not draw a Network Rail turnout that is far from the driven
+    // alignment at an unrelated route point with the same nearest arc
+    // coordinate. A synthetic OSM turnout can be a yard road junction away
+    // from the driven line; its branch arms are trimmed to that switch, so
+    // it must still be drawn in the chunk for its nearest route coordinate.
     let (node_on_route, _) = alignment.local_at(node_s.clamp(0.0, alignment.length_m));
-    if node_on_route.distance(layout.node) > 1.8 {
+    if !turnout.full_diverging && node_on_route.distance(layout.node) > 1.8 {
         return;
     }
     let through_raw = resample_rail_line(&turnout.through, 2.5);
@@ -3930,7 +3933,10 @@ fn emit_turnout(
     // One shared ballast bed under both roads, widened to cover the
     // diverging road, and the two through running rails at gauge.
     let start = layout.back_s.clamp(0.0, through_total);
-    let end = layout.end_through.clamp(start + 0.1, through_total);
+    let mut end = layout.end_through.max(start).min(through_total);
+    if end - start < 0.05 {
+        end = through_total;
+    }
     let n = (((end - start) / 2.5).ceil() as usize).max(1);
     let div_pts: Vec<Vec2> = div_raw.iter().map(|x| x.0).collect();
     let mut bed_samples: Vec<TrackBedSample> = Vec::with_capacity(n + 1);
@@ -3974,42 +3980,43 @@ fn emit_turnout(
     // For a synthetic OSM turnout the diverging road runs all the way to the
     // join on the true branch way, and carries its own bed once it has
     // separated from the shared formation.
-    let div_start = layout.heel_div.min(div_total);
-    let div_end = if turnout.full_diverging {
+    let div_start = layout.heel_div.clamp(0.0, div_total);
+    let div_want = if turnout.full_diverging {
         div_total
     } else {
-        layout.end_div
-    }
-    .clamp(div_start + 0.05, div_total);
-    let dn = (((div_end - div_start) / 2.5).ceil() as usize).max(1);
-    let mut div_samples: Vec<TrackBedSample> = Vec::with_capacity(dn + 1);
-    for k in 0..=dn {
-        let s = div_start + (div_end - div_start) * k as f32 / dn as f32;
-        let (p, right, _) = turnout_frame_at(&div_raw, s);
-        let (q, rail_y) = rail_point(p);
-        let own_bed = if turnout.full_diverging {
-            let (_, d, _) = turnout_nearest_arc(&through_pts, p);
-            // Small overlap into the shared bed end is avoided by keeping the
-            // through bed full width there; this road takes over beyond it.
-            d > super::track_look::BED_JOIN_MAX_M + 0.2
-        } else {
-            false
-        };
-        div_samples.push(TrackBedSample {
-            p: Vec3::new(q.x, rail_y, q.y),
-            right: Vec3::new(right.x, 0.0, right.y),
-            arc: s,
-            edge_l: BALLAST_HALF_W,
-            edge_r: BALLAST_HALF_W,
-            nb_l: 0.0,
-            nb_r: 0.0,
-            join_l: false,
-            join_r: false,
-            bed: own_bed,
-            look: 0,
-        });
-    }
-    if div_samples.len() >= 2 {
+        layout.end_div.min(div_total)
+    };
+    let div_end = div_want.max(div_start).min(div_total);
+    if div_end - div_start > 0.05 {
+        let dn = (((div_end - div_start) / 2.5).ceil() as usize).max(1);
+        let mut div_samples: Vec<TrackBedSample> = Vec::with_capacity(dn + 1);
+        for k in 0..=dn {
+            let s = div_start + (div_end - div_start) * k as f32 / dn as f32;
+            let (p, right, _) = turnout_frame_at(&div_raw, s);
+            let (q, rail_y) = rail_point(p);
+            let own_bed = if turnout.full_diverging {
+                let (_, d, _) = turnout_nearest_arc(&through_pts, p);
+                // Small overlap into the shared bed end is avoided by keeping
+                // the through bed full width there; this road takes over
+                // beyond it.
+                d > super::track_look::BED_JOIN_MAX_M + 0.2
+            } else {
+                false
+            };
+            div_samples.push(TrackBedSample {
+                p: Vec3::new(q.x, rail_y, q.y),
+                right: Vec3::new(right.x, 0.0, right.y),
+                arc: s,
+                edge_l: BALLAST_HALF_W,
+                edge_r: BALLAST_HALF_W,
+                nb_l: 0.0,
+                nb_r: 0.0,
+                join_l: false,
+                join_r: false,
+                bed: own_bed,
+                look: 0,
+            });
+        }
         emit_track_bed(chunk, &div_samples);
     }
 
