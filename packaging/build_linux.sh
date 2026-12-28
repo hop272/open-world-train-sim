@@ -1,22 +1,25 @@
 #!/usr/bin/env bash
-# Build the Linux release folder for Open World Train Sim.
+# Build the Linux release folder for Open World Train Sim (branch main-rc-cpp).
 #
 # Output: dist/open-world-train-sim-linux/
-#   open-world-train-sim        launcher (bash)
-#   game/                       Godot project (scripts, scenes, bin/libow_lineside.so, ...)
-#   runtime/godot               Godot binary (if GODOT_BIN or `godot` was found)
+#   open-world-train-sim   launcher (bash)
+#   game/                  Godot 4 project: core/main.gd + native/libow_native.so,
+#                          trains/ + trains/native/bin/libtrain_core.linux.*.so,
+#                          ui/, data/, lineside/, scenarios/, tools/ow_fetch.py
+#   runtime/godot          Godot binary (copied from GODOT_BIN when found)
+#   README.txt
 #
-# It builds godot/data and godot/lineside with make, stages the Godot project
-# found in godot/ (or godot/lineside/proof when the main project is not there
-# yet), bundles libow_lineside.so and any non-system libraries it needs, and
-# writes a launcher. It does not need any other agent's scripts.
+# The script needs the two GDExtension libraries:
+#   - godot/bin/libow_native.so (CMake, godot/tools/build_native.sh)
+#   - godot/trains/native/bin/libtrain_core.linux.template_release.x86_64.so
+#     (godot/trains/native/build.sh with TARGET=template_release)
+# If a library is missing (or OW_REBUILD_NATIVE=1) the script builds it.
 #
 # Environment:
-#   GODOT_BIN      Godot 4.4+ binary (default: `godot4` or `godot` on PATH)
-#   OW_PROJ_LIBDIR Optional PROJ library directory passed to make
-#   OW_PROJ_DATADIR Optional PROJ data directory (proj.db) to bundle
+#   GODOT_BIN               Godot 4.5 binary (default: `godot4` or `godot` on PATH)
+#   OW_OUT                  Output folder (default: dist/open-world-train-sim-linux)
 #   OW_SKIP_BUNDLE_GODOT=1  Do not copy the Godot binary into runtime/
-#   OW_OUT         Output folder (default: dist/open-world-train-sim-linux)
+#   OW_REBUILD_NATIVE=1     Rebuild both C++ libraries before staging
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
@@ -25,84 +28,92 @@ GAME="$OUT/game"
 
 say() { printf '[build_linux] %s\n' "$*"; }
 
-MAKE_ARGS=()
-if [[ -n "${OW_PROJ_LIBDIR:-}" ]]; then MAKE_ARGS+=("OW_PROJ_LIBDIR=$OW_PROJ_LIBDIR"); fi
-say "building C++ data layer and lineside"
-make -C "$ROOT/godot/data" -j"$(nproc 2>/dev/null || echo 2)" "${MAKE_ARGS[@]}"
-make -C "$ROOT/godot/lineside" -j"$(nproc 2>/dev/null || echo 2)" "${MAKE_ARGS[@]}"
-
 GODOT_BIN="${GODOT_BIN:-$(command -v godot4 || command -v godot || true)}"
+CORE_SO="$ROOT/godot/bin/libow_native.so"
+TRAIN_BIN="$ROOT/godot/trains/native/bin"
+TRAIN_REL="$TRAIN_BIN/libtrain_core.linux.template_release.x86_64.so"
+TRAIN_DBG="$TRAIN_BIN/libtrain_core.linux.template_debug.x86_64.so"
 
-SRC_PROJECT="$ROOT/godot"
-if [[ ! -f "$SRC_PROJECT/project.godot" ]]; then
-    if [[ -f "$ROOT/godot/lineside/proof/project.godot" ]]; then
-        say "godot/project.godot not found; packaging the lineside proof project instead"
-        SRC_PROJECT="$ROOT/godot/lineside/proof"
-    else
-        echo "build_linux: no project.godot under godot/" >&2
-        exit 1
+# 1. World core library (OWWorld: real world, tracks, lineside crossings and stations).
+if [[ ! -f "$CORE_SO" || "${OW_REBUILD_NATIVE:-0}" == "1" ]]; then
+    say "building world core (libow_native.so)"
+    bash "$ROOT/godot/tools/build_native.sh"
+fi
+
+# 2. Train core library (five trains, cabs, driving physics).
+if [[ ! -f "$TRAIN_REL" || "${OW_REBUILD_NATIVE:-0}" == "1" ]]; then
+    say "building train core (libtrain_core)"
+    GCPP_SRC="$ROOT/godot/native/third_party/godot-cpp"
+    GCPP_BUILD="$ROOT/godot/native/build"
+    if [[ ! -f "$GCPP_BUILD/bin/libgodot-cpp.linux.template_release.x86_64.a" ]]; then
+        say "godot-cpp release library not found; running tools/build_native.sh first"
+        bash "$ROOT/godot/tools/build_native.sh"
     fi
+    LINK="$(mktemp -d /tmp/ow-gcpp-XXXXXX)"
+    ln -s "$GCPP_SRC/include" "$LINK/include"
+    ln -s "$GCPP_SRC/gdextension" "$LINK/gdextension"
+    ln -s "$GCPP_BUILD/third_party/godot-cpp/gen" "$LINK/gen"
+    ln -s "$GCPP_BUILD/bin" "$LINK/bin"
+    TARGET=template_release GODOT_CPP="$LINK" bash "$ROOT/godot/trains/native/build.sh"
+    rm -rf "$LINK"
+fi
+# The editor build (used only for the import step) loads the debug name.
+if [[ ! -f "$TRAIN_DBG" ]]; then
+    cp -f "$TRAIN_REL" "$TRAIN_DBG"
 fi
 
+if [[ ! -f "$ROOT/godot/project.godot" ]]; then
+    echo "build_linux: godot/project.godot not found" >&2
+    exit 1
+fi
+
+# 3. Stage the Godot project (without build folders, caches and Linux-only .so
+#    copies that are added below).
 rm -rf "$OUT"
-mkdir -p "$GAME/bin" "$OUT/runtime"
-say "staging Godot project from $SRC_PROJECT"
-if [[ "$SRC_PROJECT" == "$ROOT/godot" ]]; then
-    rsync -a \
-        --exclude 'build/' --exclude '.godot/' --exclude 'bin/' --exclude 'shots/' \
-        --exclude 'cache/' --exclude '*.o' --exclude '*.a' \
-        "$ROOT/godot/" "$GAME/"
-else
-    rsync -a --exclude 'build/' --exclude '.godot/' --exclude 'bin/' --exclude 'shots/' --exclude 'cache/' \
-        "$SRC_PROJECT/" "$GAME/"
-fi
-# The lineside proof frames and test project are not part of the game folder
-# unless the proof project itself is the staged game.
-if [[ "$SRC_PROJECT" == "$ROOT/godot" ]]; then
-    rm -rf "$GAME/lineside/proof" "$GAME/data/build" "$GAME/lineside/build"
-fi
-rm -rf "$GAME/tools" "$GAME/.gitignore" 2>/dev/null || true
+mkdir -p "$GAME/bin" "$GAME/trains/native/bin" "$OUT/runtime"
+say "staging Godot project"
+rsync -a \
+    --exclude '.godot/' --exclude '.gitignore' \
+    --exclude 'native/build/' --exclude 'native/third_party/' \
+    --exclude 'bin/*.so' --exclude 'trains/native/bin/*.so' \
+    --exclude 'lineside/build/' --exclude 'data/build/' \
+    --exclude 'lineside/proof/' --exclude 'proof/' \
+    --exclude 'shots/' --exclude 'cache/' \
+    --exclude '*.o' --exclude '*.a' --exclude '*.pyc' --exclude '__pycache__/' \
+    --exclude '*.uid' --exclude '*.import' \
+    "$ROOT/godot/" "$GAME/"
 
-# Copy the GDExtension library. Both the proof project and the merged project
-# refer to res://bin/libow_lineside.so.
-cp -f "$ROOT/godot/lineside/build/libow_lineside.so" "$GAME/bin/libow_lineside.so"
+cp -f "$CORE_SO" "$GAME/bin/libow_native.so"
+cp -f "$TRAIN_REL" "$GAME/trains/native/bin/libtrain_core.linux.template_release.x86_64.so"
+cp -f "$TRAIN_DBG" "$GAME/trains/native/bin/libtrain_core.linux.template_debug.x86_64.so"
+say "packed bin/libow_native.so ($(du -h "$CORE_SO" | cut -f1)) and trains/native/bin/libtrain_core ($(du -h "$TRAIN_REL" | cut -f1))"
 
-# Bundle libraries that are not in standard system paths (for example a PROJ
-# build in /tmp or /opt). Standard system libraries stay system dependencies.
-if command -v ldd >/dev/null 2>&1; then
-    while read -r lib; do
-        [[ -z "$lib" || ! -f "$lib" ]] && continue
-        case "$lib" in
-            /lib/*|/lib64/*|/usr/lib/*|/usr/lib64/*) continue ;;
-        esac
-        cp -Lf "$lib" "$GAME/bin/" 2>/dev/null || true
-    done < <(ldd "$GAME/bin/libow_lineside.so" | awk '
-        { for (i = 1; i <= NF; i++) if ($i == "=>" && $(i+1) ~ /^\//) print $(i+1) }
-        $1 ~ /^\// { print $1 }' | sort -u)
-fi
-
-# Bundle PROJ data if pointed at (needed when PROJ_DATA_DIR is not a system path).
-if [[ -n "${OW_PROJ_DATADIR:-}" && -d "${OW_PROJ_DATADIR:-}" ]]; then
-    mkdir -p "$GAME/bin/proj"
-    cp -rf "$OW_PROJ_DATADIR"/. "$GAME/bin/proj/"
-fi
-
-# Import once so Godot writes .godot/extension_list.cfg for the GDExtension.
+# 4. Import once so Godot writes .godot/extension_list.cfg (registers both
+#    GDExtensions) and .godot/imported assets. Godot can exit non-zero at
+#    shutdown on machines without a GPU; the file is what matters.
 if [[ -n "$GODOT_BIN" ]]; then
-    say "importing project to register the GDExtension"
+    say "importing project to register the GDExtensions"
     XDG_BUILD="$(mktemp -d /tmp/ow-pack-xdg-XXXXXX)"
     XDG_CONFIG_HOME="$XDG_BUILD/config" XDG_DATA_HOME="$XDG_BUILD/data" XDG_CACHE_HOME="$XDG_BUILD/cache" \
-        "$GODOT_BIN" --headless --editor --path "$GAME" --quit >/dev/null 2>&1 || true
+        "$GODOT_BIN" --headless --path "$GAME" --import >/dev/null 2>&1 || true
     rm -rf "$XDG_BUILD"
+    EXTLIST="$GAME/.godot/extension_list.cfg"
+    if [[ -f "$EXTLIST" ]] && grep -q 'ow_native.gdextension' "$EXTLIST" && grep -q 'train_core.gdextension' "$EXTLIST"; then
+        say "extension_list.cfg registers ow_native and train_core"
+    else
+        say "WARNING: extension_list.cfg is missing or incomplete; the game will ask Godot to import on first start"
+        rm -f "$EXTLIST"
+    fi
     if [[ "${OW_SKIP_BUNDLE_GODOT:-0}" != "1" ]]; then
-        say "bundling Godot runtime"
+        say "bundling Godot runtime ($GODOT_BIN)"
         cp -Lf "$GODOT_BIN" "$OUT/runtime/godot"
         chmod +x "$OUT/runtime/godot"
     fi
 else
-    say "WARNING: Godot binary not found; release folder has no runtime/godot"
+    say "WARNING: Godot binary not found; release folder has no runtime/godot (set GODOT_BIN)"
 fi
 
+# 5. Launcher.
 cat > "$OUT/open-world-train-sim" <<'EOF'
 #!/usr/bin/env bash
 # Open World Train Sim launcher.
@@ -110,20 +121,15 @@ set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GAME="$DIR/game"
 export LD_LIBRARY_PATH="$GAME/bin:${LD_LIBRARY_PATH:-}"
-if [[ -z "${PROJ_DATA_DIR:-}" && -d "$GAME/bin/proj" ]]; then
-    export PROJ_DATA_DIR="$GAME/bin/proj"
-fi
 export LINUX_TRAINSIM_OPENWORLD_DIR="${LINUX_TRAINSIM_OPENWORLD_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/open-world-train-sim/cache}"
-mkdir -p "$LINUX_TRAINSIM_OPENWORLD_DIR" 2>/dev/null || true
+export OW_CACHE="${OW_CACHE:-$LINUX_TRAINSIM_OPENWORLD_DIR}"
+mkdir -p "$OW_CACHE" 2>/dev/null || true
 if [[ -x "$DIR/runtime/godot" ]]; then
     exec "$DIR/runtime/godot" --path "$GAME" "$@"
 fi
-if [[ -x "$DIR/OpenWorldTrainSim.x86_64" ]]; then
-    exec "$DIR/OpenWorldTrainSim.x86_64" "$@"
-fi
 GODOT="${GODOT_BIN:-$(command -v godot4 || command -v godot || true)}"
 if [[ -z "$GODOT" ]]; then
-    echo "open-world-train-sim: no runtime/godot bundled and no Godot 4.4+ on PATH (set GODOT_BIN)" >&2
+    echo "open-world-train-sim: no runtime/godot bundled and no Godot 4.5 on PATH (set GODOT_BIN)" >&2
     exit 1
 fi
 exec "$GODOT" --path "$GAME" "$@"
@@ -131,16 +137,27 @@ EOF
 chmod +x "$OUT/open-world-train-sim"
 
 cat > "$OUT/README.txt" <<'EOF'
-Open World Train Sim - Linux release
+Open World Train Sim - Linux release (branch main-rc-cpp)
 
 Run:   ./open-world-train-sim
-       (add -- --offline after the command to avoid network downloads)
+       Starts in the start menu. Pick a start point and a train, then press
+       START DRIVING. Keys: W/S throttle, A/D brake/reverser area, R reverser,
+       Space brake, E, H, C, 1/2/3 cameras, F12 screenshot (see trains/README.md).
 
-The launcher uses runtime/godot if it is there, else $GODOT_BIN or godot on PATH.
-The game needs internet access the first time it loads a corridor (OpenStreetMap
-Overpass and Copernicus DEM); tiles are cached under
-$LINUX_TRAINSIM_OPENWORLD_DIR (default ~/.local/share/open-world-train-sim/cache).
-See HOW_TO_RUN.md in packaging/ for details.
+World data:
+       The core reads only cached data. Put OSM + DEM cache files in
+       $OW_CACHE (default $HOME/.local/share/open-world-train-sim/cache), or
+       set OW_CACHE to an existing cache folder. To make a new cache folder:
+           python3 game/tools/ow_fetch.py --cache <dir> --name <area> \
+               --lat <lat> --lon <lon> --span-km 3
+       The start points in the menu (scenarios/*.json) expect a cache named
+       tuebingen or stirling; set OW_CACHE to a folder that holds them.
+
+Contents:
+       open-world-train-sim   launcher (sets library path and OW_CACHE)
+       game/                  Godot project: core/, native libow_native.so,
+                              trains/, ui/, data/, lineside/, scenarios/, tools/
+       runtime/godot          Godot 4.5 binary bundled at build time
 EOF
 
 say "done: $OUT"

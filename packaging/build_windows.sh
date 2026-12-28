@@ -1,111 +1,131 @@
 #!/usr/bin/env bash
-# Build the Windows package for Open World Train Sim.
+# Build the Windows zip for Open World Train Sim (branch main-rc-cpp).
 #
-# STATUS: UNTESTED. The script has never been run on Windows and no Windows
-# binary has been launched. Treat any output as a draft for a Windows tester.
+# STATUS: UNTESTED. This script runs on Linux; it has never been run on
+# Windows and no Windows binary has been launched. Treat the output as a draft
+# for a Windows tester.
 #
-# Output: dist/open-world-train-sim-windows/
-#   game/                       Godot project, ready to open with Godot on Windows
-#   OpenWorldTrainSim.exe       only if a Godot Windows export template and an
-#                               export preset named "Windows Desktop" exist
-#   run-untested.bat            launcher that uses an installed Godot for Windows
-#   README-UNTESTED.txt         warnings and steps
+# Output:
+#   dist/open-world-train-sim-windows-untested/        staged folder
+#   dist/open-world-train-sim-windows-UNTESTED.zip     the package
 #
-# Environment:
-#   GODOT_BIN            Godot 4.4+ binary (for export, optional)
-#   OW_OUT               Output folder (default: dist/open-world-train-sim-windows)
-#   OW_SKIP_DLL=1        Do not try to copy a prebuilt libow_lineside.dll
+# Contents of the package:
+#   open-world-train-sim-windows-untested/
+#     game/                    Godot 4 project (scripts, trains, ui, data, lineside,
+#                              scenarios, GDExtension descriptors for Windows)
+#     run-untested.bat         starts the game with Godot 4.5 for Windows
+#     README-UNTESTED.txt      what is missing and how to finish it on Windows
+#
+# NOT included (cannot be built on this Linux machine):
+#   game/bin/libow_native.windows.release.x86_64.dll
+#   game/trains/native/bin/libtrain_core.windows.template_release.x86_64.dll
+# Build both from the same sources with CMake and godot/trains/native/build.sh
+# on Windows (MSVC or MinGW + godot-cpp for Windows), then run run-untested.bat.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
-OUT="${OW_OUT:-$ROOT/dist/open-world-train-sim-windows}"
+NAME="open-world-train-sim-windows-untested"
+OUT="${OW_OUT:-$ROOT/dist/$NAME}"
+ZIP="${OW_ZIP:-$ROOT/dist/open-world-train-sim-windows-UNTESTED.zip}"
+STAGE="$(dirname "$OUT")"
 GAME="$OUT/game"
-GODOT_BIN="${GODOT_BIN:-$(command -v godot4 || command -v godot || true)}"
 
 say() { printf '[build_windows] %s\n' "$*"; }
 say "WINDOWS BUILD IS UNTESTED. No Windows machine or Windows binary was used."
 
-SRC_PROJECT="$ROOT/godot"
-if [[ ! -f "$SRC_PROJECT/project.godot" ]]; then
-    if [[ -f "$ROOT/godot/lineside/proof/project.godot" ]]; then
-        say "godot/project.godot not found; packaging the lineside proof project instead"
-        SRC_PROJECT="$ROOT/godot/lineside/proof"
-    else
-        echo "build_windows: no project.godot under godot/" >&2
-        exit 1
-    fi
+if [[ ! -f "$ROOT/godot/project.godot" ]]; then
+    echo "build_windows: godot/project.godot not found" >&2
+    exit 1
 fi
 
 rm -rf "$OUT"
-mkdir -p "$GAME/bin"
-if [[ "$SRC_PROJECT" == "$ROOT/godot" ]]; then
-    rsync -a \
-        --exclude 'build/' --exclude '.godot/' --exclude 'bin/' --exclude 'shots/' \
-        --exclude 'cache/' --exclude '*.o' --exclude '*.a' \
-        "$ROOT/godot/" "$GAME/"
-    rm -rf "$GAME/lineside/proof" "$GAME/data/build" "$GAME/lineside/build"
-else
-    rsync -a --exclude 'build/' --exclude '.godot/' --exclude 'bin/' --exclude 'shots/' --exclude 'cache/' \
-        "$SRC_PROJECT/" "$GAME/"
-fi
-rm -rf "$GAME/tools" "$GAME/.gitignore" 2>/dev/null || true
-
-# Native library for Windows. The Linux build cannot produce a DLL without a
-# MinGW cross compiler; use a DLL built on Windows if present.
-DLL=""
-for cand in "$ROOT/godot/lineside/build/libow_lineside.dll" "$ROOT/godot/lineside/build/Release/libow_lineside.dll"; do
-    if [[ -f "$cand" ]]; then DLL="$cand"; break; fi
-done
-if [[ -f "$GAME/bin/libow_lineside.dll" ]]; then
-    DLL="$GAME/bin/libow_lineside.dll"
-elif [[ -n "$DLL" && "${OW_SKIP_DLL:-0}" != "1" ]]; then
-    cp -f "$DLL" "$GAME/bin/libow_lineside.dll"
-    say "copied prebuilt $DLL"
-else
-    say "no libow_lineside.dll found; the GDExtension will not load on Windows until one is built there"
-fi
-
-EXPORTED=0
-if [[ -n "$GODOT_BIN" && -f "$GAME/project.godot" && -f "$GAME/export_presets.cfg" ]] && grep -q 'name="Windows Desktop"' "$GAME/export_presets.cfg" 2>/dev/null; then
-    if "$GODOT_BIN" --headless --path "$GAME" --export-release "Windows Desktop" "$OUT/OpenWorldTrainSim.exe" 2>&1 | tail -5; then
-        if [[ -f "$OUT/OpenWorldTrainSim.exe" ]]; then EXPORTED=1; fi
+mkdir -p "$GAME"
+say "staging Godot project"
+rsync -a \
+    --exclude '.godot/' --exclude '.gitignore' \
+    --exclude 'native/build/' --exclude 'native/third_party/' \
+    --exclude 'bin/*.so' --exclude 'trains/native/bin/' \
+    --exclude 'lineside/build/' --exclude 'data/build/' \
+    --exclude 'lineside/proof/' --exclude 'proof/' \
+    --exclude 'shots/' --exclude 'cache/' \
+    --exclude '*.o' --exclude '*.a' --exclude '*.pyc' --exclude '__pycache__/' \
+    --exclude '*.uid' --exclude '*.import' \
+    "$ROOT/godot/" "$GAME/"
+mkdir -p "$GAME/bin" "$GAME/trains/native/bin"
+# Prebuilt Windows DLLs, if someone built them on Windows and dropped them in
+# the source tree, are copied; otherwise the package says they are missing.
+for pair in \
+    "godot/bin/libow_native.windows.release.x86_64.dll:bin/libow_native.windows.release.x86_64.dll" \
+    "godot/bin/libow_native.windows.debug.x86_64.dll:bin/libow_native.windows.debug.x86_64.dll" \
+    "godot/trains/native/bin/libtrain_core.windows.template_release.x86_64.dll:trains/native/bin/libtrain_core.windows.template_release.x86_64.dll" \
+    "godot/trains/native/bin/libtrain_core.windows.template_debug.x86_64.dll:trains/native/bin/libtrain_core.windows.template_debug.x86_64.dll"; do
+    src="${pair%%:*}"; dst="${pair#*:}"
+    if [[ -f "$ROOT/$src" ]]; then
+        cp -f "$ROOT/$src" "$GAME/$dst"
+        say "copied $src"
     fi
-fi
+done
 
 cat > "$OUT/run-untested.bat" <<'EOF'
 @echo off
-rem UNTESTED Windows launcher. Needs Godot 4.4+ for Windows on PATH or GODOT_BIN set.
+rem UNTESTED Windows launcher. Needs Godot 4.5 for Windows (GODOT_BIN or on PATH).
 setlocal
 set HERE=%~dp0
+set "GAME=%HERE%game"
+if "%OW_CACHE%"=="" set "OW_CACHE=%LOCALAPPDATA%\open-world-train-sim\cache"
+if "%LINUX_TRAINSIM_OPENWORLD_DIR%"=="" set "LINUX_TRAINSIM_OPENWORLD_DIR=%OW_CACHE%"
 set "GODOT_EXE=%GODOT_BIN%"
 if "%GODOT_EXE%"=="" set "GODOT_EXE=godot4"
 if not exist "%HERE%runtime\godot.exe" goto run
 set "GODOT_EXE=%HERE%runtime\godot.exe"
 :run
-if "%LINUX_TRAINSIM_OPENWORLD_DIR%"=="" set "LINUX_TRAINSIM_OPENWORLD_DIR=%LOCALAPPDATA%\open-world-train-sim\cache"
-"%GODOT_EXE%" --path "%HERE%game" %*
+"%GODOT_EXE%" --path "%GAME%" %*
 endlocal
 EOF
 
 cat > "$OUT/README-UNTESTED.txt" <<'EOF'
 Open World Train Sim - Windows package (UNTESTED)
 
-This Windows package has NOT been built or run on Windows. It is a draft.
+STATUS: UNTESTED. This package was assembled on Linux. It has never been
+started on Windows and no Windows binary exists in it yet.
 
 Contents:
-  game/                 Godot project files
-  run-untested.bat      starts the project with Godot 4.4+ for Windows
-  OpenWorldTrainSim.exe only present if a Godot Windows export template and a
-                        "Windows Desktop" export preset existed at build time
+  game/                    Godot 4 project (core/main.gd, trains/, ui/, data/,
+                           lineside/, scenarios/, GDExtension descriptors)
+  run-untested.bat         starts the game with Godot 4.5 for Windows
+  README-UNTESTED.txt      this file
 
-Before release:
-  1. Build libow_lineside.dll on Windows (MinGW or MSVC) from godot/data and
-     godot/lineside and put it in game\bin\libow_lineside.dll.
-  2. Run run-untested.bat with Godot 4.4+ for Windows (GODOT_BIN or PATH).
-  3. Check crossings, stations, data downloads and the cache folder.
+NOT in this package (must be built on Windows):
+  game\bin\libow_native.windows.release.x86_64.dll
+  game\trains\native\bin\libtrain_core.windows.template_release.x86_64.dll
+The game cannot load the world or the trains until both DLLs are in place;
+Godot prints "GDExtension library not found" for each missing file.
+
+To finish the package on Windows:
+  1. Install Visual Studio Build Tools (C++), CMake, Python 3, git.
+  2. World core:
+         bash godot/tools/get_godot_cpp.sh   (clones godot-cpp branch 4.5)
+         cmake -S godot\native -B godot\native\build -DCMAKE_BUILD_TYPE=Release
+         cmake --build godot\native\build --config Release
+     and copy godot\bin\libow_native.dll to
+     game\bin\libow_native.windows.release.x86_64.dll (also the .debug name if
+     you want to open the project in the editor).
+  3. Train core: build godot-cpp (scons platform=windows target=template_release)
+     and run godot\trains\native\build.sh from Git Bash with
+     TARGET=template_release GODOT_CPP=<godot-cpp path>; copy the resulting
+     libtrain_core.windows.template_release.x86_64.dll to
+     game\trains\native\bin\.
+  4. Install Godot 4.5 for Windows and start run-untested.bat. Put OSM + DEM
+     cache files in %OW_CACHE% (default %LOCALAPPDATA%\open-world-train-sim\cache)
+     or set OW_CACHE; the start points expect cache names tuebingen and stirling.
+  5. Check the start menu, a real drive, a crossing, a station and the HUD.
+
+What is verified: nothing on Windows. The same project files and GDScript run
+on Linux from the Linux package (packaging/build_linux.sh).
 EOF
 
-say "EXPORTED=$EXPORTED (1 means a Godot export binary was produced; still UNTESTED)"
-say "UNVERIFIED: this package was not run on Windows."
-say "done: $OUT"
-ls -la "$OUT"
+rm -f "$ZIP"
+( cd "$STAGE" && zip -rq "$ZIP" "$NAME" )
+say "UNVERIFIED: this package was not run on Windows; Windows DLLs are not included."
+say "zip: $ZIP ($(du -h "$ZIP" | cut -f1))"
+ls -la "$ZIP"
