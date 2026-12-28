@@ -119,8 +119,11 @@ pub fn nearest_lateral(alignment: &Alignment, p: Vec2) -> (f32, f32, f32) {
             let heading = a.heading + (b.heading - a.heading) * t;
             let dir = Vec2::new(heading.sin(), heading.cos());
             let right = Vec2::new(dir.y, -dir.x);
-            let rail_y = (a.elev_m + (b.elev_m - a.elev_m) * t) - alignment.base_elev_m;
-            best = (d, ((p - q).dot(right)), rail_y, a.s_m + (b.s_m - a.s_m) * t);
+            let s_at = a.s_m + (b.s_m - a.s_m) * t;
+            // Use the same smooth rail profile as the track path, so the
+            // terrain bed follows the rail on vertical curves and grades.
+            let rail_y = alignment.local_at(s_at).1;
+            best = (d, ((p - q).dot(right)), rail_y, s_at);
         }
     }
     (best.3, best.1, best.2)

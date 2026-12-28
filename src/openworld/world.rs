@@ -80,6 +80,12 @@ pub const RAIL_HALF_SPACING_M: f32 = GAUGE_M * 0.5 + 0.036;
 pub const SLEEPER_SPACING_M: f32 = 0.65;
 pub const SLEEPER_LEN_M: f32 = 2.6;
 pub const BALLAST_HALF_W: f32 = 2.35;
+/// Half width of the flat formation under and beside the ballast, metres.
+/// It covers the full ballast width plus the clearance margin and one terrain
+/// grid row beyond it, so every terrain triangle that touches the ballast
+/// area has all its corners on the flat formation and cannot rise over the
+/// rails on a slope, a curve or a grade.
+pub const RAIL_FORMATION_HALF_W: f32 = 5.0;
 /// Default distance between the centres of two tracks of a double line
 /// (UK standard, about 11 ft 4 in). Used only when the data has no mapped
 /// companion line and the way is tagged with more than one track.
