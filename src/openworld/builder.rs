@@ -5309,13 +5309,37 @@ fn building_clears_roads(b: &super::world::OwBuilding, roads: &[RoadBed]) -> boo
     }
     let n = b.outline.len();
     for bed in roads {
-        let clear = bed.hw + 0.45;
+        let margin = if bed.bridge || bed.crossing.is_some() {
+            0.45
+        } else {
+            0.05
+        };
+        let clear = bed.hw + margin;
         if bed.bbox.2 < x0 - clear
             || bed.bbox.0 > x1 + clear
             || bed.bbox.3 < z0 - clear
             || bed.bbox.1 > z1 + clear
         {
             continue;
+        }
+        // Any wall, corner or the centre inside the road corridor means the
+        // road would cut through the house or its bridge deck would cross the
+        // roof. The margin is wider on a bridge or ramp, where the deck is
+        // wider than the carriageway and stands above the ground.
+        let mut probes: Vec<Vec2> = Vec::with_capacity(2 * n + 1);
+        for i in 0..n {
+            let a = b.outline[i];
+            let c = b.outline[(i + 1) % n];
+            probes.push(a);
+            probes.push((a + c) * 0.5);
+        }
+        probes.push(centroid(&b.outline));
+        for p in probes {
+            for w in bed.q.windows(2) {
+                if dist_to_segment(p, w[0], w[1]) < clear {
+                    return false;
+                }
+            }
         }
         // A road centre inside the footprint, at least 1.25 m from every
         // wall, so a dead end touching a doorway does not remove the house.
@@ -7296,14 +7320,6 @@ pub(crate) fn road_profile_y(
                 ground.min(cr.floor_y + (a - cr.half_span_m) * grade)
             }
         }
-        RoadCrossingKind::AtGrade => {
-            let deck_y = cr.rail_y - 0.02;
-            if a <= cr.half_span_m {
-                deck_y
-            } else {
-                ground.max(deck_y - (a - cr.half_span_m) * grade)
-            }
-        }
     };
     y + lift
 }
@@ -7701,7 +7717,6 @@ fn build_roads(
                         &pads,
                         &waters,
                     ),
-                    RoadCrossingKind::AtGrade => {}
                 }
             }
         }
@@ -7949,6 +7964,30 @@ fn build_road_bridge(
             1.6,
             [0.90, 0.88, 0.84, 1.0],
         );
+    }
+    // Piers on a long span, only where a pier stands clear of every track's
+    // clearance zone. Short single-track spans rest on their abutments alone.
+    if cr.half_span_m > 12.0 {
+        let top = deck_top - slab;
+        for frac in [-0.5f32, 0.5] {
+            let ap = center + dir * (frac * cr.half_span_m);
+            let g = ground_surface(alignment, dem, rails, pads, waters, ap, shift);
+            let bottom = g - 0.8;
+            if top - bottom < 0.8 {
+                continue;
+            }
+            if !clearance::object_clears_all_tracks(alignment, rails, ap - shift, 0.6, bottom, top)
+            {
+                continue;
+            }
+            chunk.solid(Surface::Concrete).box_yaw(
+                Vec3::new(ap.x, (top + bottom) * 0.5, ap.y),
+                Vec3::new(0.5, (top - bottom) * 0.5, 0.5),
+                yaw,
+                1.6,
+                [0.90, 0.88, 0.84, 1.0],
+            );
+        }
     }
 }
 
@@ -8662,59 +8701,6 @@ fn build_street_furniture(
                 1.0,
                 steel,
             );
-        }
-    }
-
-    // Level crossings: where a road passes from one side of the line to the
-    // other, lay a deck across the rails flush with the rail heads.
-    for r in &features.roads {
-        if !super::world::os_source_allowed(r.source) {
-            continue;
-        }
-        if r.bridge || r.s + r.radius + 4.0 < s0 || r.s - r.radius - 4.0 > s1 {
-            continue;
-        }
-        if r.crossing
-            .as_ref()
-            .is_some_and(|c| c.kind != RoadCrossingKind::AtGrade)
-        {
-            continue;
-        }
-        let shift = frame_shift(alignment, track, r.s);
-        let pts: Vec<Vec2> = r.points.iter().map(|p| *p + shift).collect();
-        let mut prev: Option<(Vec2, f32)> = None;
-        for w in pts.windows(2) {
-            let seg = w[1] - w[0];
-            let n = (seg.length() / 1.0).ceil().max(1.0) as usize;
-            for k in 0..=n {
-                let q = w[0] + seg * (k as f32 / n as f32);
-                let (cs, cd) = nearest_sd(alignment, q);
-                let side = lateral_side(alignment, cs, q).unwrap_or(0.0);
-                if let Some((pq, ps)) = prev {
-                    if ps * side < 0.0 && cd < 4.5 && cs >= s0 - 1.0 && cs <= s1 + 1.0 {
-                        let (apos, rail_y) = alignment.local_at(cs);
-                        let p = apos + shift;
-                        let (i, _) = alignment.at(cs.clamp(0.0, alignment.length_m));
-                        let h = alignment.samples[i].heading;
-                        let half_len = (r.width * 0.5 + 0.6).clamp(1.6, 6.0);
-                        let half_w = RAIL_HALF_SPACING_M + 0.55;
-                        let _ = pq;
-                        let (mat, col) = if r.kind.is_path() {
-                            (Surface::Gravel, [0.78, 0.74, 0.68, 1.0])
-                        } else {
-                            (Surface::Asphalt, [0.60, 0.60, 0.62, 1.0])
-                        };
-                        chunk.solid(mat).box_yaw(
-                            Vec3::new(p.x, rail_y - 0.05, p.y),
-                            Vec3::new(half_w, 0.06, half_len),
-                            h,
-                            1.2,
-                            col,
-                        );
-                    }
-                }
-                prev = Some((q, side));
-            }
         }
     }
 }
@@ -9936,7 +9922,14 @@ fn build_vegetation(
         .map(|r| {
             let rs = frame_shift(alignment, track, r.s);
             let pts: Vec<Vec2> = r.points.iter().map(|p| *p + rs).collect();
-            (pts, r.width * 0.5 + 0.5)
+            // A bridge or ramp deck stands above the ground and has parapets,
+            // so no tree or bush grows under its edge or through the deck.
+            let margin = if r.crossing.is_some() || r.bridge {
+                3.0
+            } else {
+                1.0
+            };
+            (pts, r.width * 0.5 + margin)
         })
         .filter(|(pts, _)| pts.len() >= 2)
         .collect();
@@ -13715,6 +13708,52 @@ mod tests {
                 "{name} tint is not leaf green: {tint:?}"
             );
         }
+    }
+
+    #[test]
+    fn building_in_a_road_corridor_or_under_a_bridge_deck_is_left_out() {
+        let house = |x0: f32| super::super::world::OwBuilding {
+            source: "OpenStreetMap Overpass",
+            layer: "building",
+            outline: vec![
+                Vec2::new(x0, 2.0),
+                Vec2::new(x0 + 6.0, 2.0),
+                Vec2::new(x0 + 6.0, 10.0),
+                Vec2::new(x0, 10.0),
+            ],
+            holes: Vec::new(),
+            height: 7.0,
+            kind: "house".to_string(),
+            roof: 2.4,
+            roof_shape: "gabled".to_string(),
+            wall_colour: None,
+            roof_colour: None,
+            levels: 2,
+            name: String::new(),
+            s: 30.0,
+            shed: false,
+            shop: false,
+            radius: 8.0,
+        };
+        let bed = |bridge: bool| RoadBed {
+            road_index: 0,
+            q: vec![Vec2::new(0.0, 0.0), Vec2::new(0.0, 20.0)],
+            y: vec![0.0, 0.0],
+            bbox: (-3.0, -3.0, 3.0, 23.0),
+            hw: 3.0,
+            bridge,
+            cutting: false,
+            embankment: false,
+            crossing: None,
+        };
+        // A wall 0.2 m inside the carriageway: the road would cut the house.
+        assert!(!building_clears_roads(&house(2.0), &[bed(false)]));
+        // A wall 0.4 m clear of the kerb is fine for a ground road.
+        assert!(building_clears_roads(&house(3.4), &[bed(false)]));
+        // Beside an elevated bridge deck the wider deck and parapet need
+        // 0.45 m more, so the same house would meet the slab and is left out.
+        assert!(!building_clears_roads(&house(3.4), &[bed(true)]));
+        assert!(building_clears_roads(&house(3.5), &[bed(true)]));
     }
 
     #[test]

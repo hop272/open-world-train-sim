@@ -1356,6 +1356,55 @@ fn terrain_at_the_track_bed_matches_the_solved_profile() {
     let _ = to_local;
 }
 
+/// Offline: cutting and embankment sides are gentle banks, not walls. The
+/// formation stays flat at the track bed beside the ballast, and the steepest
+/// part of every side slope stays under about 35 degrees.
+#[test]
+fn terrain_cutting_and_embankment_sides_are_gentle_banks_not_walls() {
+    use super::dem::DemCache;
+    use super::mesh::terrain_height;
+    use super::track_look::RAIL_TOP_ABOVE_BED_M;
+    use bevy::math::Vec2;
+    let (alignment, _track) = structures_alignment();
+    let mut dem = DemCache::new();
+    let mut sample = |s: f32, d: f32| -> f32 {
+        let s = s.clamp(0.0, alignment.length_m);
+        let (loc, _) = alignment.local_at(s);
+        let (i, _) = alignment.at(s);
+        let sm = alignment.samples[i];
+        let right = Vec2::new(-sm.heading.cos(), sm.heading.sin());
+        terrain_height(&alignment, &mut dem, loc + right * d)
+    };
+    for (name, s) in [
+        ("plain", 100.0f32),
+        ("cutting", 1160.0),
+        ("embankment", 1270.0),
+    ] {
+        let (_loc, rail) = alignment.local_at(s);
+        let bed = rail - RAIL_TOP_ABOVE_BED_M;
+        for d in [0.0f32, 2.0, 4.2] {
+            let y = sample(s, d);
+            assert!(
+                (y - bed).abs() < 0.08,
+                "{name} formation flat at d {d}: {y} vs bed {bed}"
+            );
+        }
+        let mut prev = sample(s, 0.0);
+        let mut max_slope = 0.0f32;
+        let mut d = 0.25f32;
+        while d <= 80.0 {
+            let y = sample(s, d);
+            max_slope = max_slope.max((y - prev).abs() / 0.25);
+            prev = y;
+            d += 0.25;
+        }
+        assert!(
+            max_slope < 0.70,
+            "{name} side slope is a wall: rise/run {max_slope:.2}"
+        );
+    }
+}
+
 /// A route with its own OpenRails track elevation keeps it unchanged.
 #[test]
 fn openrails_route_keeps_its_own_track_elevation() {
@@ -3822,24 +3871,24 @@ fn road_under_rail_has_a_track_deck_and_clean_underpass() {
 }
 
 /// A road with no tag saying which is on top is resolved by the ground: an
-/// embankment puts the road under the rail, a cutting puts it over, and flat
-/// ground is a level crossing. The two surfaces are never drawn through each
-/// other at the same height.
+/// embankment or flat ground puts the road under the rail, a cutting puts it
+/// over. A road never gets a flat slab across the rails.
 #[test]
 fn road_at_same_level_is_resolved_by_ground_shape() {
     use super::route_build::RoadCrossingKind;
 
     let (flat, _, _) = crossing_alignment("", 100.0);
-    let cr = &flat.road_crossings[0];
+    let cf = &flat.road_crossings[0];
     assert_eq!(
-        cr.kind,
-        RoadCrossingKind::AtGrade,
-        "flat ground is at grade"
+        cf.kind,
+        RoadCrossingKind::Under,
+        "flat ground sends the road under the line"
     );
-    // At grade the road meets the rail top at the crossing, not the track bed.
     assert!(
-        (cr.rail_y - cr.floor_y).abs() < 20.0,
-        "at-grade crossing has no deep dip"
+        cf.floor_y <= cf.rail_y - 5.0,
+        "underpass on flat ground keeps headroom: floor {} rail {}",
+        cf.floor_y,
+        cf.rail_y
     );
 
     // Rail on an embankment: the rail sits at 100 m and the ground beside
