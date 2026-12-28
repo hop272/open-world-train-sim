@@ -133,6 +133,8 @@ pub enum RoadCrossingKind {
     Over,
     /// The road passes under the railway in a tunnel or underpass.
     Under,
+    /// The road crosses the railway at rail level on a level crossing.
+    Level,
 }
 
 /// A road crossing the route, resolved from the OSM tags of the road and the
@@ -1305,23 +1307,27 @@ pub fn build_alignment_with_os_progress(
             .iter()
             .filter(|c| c.kind == RoadCrossingKind::Over)
             .count();
-        let under = road_crossings.len() - over;
+        let under = road_crossings
+            .iter()
+            .filter(|c| c.kind == RoadCrossingKind::Under)
+            .count();
+        let level = road_crossings.len() - over - under;
         let list: Vec<String> = road_crossings
             .iter()
             .map(|c| {
                 format!(
                     "{:.0}:{}",
                     c.s,
-                    if c.kind == RoadCrossingKind::Over {
-                        "over"
-                    } else {
-                        "under"
+                    match c.kind {
+                        RoadCrossingKind::Over => "over",
+                        RoadCrossingKind::Under => "under",
+                        RoadCrossingKind::Level => "level",
                     }
                 )
             })
             .collect();
         bevy::log::info!(
-            "Open World road crossings: {over} over, {under} under ({})",
+            "Open World road crossings: {over} over, {under} under, {level} level ({})",
             list.join(" ")
         );
     }
@@ -1345,10 +1351,90 @@ pub fn build_alignment_with_os_progress(
     })
 }
 
+/// Distance from a local point to the driven route centre line, metres,
+/// and the route distance `s_m` of the nearest point.
+fn point_to_route(p: Vec2, samples: &[AlignSample]) -> (f32, f32) {
+    let mut best = f32::INFINITY;
+    let mut best_s = samples.first().map(|sm| sm.s_m).unwrap_or(0.0);
+    if samples.len() == 1 {
+        return (p.distance(samples[0].local), best_s);
+    }
+    for w in samples.windows(2) {
+        let (a, b) = (w[0].local, w[1].local);
+        let ab = b - a;
+        let l2 = ab.length_squared();
+        let t = if l2 > 1e-9 {
+            ((p - a).dot(ab) / l2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let d = p.distance(a + ab * t);
+        if d < best {
+            best = d;
+            best_s = w[0].s_m + (w[1].s_m - w[0].s_m) * t;
+        }
+    }
+    (best, best_s)
+}
+
+/// True when a live rail way follows the driven route for a real stretch,
+/// not a parallel track and not another line that only crosses it.
+fn rail_way_follows_route(
+    way: &super::map_data::RailWay,
+    samples: &[AlignSample],
+    origin: LatLon,
+) -> bool {
+    if way.points.len() < 2 || !way.tags.is_drivable() || !way.tags.is_live() {
+        return false;
+    }
+    let mut near = 0usize;
+    let mut s_min = f32::INFINITY;
+    let mut s_max = f32::NEG_INFINITY;
+    for p in &way.points {
+        let q = to_local(origin, *p);
+        let (d, s) = point_to_route(q, samples);
+        if d < 1.5 {
+            near += 1;
+            s_min = s_min.min(s);
+            s_max = s_max.max(s);
+        }
+    }
+    near >= 2 && s_max - s_min >= 15.0
+}
+
+/// A driven rail way vertex at the crossing point gives the shared OSM node.
+/// Returns Some(true) when that rail way has a bridge or tunnel tag.
+fn driven_rail_shared_at(
+    corridor: &CorridorData,
+    samples: &[AlignSample],
+    origin: LatLon,
+    pos: Vec2,
+) -> Option<bool> {
+    let mut found = None;
+    for way in &corridor.rail.ways {
+        if !rail_way_follows_route(way, samples, origin) {
+            continue;
+        }
+        let shared = way
+            .points
+            .iter()
+            .map(|p| to_local(origin, *p))
+            .any(|q| q.distance(pos) < 1.5);
+        if !shared {
+            continue;
+        }
+        let structure = way.tags.is_bridge() || way.tags.is_tunnel() || way.tags.layer != 0;
+        found = Some(found.unwrap_or(false) || structure);
+    }
+    found
+}
+
 /// Find every place where a road crosses the built route and decide which
 /// level is on top: from the road and rail OSM tags when they say so, else
 /// from the ground shape (rail on an embankment puts the road under it, rail
-/// in a cutting puts the road over it).
+/// in a cutting puts the road over it). A drivable road that meets the driven
+/// line at a shared map point, with no bridge or tunnel tag on either and at
+/// about rail level, is an at-grade level crossing.
 fn resolve_road_crossings(
     corridor: &CorridorData,
     samples: &[AlignSample],
@@ -1384,6 +1470,11 @@ fn resolve_road_crossings(
     }
     for road in &corridor.roads {
         if road.points.len() < 2 {
+            continue;
+        }
+        // A footway or cycleway gets no level crossing. With a bridge or
+        // tunnel tag it still keeps its bridge or underpass.
+        if !road.kind.is_drivable() && !road.bridge && !road.tunnel && road.layer == 0 {
             continue;
         }
         let pts: Vec<Vec2> = road.points.iter().map(|p| to_local(origin, *p)).collect();
@@ -1439,6 +1530,12 @@ fn resolve_road_crossings(
             dedup.push(h);
         }
         for (s, pos, dir) in dedup {
+            let shared_road = pts.iter().any(|p| p.distance(pos) < 1.5);
+            let rail_shared = if shared_road {
+                driven_rail_shared_at(corridor, samples, origin, pos)
+            } else {
+                None
+            };
             // Nearest alignment sample for the rail level and raw ground.
             let mut bi = 0usize;
             let mut bd = f32::INFINITY;
@@ -1450,7 +1547,21 @@ fn resolve_road_crossings(
                 }
             }
             let sm = &samples[bi];
-            let rail_abs = sm.elev_m;
+            // Rail level at the exact crossing point, interpolated along the
+            // solved profile: the track samples between alignment stations,
+            // and a deck built at the nearest station's height would sink the
+            // rail heads under the road on a gradient.
+            let rail_abs = if s <= samples[0].s_m {
+                samples[0].elev_m
+            } else if s >= samples[samples.len() - 1].s_m {
+                samples[samples.len() - 1].elev_m
+            } else {
+                let k = samples.partition_point(|q| q.s_m <= s).saturating_sub(1);
+                let a = &samples[k];
+                let b = &samples[(k + 1).min(samples.len() - 1)];
+                let span = (b.s_m - a.s_m).max(1e-6);
+                a.elev_m + (b.elev_m - a.elev_m) * ((s - a.s_m) / span).clamp(0.0, 1.0)
+            };
             let raw = raw_g.get(bi).copied().unwrap_or(rail_abs as f64) as f32;
             let rail_y = rail_abs - base;
             // Ground beside the track at the crossing: this tells an
@@ -1480,6 +1591,12 @@ fn resolve_road_crossings(
                 RoadCrossingKind::Over
             } else if road.tunnel || road.layer < 0 {
                 RoadCrossingKind::Under
+            } else if road.kind.is_drivable() && rail_shared == Some(false) {
+                // Drivable road on a shared map point with the driven line and
+                // no bridge, tunnel or layer tag on either: a real at-grade
+                // level crossing. The deck sits at rail level and the ramps
+                // meet the ground on both sides whatever the ground shape.
+                RoadCrossingKind::Level
             } else if diff > 1.2 {
                 // Rail on an embankment: the road goes under it.
                 RoadCrossingKind::Under
@@ -1487,8 +1604,8 @@ fn resolve_road_crossings(
                 // Rail in a cutting: the road goes over it.
                 RoadCrossingKind::Over
             } else {
-                // Nearly level ground: no road slab is laid across the rails.
-                // The road dips through an underpass with clear headroom.
+                // Nearly level ground without a shared point or a drivable
+                // road: no road slab is laid across the rails.
                 RoadCrossingKind::Under
             };
             let side_speed = dir.dot(right).abs().max(0.1);
@@ -1571,7 +1688,11 @@ fn resolve_road_crossings(
             let under_depth = clearance::TRACK_BED_DEPTH_M
                 + clearance::UNDERPASS_SLAB_M
                 + clearance::UNDERPASS_HEADROOM_M;
-            let floor_y = (rail_y - under_depth).min(ground_rel);
+            let floor_y = if kind == RoadCrossingKind::Level {
+                rail_y
+            } else {
+                (rail_y - under_depth).min(ground_rel)
+            };
             out.push(RoadCrossing {
                 road_id: road.id,
                 kind,

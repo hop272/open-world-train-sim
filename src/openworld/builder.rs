@@ -7975,7 +7975,6 @@ pub(crate) fn road_profile_y(
     // straight line along the crossing tangent: a bridge ramp follows the
     // bends of its road instead of running through buildings beside it.
     let a = road_arc_distance(road, cr.pos, p - shift);
-    let lift = 0.02f32;
     let grade = clearance::ROAD_RAMP_GRADE;
     let y = match cr.kind {
         RoadCrossingKind::Over => {
@@ -7993,8 +7992,26 @@ pub(crate) fn road_profile_y(
                 ground.min(cr.floor_y + (a - cr.half_span_m) * grade)
             }
         }
+        RoadCrossingKind::Level => {
+            // Flat deck flush with the rail heads (just below the steel top
+            // so the rails stay visible). Outside the span the road meets the
+            // ground on a ramp no steeper than the level crossing grade, cut
+            // or filled as the ground needs.
+            let deck_top = cr.rail_y - clearance::LEVEL_CROSSING_DECK_BELOW_RAIL_M;
+            if a <= cr.half_span_m {
+                deck_top
+            } else {
+                let d = a - cr.half_span_m;
+                let g = clearance::LEVEL_CROSSING_RAMP_GRADE;
+                ground.clamp(deck_top - d * g, deck_top + d * g)
+            }
+        }
     };
-    y + lift
+    if cr.kind == RoadCrossingKind::Level {
+        y
+    } else {
+        y + 0.02
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -8025,6 +8042,19 @@ fn build_roads(
         let (mat, _paved) = road_surface(road);
         let hw = road.width * 0.5;
         let crossing_y = road.crossing.is_some();
+        // On a level crossing the flush road deck has no raised edge: skip
+        // the edge skirt and the closed end faces where a road way lies on
+        // the deck, so no slab lip stands beside or across the rails.
+        let level_deck = road
+            .crossing
+            .as_ref()
+            .filter(|cr| cr.kind == RoadCrossingKind::Level)
+            .map(|cr| (cr.pos + shift, cr.half_span_m + 0.8));
+        let on_level_deck = |p: Vec2| {
+            level_deck
+                .as_ref()
+                .is_some_and(|(centre, radius)| p.distance(*centre) <= *radius)
+        };
         let bed = roads.iter().find(|b| b.road_index == ri);
         let (pts, ys): (Vec<Vec2>, Vec<f32>) = if let Some(bed) = bed {
             (bed.q.iter().map(|q| *q + shift).collect(), bed.y.clone())
@@ -8101,7 +8131,13 @@ fn build_roads(
             };
             // Crown the road slightly so the middle drains and the surface
             // catches light like a real carriageway.
-            let crown = if mat == Surface::Asphalt { 0.04 } else { 0.0 };
+            // No crown on the flush level-crossing deck: raising the middle
+            // of the road there would bury the rail heads under the surface.
+            let crown = if mat == Surface::Asphalt && !on_level_deck((a + c) * 0.5) {
+                0.04
+            } else {
+                0.0
+            };
             let p = [
                 Vec3::new(a0.x, ya, a0.y),
                 Vec3::new(a1.x, ya, a1.y),
@@ -8133,7 +8169,7 @@ fn build_roads(
             // Road edge skirt: the carriageway has a real thickness down into
             // the shoulder, so no gap or lip can open where the coarse ground
             // mesh meets the road edge on a cross slope or a curve.
-            if !road.bridge {
+            if !road.bridge && !on_level_deck((a + c) * 0.5) {
                 let skirt = 0.85f32;
                 for (e0, e1) in [(a0, c0), (a1, c1)] {
                     chunk.solid(mat).quad_two_sided(
@@ -8274,10 +8310,13 @@ fn build_roads(
         if pts.len() >= 2 {
             let last = pts.len() - 1;
             let depth = if road.bridge { 0.65 } else { 0.40 };
-            for (li, ri, yi) in [
-                (left[0], right[0], ys[0]),
-                (left[last], right[last], ys[last]),
+            for (li, ri, yi, at) in [
+                (left[0], right[0], ys[0], pts[0]),
+                (left[last], right[last], ys[last], pts[last]),
             ] {
+                if on_level_deck(at) {
+                    continue;
+                }
                 let p = [
                     Vec3::new(li.x, yi, li.y),
                     Vec3::new(ri.x, yi, ri.y),
@@ -8390,6 +8429,9 @@ fn build_roads(
                         &pads,
                         &waters,
                     ),
+                    // The continuous road surface is the flat crossing deck:
+                    // same surface and width as the approaches, no second slab.
+                    RoadCrossingKind::Level => {}
                 }
             }
         }

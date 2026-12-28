@@ -6440,8 +6440,36 @@ fn project_features_indexed(
         });
     }
 
+    // Level crossings are often mapped as a short OSM way across the track
+    // with the approach roads split off at its two ends. Every approach way
+    // that shares an end point with a level crossing way belongs to that
+    // crossing: it is not clipped outside the track, and it uses the same
+    // deck and ramp profile, so the road joins the deck on both sides with no
+    // gap and no second surface.
+    let level_crossing_ends: Vec<(Vec2, super::route_build::RoadCrossing)> = alignment
+        .road_crossings
+        .iter()
+        .filter(|c| c.kind == super::route_build::RoadCrossingKind::Level)
+        .flat_map(|c| {
+            corridor
+                .roads
+                .iter()
+                .filter(move |r| r.id == c.road_id)
+                .flat_map(move |r| {
+                    // Only a short OSM way across the track has ends beside
+                    // the crossing. A long way that runs through the crossing
+                    // keeps its far ends to itself.
+                    let near_end = (c.half_span_m + 10.0).clamp(10.0, 30.0);
+                    [r.points.first(), r.points.last()]
+                        .into_iter()
+                        .flatten()
+                        .filter(move |p| local(**p).distance(c.pos) <= near_end)
+                        .map(move |p| (local(*p), c.clone()))
+                })
+        })
+        .collect();
     for road in &corridor.roads {
-        let crossing = alignment
+        let mut crossing = alignment
             .road_crossings
             .iter()
             .find(|c| c.road_id == road.id)
@@ -6449,6 +6477,18 @@ fn project_features_indexed(
         let raw_pts: Vec<Vec2> = road.points.iter().map(|p| local(*p)).collect();
         if raw_pts.len() < 2 {
             continue;
+        }
+        if crossing.is_none()
+            && road.kind.is_drivable()
+            && !road.bridge
+            && !road.tunnel
+            && road.layer == 0
+            && let Some((_, cr)) = level_crossing_ends.iter().find(|(end, _)| {
+                raw_pts.first().is_some_and(|q| q.distance(*end) < 1.5)
+                    || raw_pts.last().is_some_and(|q| q.distance(*end) < 1.5)
+            })
+        {
+            crossing = Some(cr.clone());
         }
         let hw = road.width_m() * 0.5;
         let pieces: Vec<Vec<Vec2>> = if crossing.is_some() {
