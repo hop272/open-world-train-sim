@@ -670,6 +670,99 @@ fn emit_proof_guide(chunk: &mut PhotoChunk, samples: &[TrackBedSample], enabled:
     }
 }
 
+/// Emit a buffer stop at the end of dead-end rails: two posts, a beam across
+/// the track painted in red and white warning stripes, and two buffer heads
+/// at gauge facing the rail ends. It is sized from the track constants, sits
+/// on the ballast at the rail end, and the ballast end cap tapers away under
+/// it so no ballast or rail hangs in the air.
+pub fn emit_buffer_stop(chunk: &mut PhotoChunk, s: TrackBedSample, dir: Vec3, front: bool) {
+    if super::builder::proof_hidden("ballast") {
+        return;
+    }
+    super::builder::set_proof_tag("buffer_stop");
+    let out = Vec2::new(dir.x, dir.z).normalize_or_zero();
+    let right = Vec2::new(s.right.x, s.right.z).normalize_or_zero();
+    if out == Vec2::ZERO || right == Vec2::ZERO {
+        return;
+    }
+    let _ = front;
+    let yaw = right.x.atan2(right.y);
+    let base = s.p;
+    let at = |along: f32, across: f32, up: f32| -> Vec3 {
+        Vec3::new(
+            base.x + out.x * along + right.x * across,
+            base.y + up,
+            base.z + out.y * along + right.y * across,
+        )
+    };
+    let red = [0.80, 0.09, 0.07, 1.0];
+    let white = [0.94, 0.92, 0.86, 1.0];
+    let dark = [0.13, 0.13, 0.14, 1.0];
+    // Warning beam across the track, five painted stripes, at buffer height.
+    let beam_half_w = RAIL_HALF_SPACING_M + 0.95;
+    let stripes = 5usize;
+    let stripe = 2.0 * beam_half_w / stripes as f32;
+    for k in 0..stripes {
+        let across = -beam_half_w + stripe * (k as f32 + 0.5);
+        let (surface, colour) = if k % 2 == 0 {
+            (Surface::BrickRed, red)
+        } else {
+            (Surface::FrameWhite, white)
+        };
+        chunk.solid(surface).box_yaw(
+            at(0.14, across, 0.62),
+            Vec3::new(0.11, 0.17, stripe * 0.5),
+            yaw,
+            1.0,
+            colour,
+        );
+    }
+    // Top cap rail on the beam, and a thin lower member so the beam reads as
+    // a fabricated buffer stop from above and from track level.
+    chunk.solid(Surface::MastSteel).box_yaw(
+        at(0.14, 0.0, 0.82),
+        Vec3::new(0.14, 0.045, beam_half_w + 0.03),
+        yaw,
+        1.0,
+        dark,
+    );
+    chunk.solid(Surface::MastSteel).box_yaw(
+        at(0.14, 0.0, 0.42),
+        Vec3::new(0.07, 0.06, beam_half_w),
+        yaw,
+        1.0,
+        dark,
+    );
+    // Two upright posts outside the rails, braced back with feet on the bed.
+    for side in [-1.0f32, 1.0] {
+        let across = side * (RAIL_HALF_SPACING_M + 0.55);
+        chunk.solid(Surface::BrickRed).box_yaw(
+            at(-0.22, across, 0.10),
+            Vec3::new(0.12, 0.62, 0.12),
+            yaw,
+            1.0,
+            red,
+        );
+        chunk.solid(Surface::Concrete).box_yaw(
+            at(-0.22, across, -0.46),
+            Vec3::new(0.34, 0.14, 0.32),
+            yaw,
+            1.0,
+            [0.55, 0.55, 0.53, 1.0],
+        );
+    }
+    // Buffer heads at gauge, facing the approaching rail ends.
+    for side in [-1.0f32, 1.0] {
+        chunk.solid(Surface::MastSteel).box_yaw(
+            at(0.02, side * RAIL_HALF_SPACING_M, 0.60),
+            Vec3::new(0.24, 0.15, 0.14),
+            yaw,
+            1.0,
+            dark,
+        );
+    }
+}
+
 /// Called from the bed emitter for proof runs only.
 pub fn emit_proof_guide_if_enabled(chunk: &mut PhotoChunk, samples: &[TrackBedSample]) {
     emit_proof_guide(chunk, samples, proof_guide_enabled());
@@ -1291,5 +1384,41 @@ mod tests {
                 "sleeper overhangs the real bed end: {lo:?} {hi:?}"
             );
         }
+    }
+    #[test]
+    fn buffer_stop_has_painted_beam_posts_and_buffer_heads() {
+        let mut chunk = PhotoChunk::default();
+        let s = TrackBedSample::plain(Vec3::new(0.0, 10.0, 0.0), Vec3::X, 0.0);
+        emit_buffer_stop(&mut chunk, s, Vec3::Z, false);
+        let red = chunk
+            .solid
+            .iter()
+            .find(|(surface, _)| *surface == Surface::BrickRed)
+            .map(|(_, mesh)| mesh)
+            .expect("red painted beam stripes and posts exist");
+        let white = chunk
+            .solid
+            .iter()
+            .find(|(surface, _)| *surface == Surface::FrameWhite)
+            .map(|(_, mesh)| mesh)
+            .expect("white painted beam stripes exist");
+        assert!(
+            red.tri_count() + white.tri_count() >= 12 * 5,
+            "five beam stripes and two posts"
+        );
+        let steel = chunk
+            .solid
+            .iter()
+            .find(|(surface, _)| *surface == Surface::MastSteel)
+            .map(|(_, mesh)| mesh)
+            .expect("buffer heads and caps exist");
+        assert!(steel.tri_count() >= 12 * 2, "two buffer heads at gauge");
+        let concrete = chunk
+            .solid
+            .iter()
+            .find(|(surface, _)| *surface == Surface::Concrete)
+            .map(|(_, mesh)| mesh)
+            .expect("post feet exist");
+        assert!(concrete.tri_count() >= 12 * 2);
     }
 }

@@ -6038,7 +6038,7 @@ fn project_features_indexed(
     for line in &nwr_lines_local {
         nwr_centerlines.insert_polyline(line);
     }
-    let live_ways: Vec<RailWay> = corridor
+    let live_raw: Vec<RailWay> = corridor
         .rail
         .ways
         .iter()
@@ -6062,6 +6062,7 @@ fn project_features_indexed(
         })
         .cloned()
         .collect();
+    let live_ways: Vec<RailWay> = super::junction::repair_connections(&live_raw);
     let nwr_diamonds_local: Vec<Vec2> = corridor.nwr_diamonds.iter().map(|p| local(*p)).collect();
     // Real NWR parallel links beside the route: build each as a parallel
     // offset of the route at the spacing measured from the NWR data, for the
