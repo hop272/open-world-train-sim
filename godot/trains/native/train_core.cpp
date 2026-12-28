@@ -282,8 +282,11 @@ void body_section_ex(float w, float y0, float y1, float shoulder, float arch, co
     std::vector<float> ys;
     ys.push_back(y0);
     ys.push_back(mid);
+    // Keep every extra height so all stations of a shell have the same ring
+    // size (add_shell lofts rings of equal length). Heights outside the side
+    // range clamp to the nearest end and make zero-area quads there.
     for (int i = 0; i < extra_n; i++) {
-        if (extra_y[i] > y0 + 1e-3f && extra_y[i] < side_top - 1e-3f) ys.push_back(extra_y[i]);
+        ys.push_back(std::clamp(extra_y[i], y0, side_top));
     }
     ys.push_back(side_top);
     std::sort(ys.begin(), ys.end());

@@ -75,8 +75,8 @@ func _draw() -> void:
 	var rx: float = px + pw - 14.0
 	var rw: float = 150.0
 	_txt(Vector2(rx - rw, py + 54), "SPEED LIMIT", 11, C_DIM, HORIZONTAL_ALIGNMENT_RIGHT, rw)
-	_txt(Vector2(rx - rw, py + 84), "%d" % roundi(lim), 28, C_TEXT, HORIZONTAL_ALIGNMENT_RIGHT, rw - 34.0)
-	_txt(Vector2(rx - rw + 4, py + 84), "km/h", 12, C_DIM, HORIZONTAL_ALIGNMENT_RIGHT, rw - 34.0)
+	_txt(Vector2(rx - rw, py + 84), "%d" % roundi(lim), 28, C_TEXT, HORIZONTAL_ALIGNMENT_RIGHT, rw - 42.0)
+	_txt(Vector2(rx - rw, py + 84), "km/h", 12, C_DIM, HORIZONTAL_ALIGNMENT_RIGHT, rw)
 	if bool(state["speeding"]):
 		var on: bool = int(_t * 4.0) % 2 == 0
 		if on:
@@ -120,7 +120,9 @@ func _draw() -> void:
 	# Info line: power, brake force, stop distance
 	var tn: float = float(state["traction_kn"])
 	var bn: float = float(state["brake_kn"])
-	var info_txt: String = "PULL %d kN   BRAKE %d kN   STOP IN %d m" % [roundi(tn), roundi(bn), roundi(float(state["stop_m"]))]
+	var sm: float = float(state["stop_m"])
+	var stop_txt: String = "STOP IN %d m" % roundi(sm) if sm >= 0.0 else "BRAKE NOT SET"
+	var info_txt: String = "PULL %d kN   BRAKE %d kN   %s" % [roundi(tn), roundi(bn), stop_txt]
 	_txt(Vector2(px + 14, py + ph - 22), info_txt, 12, C_DIM)
 
 	# Speed against limit bar along the bottom of the panel

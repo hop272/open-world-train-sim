@@ -4,3 +4,9 @@ native/bin/
 build/
 .sconsign.dblite
 *.o
+# Proof screenshots are output only; the proof scene itself is source.
+proof/shots/
+!proof/
+!proof/**
+*.uid
+*.import

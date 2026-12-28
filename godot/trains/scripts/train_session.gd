@@ -25,6 +25,9 @@ var lights_on := true
 var horn := false
 var _vid := {}
 var _cam_index := 0
+var _headlight: SpotLight3D
+var _horn_player: AudioStreamPlayer
+var _horn_stream: AudioStreamWAV
 
 
 func setup(core_obj, index: int, track_path) -> void:
@@ -68,7 +71,50 @@ func setup(core_obj, index: int, track_path) -> void:
 
 	if rig.cab != null:
 		rig.cab.set_lamps(true, false, false, true)
+
+	# Headlight beam on the leading vehicle (H key) and horn tone (Space).
+	var front_len: float = 10.0
+	if not info.is_empty() and int(info["vehicles"].size()) > 0:
+		front_len = float(info["vehicles"][0]["length_m"]) * 0.5
+	_headlight = SpotLight3D.new()
+	_headlight.light_color = Color(1.0, 0.95, 0.82)
+	_headlight.light_energy = 6.0
+	_headlight.spot_range = 140.0
+	_headlight.spot_angle = 24.0
+	_headlight.spot_attenuation = 1.2
+	_headlight.shadow_enabled = false
+	rig.lead_vehicle.add_child(_headlight)
+	_headlight.position = Vector3(0.0, 1.55, front_len + 0.35)
+	_headlight.rotation_degrees = Vector3(-2.0, 180.0, 0.0)
+	_horn_stream = _make_horn_stream()
+	_horn_player = AudioStreamPlayer.new()
+	_horn_player.stream = _horn_stream
+	_horn_player.volume_db = -6.0
+	add_child(_horn_player)
 	_place()
+
+
+func _make_horn_stream() -> AudioStreamWAV:
+	# Two-tone diesel horn (about 311 Hz + 370 Hz) built in code.
+	var rate := 22050
+	var dur := 0.8
+	var n: int = int(rate * dur)
+	var data := PackedByteArray()
+	data.resize(n * 2)
+	for i in range(n):
+		var t: float = float(i) / float(rate)
+		var env: float = clampf(t / 0.025, 0.0, 1.0) * clampf((dur - t) / 0.04, 0.0, 1.0)
+		var s: float = (sin(TAU * 311.0 * t) * 0.5 + sin(TAU * 370.0 * t) * 0.4 + sin(TAU * 622.0 * t) * 0.15) * 0.5 * env
+		data.encode_s16(i * 2, int(clampf(s, -1.0, 1.0) * 32767.0))
+	var st := AudioStreamWAV.new()
+	st.format = AudioStreamWAV.FORMAT_16_BITS
+	st.mix_rate = rate
+	st.stereo = false
+	st.data = data
+	st.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	st.loop_begin = 0
+	st.loop_end = n
+	return st
 
 
 func _process(delta: float) -> void:
@@ -91,6 +137,20 @@ func _place() -> void:
 	rig.update_cab(sim)
 	rig.set_cab_visible(camera_mode == "cab")
 	overlay.visible = camera_mode == "cab"
+	if _headlight != null:
+		_headlight.visible = lights_on
+	if _horn_player != null and bool(_horn_player.playing) != horn:
+		_horn_player.playing = horn
+
+
+# Re-place the train, camera and UI right now (used by the proof after a
+# scripted run, or by the game after teleporting the train).
+func refresh_view() -> void:
+	if sim == null:
+		return
+	_place()
+	_update_camera()
+	_push_ui()
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -100,6 +160,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		var k: InputEventKey = event
 		if k.keycode == KEY_SPACE:
 			horn = k.pressed
+			if _horn_player != null:
+				_horn_player.playing = horn
 			return
 		if not k.pressed or k.echo:
 			return
