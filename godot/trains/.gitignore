@@ -4,9 +4,10 @@ native/bin/
 build/
 .sconsign.dblite
 *.o
-# Proof screenshots are output only; the proof scene itself is source.
-proof/shots/
+# The proof scene is source; the repo root ignores every "proof/" folder, so
+# re-include this one. Screenshots in proof/shots/ stay ignored.
 !proof/
 !proof/**
+proof/shots/
 *.uid
 *.import
