@@ -2,7 +2,8 @@
 """Fetch and cache Open World source data for one area.
 
 Sources (both open data, cached in the user cache folder):
-  * OpenStreetMap rail ways and rail nodes, through the Overpass API (ODbL 1.0).
+  * OpenStreetMap rail ways, roads, platforms, stations and rail nodes, through
+    the Overpass API (ODbL 1.0).
   * Copernicus DEM GLO-30 elevation tiles (DLR/Airbus/ESA), decoded from the
     public Cloud Optimized GeoTIFF into a small flat cache file (.owdem).
 
@@ -48,10 +49,14 @@ def fetch_osm(cache, name, south, west, north, east):
         "[out:json][timeout:90];"
         "("
         'way["railway"~"^(rail|light_rail|narrow_gauge|preserved)$"](%s);'
-        'node["railway"~"^(buffer_stop|switch|signal|station|halt|level_crossing|crossing|derail)$"](%s);'
+        'way["railway"="platform"](%s);'
+        'way["railway"~"^(station|halt)$"](%s);'
+        'way["highway"](%s);'
+        'node["railway"~"^(buffer_stop|switch|signal|station|halt|tram_stop|level_crossing|crossing|derail)$"](%s);'
+        'node["public_transport"~"^(station|platform)$"](%s);'
         ");"
         "out body geom;"
-    ) % (bbox, bbox)
+    ) % (bbox, bbox, bbox, bbox, bbox, bbox)
     body = urllib.parse.urlencode({"data": query}).encode()
     last = None
     for url in OVERPASS:

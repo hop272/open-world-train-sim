@@ -6,3 +6,4 @@ native/third_party/
 ow_cache/
 *.uid
 *.import
+trains/native/bin/

@@ -1,193 +1,392 @@
 extends Node3D
-## Open World core entry scene: builds the world from cached OSM + DEM data
-## through the C++ GDExtension and renders proof frames when OW_SHOT_DIR is set.
+## Open World Train Sim - Godot 4 game entry scene.
+##
+## One project: the start menu (res://ui/start_menu.gd) picks a train and a real
+## start point; TrackSource.build() loads the real line through the world core
+## (OWWorld: OSM rail ways, roads, platforms, stations + Copernicus DEM) and the
+## driving session (res://trains/scripts/train_session.gd) drives the train
+## along those tracks with HUD, minimap, cab view and camera views.
+##
+## Keys after START DRIVING: W/S throttle, D/A brake, R reverser, Space horn,
+## E emergency, H lights, C camera, 1 cab, 2 chase, 3 side, F12 hide HUD.
+##
+## Proof run (saves PNG frames and quits):
+##   OW_CACHE=<cache> OW_GAME_SHOTS=<dir> godot --path godot
+## takes the start menu, the HST 43159 exterior and cab view with HUD and
+## minimap on the real line at Stirling, a level crossing deck and a station
+## name board, and the junctions of the Tübingen yard.
 
-var ow: Node3D
-var cam: Camera3D
-var env_node: WorldEnvironment
-var sun: DirectionalLight3D
+const TrainEnv = preload("res://trains/scripts/train_env.gd")
+const TrackSource = preload("res://trains/scripts/track_source.gd")
+
+var core
+var session
+var path
+var world: Node3D
+var menu
+var _menu_layer: CanvasLayer
+var _env_done := false
+var _proof_cam: Camera3D
+var _active_point := {}
+
+
+func _ready() -> void:
+	if not ClassDB.class_exists("OWWorld"):
+		push_error("The world core (OWWorld) is not loaded. Build it with godot/tools/build_native.sh and run: godot --headless --path godot --import")
+		get_tree().quit(1)
+		return
+	if not ClassDB.class_exists("TrainCore"):
+		push_error("The train core (TrainCore) is not loaded. Build it with godot/trains/native/build.sh and run: godot --headless --path godot --import")
+		get_tree().quit(1)
+		return
+	core = ClassDB.instantiate("TrainCore")
+	var shots := OS.get_environment("OW_GAME_SHOTS")
+	if shots != "":
+		await _run_proof(shots)
+	else:
+		_ensure_env()
+		_open_menu()
+
+
+# ---------------------------------------------------------------- environment --
+func _ensure_env() -> void:
+	if not _env_done:
+		TrainEnv.install(self)
+		_env_done = true
 
 
 func _texture(name: String) -> ImageTexture:
-	var path := "res://core/textures/%s.png" % name
-	var img := Image.load_from_file(ProjectSettings.globalize_path(path))
+	var p := "res://core/textures/%s.png" % name
+	var img := Image.load_from_file(ProjectSettings.globalize_path(p))
 	if img == null:
-		push_error("missing texture " + path)
 		return null
 	return ImageTexture.create_from_image(img)
 
 
-func _make_materials() -> Dictionary:
-	var m := {}
-	var shader: Shader = load("res://core/ground.gdshader")
+func _ground_material() -> ShaderMaterial:
 	var gm := ShaderMaterial.new()
-	gm.shader = shader
+	gm.shader = load("res://core/ground.gdshader")
 	gm.set_shader_parameter("grass_tex", _texture("grass"))
 	gm.set_shader_parameter("rock_tex", _texture("rock"))
 	gm.set_shader_parameter("soil_tex", _texture("soil"))
-	m["ground"] = gm
+	gm.set_shader_parameter("tint", Color(0.98, 1.04, 0.92))
+	return gm
 
-	m["ballast"] = _standard("ballast", Color(0.78, 0.76, 0.72), 0.95, 0.0)
-	m["sleeper"] = _standard("sleeper", Color(0.72, 0.64, 0.56), 0.88, 0.0)
-	m["rail"] = _standard("", Color(0.33, 0.30, 0.27), 0.34, 0.78)
-	m["steel"] = _standard("metal", Color(0.42, 0.40, 0.38), 0.5, 0.55)
-	m["buffer"] = _standard("", Color(0.62, 0.07, 0.05), 0.6, 0.1)
+
+# The track materials come from TrainEnv (TrackSource._dress_world). The world
+# ground keeps the grass/soil/rock shader so cut and fill slopes show rock.
+func _lineside_material(brightness: float, roughness_value: float) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.vertex_color_use_as_albedo = true
+	m.vertex_color_is_srgb = true
+	m.albedo_color = Color(brightness, brightness, brightness)
+	m.roughness = roughness_value
+	m.metallic = 0.0
+	m.metallic_specular = 0.25
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	return m
 
 
-func _standard(tex_name: String, color: Color, rough: float, metal: float) -> StandardMaterial3D:
-	var mat := StandardMaterial3D.new()
-	if tex_name != "":
-		mat.albedo_texture = _texture(tex_name)
-	mat.albedo_color = color
-	mat.roughness = rough
-	mat.metallic = metal
-	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
-	return mat
+func _steel_material(col: Color, rough: float, metal: float) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = col
+	m.roughness = rough
+	m.metallic = metal
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	return m
 
 
-func _make_environment() -> void:
-	env_node = WorldEnvironment.new()
-	var env := Environment.new()
-	var sky := Sky.new()
-	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color(0.24, 0.42, 0.72)
-	sky_mat.sky_horizon_color = Color(0.70, 0.78, 0.87)
-	sky_mat.sky_curve = 0.12
-	sky_mat.ground_bottom_color = Color(0.20, 0.22, 0.20)
-	sky_mat.ground_horizon_color = Color(0.62, 0.68, 0.72)
-	sky_mat.sun_angle_max = 12.0
-	sky_mat.sun_curve = 0.08
-	sky.sky_material = sky_mat
-	env.background_mode = Environment.BG_SKY
-	env.sky = sky
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_sky_contribution = 1.0
-	env.ambient_light_energy = 0.45
-	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	env.tonemap_white = 1.6
-	env.fog_enabled = true
-	env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
-	env.fog_light_color = Color(0.70, 0.77, 0.85)
-	env.fog_light_energy = 1.0
-	env.fog_sun_scatter = 0.25
-	env.fog_aerial_perspective = 0.45
-	env.fog_depth_curve = 1.0
-	env.fog_density = 0.0006
-	env.glow_enabled = false
-	env_node.environment = env
-	add_child(env_node)
-
-	sun = DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-27.0, 24.0, 0.0)
-	sun.light_color = Color(1.0, 0.96, 0.88)
-	sun.light_energy = 1.8
-	sun.shadow_enabled = true
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-	sun.directional_shadow_max_distance = 600.0
-	sun.directional_shadow_split_1 = 0.25
-	sun.directional_shadow_blend_splits = true
-	sun.shadow_bias = 0.08
-	sun.shadow_normal_bias = 1.2
-	add_child(sun)
-
-
-func _ready() -> void:
-	var cache_dir := OS.get_environment("OW_CACHE")
-	if cache_dir == "":
-		cache_dir = OS.get_user_data_dir() + "/ow_cache"
-	var scen_path := OS.get_environment("OW_SCENARIO")
-	if scen_path == "":
-		scen_path = "res://scenarios/" + OS.get_environment("OW_AREA") + ".json"
-		if OS.get_environment("OW_AREA") == "":
-			push_error("set OW_AREA or OW_SCENARIO")
-			get_tree().quit(2)
-			return
-	var text := FileAccess.get_file_as_string(scen_path)
-	if text == "":
-		push_error("cannot read scenario " + scen_path)
-		get_tree().quit(2)
+# The track materials come from TrainEnv (TrackSource._dress_world). The world
+# ground keeps the grass/soil/rock shader so cut and fill slopes show rock.
+# Lineside meshes (road, deck, platform, board, ...) use a two-sided vertex
+# colour shader; rails and steel use a duller steel so they do not mirror the
+# whole blue sky.
+func _dress_world(w: Node3D) -> void:
+	if w == null:
 		return
-	var scen = JSON.parse_string(text)
-	if scen == null:
-		push_error("bad scenario JSON " + scen_path)
-		get_tree().quit(2)
+	var g := w.get_node_or_null("Ground")
+	if g != null:
+		g.material_override = _ground_material()
+	var road_mat := _lineside_material(1.0, 0.95)
+	var deck_mat := _lineside_material(1.0, 0.92)
+	var plat_mat := _lineside_material(0.95, 0.9)
+	var white_mat := _lineside_material(1.0, 0.85)
+	var bridge_mat := _lineside_material(1.05, 0.85)
+	var mats := {
+		"RoadApproaches": road_mat, "RoadRamps": road_mat, "CrossingDecks": deck_mat,
+		"Platforms": plat_mat, "SafetyLines": white_mat, "StationBoards": white_mat,
+		"Footbridges": bridge_mat, "Subways": bridge_mat,
+	}
+	for nm in mats.keys():
+		var mi := w.get_node_or_null(nm)
+		if mi != null:
+			mi.material_override = mats[nm]
+	var rail := w.get_node_or_null("Rails")
+	if rail != null:
+		rail.material_override = _steel_material(Color(0.46, 0.44, 0.42), 0.42, 0.55)
+	var steel := w.get_node_or_null("Steel")
+	if steel != null:
+		steel.material_override = _steel_material(Color(0.40, 0.40, 0.42), 0.5, 0.5)
+	var buf := w.get_node_or_null("Buffers")
+	if buf != null:
+		buf.material_override = _steel_material(Color(0.62, 0.07, 0.05), 0.6, 0.1)
+
+
+# ---------------------------------------------------------------- menu + drive --
+func _open_menu() -> void:
+	if _menu_layer == null:
+		_menu_layer = CanvasLayer.new()
+		_menu_layer.layer = 20
+		add_child(_menu_layer)
+		menu = load("res://ui/start_menu.gd").new()
+		_menu_layer.add_child(menu)
+		menu.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		menu.setup(core, TrackSource.all_points(), TrackSource.menu_geometry())
+		menu.start_requested.connect(_on_start_requested)
+		menu.back_requested.connect(_on_back_requested)
+	_menu_layer.visible = true
+
+
+func _on_back_requested() -> void:
+	if session == null:
+		get_tree().quit()
 		return
+	_stop_drive()
+	_open_menu()
 
-	_make_environment()
-	cam = Camera3D.new()
-	cam.near = 0.15
-	cam.far = 9000.0
-	cam.fov = 65.0
-	add_child(cam)
-	cam.make_current()
 
-	var mats := _make_materials()
-	ow = ClassDB.instantiate("OWWorld")
-	ow.name = "OWWorld"
-	add_child(ow)
-	for k in mats.keys():
-		ow.set_material(k, mats[k])
-	var opts: Dictionary = scen.get("opts", {})
+func _stop_drive() -> void:
+	if session != null:
+		session.queue_free()
+		session = null
+	if world != null:
+		var par: Node = world.get_parent()
+		if par != null:
+			par.remove_child(world)
+		world.queue_free()
+		world = null
+	path = null
+
+
+func _on_start_requested(train_index: int, point_id: String) -> void:
+	var point := _find_point(point_id)
+	if point.is_empty():
+		return
+	if _menu_layer != null:
+		_menu_layer.visible = false
+	_stop_drive()
 	var t0 := Time.get_ticks_msec()
-	var ok: bool = ow.build(cache_dir, String(scen["area"]), float(scen["start_lat"]), float(scen["start_lon"]), float(scen["heading_deg"]), opts)
+	var res: Dictionary = TrackSource.build(self, point)
 	var build_ms := Time.get_ticks_msec() - t0
-	if not ok:
-		push_error("OWWorld build failed: " + String(ow.last_error()))
-		get_tree().quit(3)
-		return
-	var hide := OS.get_environment("OW_HIDE")
-	if hide != "":
-		for hn in hide.split(","):
-			var hc: Node = ow.get_node_or_null(hn)
-			if hc:
-				hc.visible = false
-	var st: Dictionary = ow.stats()
-	print("OW build ms=", build_ms)
-	print("OW stats=", JSON.stringify(st))
+	world = res.get("world")
+	path = res["path"]
+	_active_point = point
+	var note := str(res.get("note", ""))
+	if note != "":
+		print("[game] ", note)
+	if world != null:
+		_dress_world(world)
+		var st: Dictionary = world.stats()
+		print("[game] world built in %d ms (%s): route %.0f m, tracks %.0f m, crossings=%d stations=%d platforms=%d boards=%d frogs=%d buffers=%d" % [
+			build_ms, str(point.get("name", "")), float(st.get("routes_last_s", 0.0)) - float(st.get("routes_first_s", 0.0)),
+			float(st.get("track_len", 0.0)), int(st.get("crossings", 0)), int(st.get("stations", 0)),
+			int(st.get("platforms", 0)), int(st.get("station_boards", 0)), int(st.get("frogs", 0)), int(st.get("buffer_stops", 0))])
+		print("[game] stats=", JSON.stringify(st))
+		var ln := str(world.lineside_note())
+		if ln != "":
+			print("[game] lineside:\n", ln)
+	session = load("res://trains/scripts/train_session.gd").new()
+	add_child(session)
+	session.setup(core, train_index, path)
+	session.set_camera_mode("chase")
+	var sf: float = minf(path.length - 15.0, session.sim.consist_length() + 25.0)
+	session.sim.set_s_front(sf)
+	session.sim.set_speed_mps(0.0)
+	session.input_enabled = true
+	session.lights_on = true
+	session.refresh_view()
+	print("[game] drive: %s on %s; path %.0f m; real world=%s" % [str(session.info["name"]), str(point.get("name", "")), path.length, str(world != null)])
 
-	var shot_dir := OS.get_environment("OW_SHOT_DIR")
-	if shot_dir == "":
-		# interactive: put the camera in the driver seat at the route start
-		cam.position = ow.rail_point(0.0, 0.0, 2.6)
-		cam.look_at(ow.rail_point(120.0, 0.0, 1.2), Vector3.UP)
+
+func _find_point(id: String) -> Dictionary:
+	for p in TrackSource.all_points():
+		if str(p.get("id", "")) == id:
+			return p
+	return {}
+
+
+# ---------------------------------------------------------------- proof -------
+func _freeze() -> void:
+	if session != null:
+		session.set_process(false)
+		session.input_enabled = false
+
+
+func _frames(n: int) -> void:
+	for i in range(n):
+		await get_tree().process_frame
+
+
+func _save(dir: String, fname: String) -> void:
+	for i in range(3):
+		await get_tree().process_frame
+	await RenderingServer.frame_post_draw
+	var img: Image = get_viewport().get_texture().get_image()
+	if img.get_width() != 1280 or img.get_height() != 720:
+		img.resize(1280, 720, Image.INTERPOLATE_LANCZOS)
+	img.save_png(dir.path_join(fname))
+	print("[proof] saved ", fname, " ", img.get_width(), "x", img.get_height())
+
+
+func _cam(eye: Vector3, look: Vector3, fov: float = 60.0, up: Vector3 = Vector3.UP) -> Camera3D:
+	if _proof_cam == null:
+		_proof_cam = Camera3D.new()
+		_proof_cam.near = 0.1
+		_proof_cam.far = 9000.0
+		add_child(_proof_cam)
+	_proof_cam.fov = fov
+	_proof_cam.position = eye
+	_proof_cam.look_at(look, up)
+	_proof_cam.make_current()
+	print("[proof] cam eye=", eye, " look=", look)
+	return _proof_cam
+
+
+func _path_s_near(x: float, z: float) -> float:
+	var best := 1e20
+	var bs := 0.0
+	for i in range(path.s_arr.size()):
+		var dx: float = path.x_arr[i] - x
+		var dz: float = path.z_arr[i] - z
+		var d2: float = dx * dx + dz * dz
+		if d2 < best:
+			best = d2
+			bs = path.s_arr[i]
+	return bs
+
+
+func _run_proof(dir: String) -> void:
+	DirAccess.make_dir_recursive_absolute(dir)
+	_ensure_env()
+	_open_menu()
+	await _frames(2)
+	menu.select_train(1)
+	menu.select_point(0)
+	await _frames(2)
+	await _save(dir, "01_start_menu.png")
+	print("[proof] menu: train=%d point=%s" % [menu.get_selected_train(), str(menu.get_selected_point().get("name", ""))])
+
+	# Flow check through the menu signal: the default real pin (Stirling - Dunblane).
+	menu.start_requested.emit(1, "stirling_dunblane")
+	await _frames(2)
+	if session == null or world == null:
+		print("[proof] FAILED: START on the real pin did not open a real driving session")
+		get_tree().quit(1)
 		return
-	DirAccess.make_dir_recursive_absolute(shot_dir)
-	var only := OS.get_environment("OW_ONLY")
-	var settle := int(OS.get_environment("OW_SETTLE")) if OS.get_environment("OW_SETTLE") != "" else 4
-	var overview: Array = []
-	for v in scen.get("views", []):
-		var vname := String(v["name"])
-		if only != "" and not (vname in only.split(",")):
-			continue
-		var look_s := float(v.get("look_s", 0.0))
-		var look_lat := float(v.get("look_lateral", 0.0))
-		var look_h := float(v.get("look_height", 1.2))
-		var look: Vector3 = ow.rail_point(look_s, look_lat, look_h)
-		var eye: Vector3
-		var up := Vector3.UP
-		if bool(v.get("top", false)):
-			eye = ow.rail_point(look_s, look_lat, float(v.get("height", 120.0)))
-			up = Vector3(0, 0, -1)
-		else:
-			eye = ow.rail_point(float(v.get("s", 0.0)), float(v.get("lateral", 0.0)), float(v.get("eye", 2.6)))
-		cam.fov = float(v.get("fov", 65.0))
-		cam.position = eye
-		cam.look_at(look, up)
-		for i in range(settle):
-			await get_tree().process_frame
-		await RenderingServer.frame_post_draw
-		var img := get_viewport().get_texture().get_image()
-		# crop to the 1280x720 top-left if the window scaled
-		if img.get_width() != 1280 or img.get_height() != 720:
-			img.resize(1280, 720, Image.INTERPOLATE_LANCZOS)
-		var out_path := shot_dir.path_join(vname + ".png")
-		img.save_png(out_path)
-		print("OW shot ", vname, " eye=", eye, " look=", look)
-		overview.append({"name": vname, "file": out_path, "eye": [eye.x, eye.y, eye.z], "look": [look.x, look.y, look.z]})
-	var sf := OS.get_environment("OW_STATS_FILE")
-	if sf != "":
-		var f := FileAccess.open(sf, FileAccess.WRITE)
-		if f:
-			f.store_string(JSON.stringify({"build_ms": build_ms, "stats": st, "views": overview}, "  "))
+	print("[proof] menu START (real pin): train=%s real_world=%s path=%.0f m" % [str(session.info["name"]), str(world != null), path.length])
+
+	# Real line proof run: the full Stirling corridor on the HST 43159.
+	menu.start_requested.emit(1, "scenario_stirling")
+	await _frames(2)
+	if session == null or world == null:
+		print("[proof] FAILED: no real driving session for scenario_stirling")
+		get_tree().quit(1)
+		return
+	_freeze()
+	var inf: Dictionary = world.lineside_info()
+	session.set_camera_mode("chase")
+	session.sim.set_throttle(0)
+	session.sim.set_brake(0)
+	session.sim.set_reverser(0)
+	session.sim.set_s_front(330.0)
+	session.sim.set_speed_mps(0.0)
+	session.refresh_view()
+	await _save(dir, "02_hst_43159_chase.png")
+	print("[proof] 02 at path s=330 m (train front)")
+	session.set_camera_mode("side")
+	session.refresh_view()
+	await _save(dir, "03_hst_43159_side.png")
+	session.set_camera_mode("cab")
+	session.sim.set_s_front(420.0)
+	session.sim.set_speed_mps(0.0)
+	session.sim.set_throttle(6)
+	session.sim.set_brake(0)
+	session.sim.set_reverser(0)
+	session.simulate(22.0)
+	session.refresh_view()
+	await _save(dir, "04_hst_cab_hud_minimap.png")
+	print("[proof] 04 cab: speed=%.1f km/h s=%.0f m consist=%.0f m" % [session.sim.speed_kmh(), session.sim.get_s_front(), session.sim.consist_length()])
+
+	# Keep the train and its HUD out of the lineside close-ups.
+	session.rig.visible = false
+	session.hud.visible = false
+	session.minimap.visible = false
+	session.overlay.visible = false
+
+	var cr: Dictionary = {}
+	for c in inf.get("crossings", []):
+		cr = c
+		break
+	if not cr.is_empty():
+		var deck := Vector3(float(cr["x"]), float(cr["y"]), float(cr["z"]))
+		var rdir := Vector3(float(cr["dx"]), 0.0, float(cr["dz"])).normalized()
+		var sc := _path_s_near(deck.x, deck.z)
+		var sw := sc + float(world.route_first_s())
+		# Along the road approach, looking at the deck between the rails.
+		_cam(deck - rdir * 14.0 + Vector3(0, 4.4, 0), deck + Vector3(0, 0.1, 0), 55.0)
+		await _save(dir, "05_level_crossing_flush.png")
+		print("[proof] 05 crossing '%s' at route s=%.1f world=(%.1f,%.2f,%.1f) tracks=%d deck=%.2fx%.2f flush=%.4f m ramp=%.2f%% joined=%s" % [
+			str(cr["road"]), sw, deck.x, deck.y, deck.z, int(cr["tracks"]), float(cr["deck_len"]), float(cr["deck_w"]),
+			float(cr["flush"]), float(cr["ramp_grade"]) * 100.0, str(cr["joined"])])
+		# Driver's eye on approach along the line.
+		_cam(world.rail_point(sw - 26.0, 0.0, 2.5), world.rail_point(sw + 2.0, 0.0, 0.4), 55.0)
+		await _save(dir, "06_level_crossing_approach.png")
+	else:
+		print("[proof] no level crossing in this corridor")
+
+	var st: Dictionary = {}
+	for s in inf.get("stations", []):
+		st = s
+		break
+	var bd: Dictionary = {}
+	for b in inf.get("boards", []):
+		bd = b
+		break
+	if not st.is_empty():
+		var stw := Vector3(float(st["x"]), float(st["y"]), float(st["z"]))
+		var s_st := _path_s_near(stw.x, stw.z) + float(world.route_first_s())
+		_cam(world.rail_point(s_st - 48.0, 15.0, 8.5), world.rail_point(s_st + 6.0, -4.0, 1.0), 60.0)
+		await _save(dir, "07_station_platforms.png")
+		print("[proof] 07 station '%s' at route s=%.1f world=(%.1f,%.2f,%.1f) platforms=%d" % [str(st["name"]), s_st, stw.x, stw.y, stw.z, int(st["platforms"])])
+	if not bd.is_empty():
+		var bp := Vector3(float(bd["x"]), float(bd["y"]), float(bd["z"]))
+		var bf := Vector3(float(bd["fx"]), float(bd["fy"]), float(bd["fz"])).normalized()
+		_cam(bp + bf * 7.5 + Vector3(0, 0.9, 0), bp + Vector3(0, -0.12, 0), 48.0)
+		await _save(dir, "08_station_name_board.png")
+		print("[proof] 08 board '%s' at world=(%.1f,%.2f,%.1f) facing=(%.2f,%.2f,%.2f); boards in corridor=%d" % [str(bd["name"]), bp.x, bp.y, bp.z, bf.x, bf.y, bf.z, inf.get("boards", []).size()])
+
+	# Junctions: the Tuebingen yard on the real line (start point from the scenarios).
+	menu.start_requested.emit(1, "scenario_tuebingen")
+	await _frames(2)
+	if session == null or world == null:
+		print("[proof] FAILED: no real driving session for scenario_tuebingen")
+		get_tree().quit(1)
+		return
+	_freeze()
+	session.rig.visible = false
+	session.hud.visible = false
+	session.minimap.visible = false
+	session.overlay.visible = false
+	session.refresh_view()
+	var st2: Dictionary = world.stats()
+	_cam(world.rail_point(-243.0, 30.0, 7.5), world.rail_point(-211.0, 45.5, 0.3), 55.0)
+	await _save(dir, "09_junction_turnout.png")
+	_cam(world.rail_point(-250.0, 40.0, 255.0), world.rail_point(-250.0, 40.0, 0.0), 60.0, Vector3(0, 0, -1))
+	await _save(dir, "10_yard_joins_overhead.png")
+	print("[proof] 09/10 Tuebingen: loose_ends=%d near_joins=%d shared=%d dead_ends=%d frogs=%d check_rails=%d buffer_stops=%d cut=%.2f fill=%.2f" % [
+		int(st2.get("loose_ends", 0)), int(st2.get("near_joins", 0)), int(st2.get("shared_junctions", 0)),
+		int(st2.get("dead_ends", 0)), int(st2.get("frogs", 0)), int(st2.get("check_rails", 0)),
+		int(st2.get("buffer_stops", 0)), float(st2.get("cut_max", 0.0)), float(st2.get("fill_max", 0.0))])
+	print("[proof] done")
 	get_tree().quit(0)
