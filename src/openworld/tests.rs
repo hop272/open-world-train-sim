@@ -2653,7 +2653,7 @@ fn road_over_rail_by_bridge_tag_builds_a_clear_bridge() {
         .iter()
         .find(|c| c.kind == super::route_build::RoadCrossingKind::Over)
         .expect("road over rail crossing");
-    let required = cr.rail_y + CONTACT_WIRE_HEIGHT_M + TRAIN_HEIGHT_M + ROAD_BRIDGE_MARGIN_M;
+    let required = cr.rail_y + CONTACT_WIRE_HEIGHT_M.max(TRAIN_HEIGHT_M) + ROAD_BRIDGE_MARGIN_M;
     assert!(
         (cr.clearance_m - required).abs() < 1e-3,
         "deck underside clears track top plus wire plus train plus margin: {} vs {required}",

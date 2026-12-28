@@ -27,10 +27,14 @@ pub const TRAIN_HEIGHT_M: f32 = 3.6;
 /// Extra gap above the train and the overhead wire under a road bridge, metres.
 pub const ROAD_BRIDGE_MARGIN_M: f32 = 1.0;
 /// Road bridge deck underside above the rail top, metres: rail top plus the
-/// contact wire height plus the train height plus a margin. A tagged road
+/// taller of the train and the contact wire plus a margin. The train runs
+/// under the wire, so the two heights are not added together. A tagged road
 /// height may raise it, never lower it.
-pub const ROAD_BRIDGE_MIN_CLEARANCE_M: f32 =
-    CONTACT_WIRE_HEIGHT_M + TRAIN_HEIGHT_M + ROAD_BRIDGE_MARGIN_M;
+pub const ROAD_BRIDGE_MIN_CLEARANCE_M: f32 = if CONTACT_WIRE_HEIGHT_M > TRAIN_HEIGHT_M {
+    CONTACT_WIRE_HEIGHT_M + ROAD_BRIDGE_MARGIN_M
+} else {
+    TRAIN_HEIGHT_M + ROAD_BRIDGE_MARGIN_M
+};
 /// Road bridge deck slab thickness, metres.
 pub const ROAD_DECK_SLAB_M: f32 = 0.65;
 /// Road bridge parapet height above the deck and thickness, metres.
