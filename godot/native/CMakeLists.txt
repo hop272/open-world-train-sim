@@ -14,12 +14,28 @@ endif()
 set(GODOTCPP_TARGET "template_release" CACHE STRING "godot-cpp target" FORCE)
 add_subdirectory(third_party/godot-cpp EXCLUDE_FROM_ALL)
 
+# Lineside builder (level crossings + stations) from godot/lineside and the
+# small part of the data layer it shares (string helpers). The bridge file
+# supplies a PROJ-free ow::Projection with the world core's local metric.
+set(OW_LINESIDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../lineside")
+set(OW_DATA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../data")
 add_library(ow_native SHARED
     src/ow_core.cpp
     src/ow_gdext.cpp
+    src/ow_lineside_bridge.cpp
+    ${OW_LINESIDE_DIR}/src/lineside.cpp
+    ${OW_LINESIDE_DIR}/src/crossings.cpp
+    ${OW_LINESIDE_DIR}/src/stations.cpp
+    ${OW_LINESIDE_DIR}/src/mesh.cpp
+    ${OW_DATA_DIR}/src/util.cpp
 )
 target_include_directories(ow_native PRIVATE
     src
+    ${OW_LINESIDE_DIR}/include
+    ${OW_DATA_DIR}/include
+    ${OW_DATA_DIR}/src
+    ${OW_DATA_DIR}/third_party
+    ${OW_DATA_DIR}/third_party/nlohmann
     ${CMAKE_CURRENT_BINARY_DIR}/third_party/godot-cpp/gen/include
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/godot-cpp/include
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/godot-cpp/gdextension

@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+#include "ow_lineside.hpp"
+
 namespace ow {
 
 struct Vec2 {
@@ -68,6 +70,11 @@ struct WorldStats {
     double route_len = 0, track_len = 0, ground_tris = 0, track_tris = 0;
     double dem_min = 0, dem_max = 0, rails_min = 0, rails_max = 0;
     double cut_max = 0, fill_max = 0;
+    // Lineside (level crossings, stations) from the lineside builder.
+    int crossings = 0, stations = 0, platforms = 0, footbridges = 0, subways = 0;
+    int crossing_tracks_max = 0, crossing_tracks_sum = 0, crossings_joined = 0;
+    int station_boards = 0;
+    double worst_flush = 0, worst_ramp_grade = 0, lineside_tris = 0;
 };
 
 class World {
@@ -83,6 +90,12 @@ public:
     MeshBuf rails;
     MeshBuf steel;       // frog blocks, check rails
     MeshBuf buffers;     // buffer stop paintwork
+    // Lineside meshes (vertex colour, world metres) and the station name boards.
+    owx::MeshData road, ramp, deck, platform, safety, board, bridge, subway;
+    std::vector<owx::Board> boards;
+    std::vector<owx::CrossInfo> cross_list;
+    std::vector<owx::StationInfo> station_list;
+    std::string lineside_note;
 
     // Route (drivable main path found in the track graph from the start point).
     struct RoutePoint { double s; Vec2 p; };
@@ -94,6 +107,7 @@ public:
     void build_route();
     void build_ground();
     void build_track();
+    void build_lineside();
 
     // Helpers used by the Godot wrapper for cameras.
     double rail_level_at_s(double s) const;

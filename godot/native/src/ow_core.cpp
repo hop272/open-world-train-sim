@@ -1,5 +1,9 @@
 // Open World Train Sim - Godot 4 C++ core: data, ground, track and junctions.
 #include "ow_core.hpp"
+#include "ow_lineside.hpp"
+
+#include <fstream>
+#include <iterator>
 #include "ow_json.hpp"
 
 #include <algorithm>
@@ -480,7 +484,12 @@ void World::build_route() {
         double u = d > 1e-9 ? (arc - cum[lo]) / d : 0.0;
         return full[lo] + (full[hi] - full[lo]) * u;
     };
-    for (double s = s_lo; s <= s_hi + 0.01; s += I.route_step) I.route_pts.push_back(at(sP0 + s));
+    route.clear();
+    for (double s = s_lo; s <= s_hi + 0.01; s += I.route_step) {
+        I.route_pts.push_back(at(sP0 + s));
+        RoutePoint rp; rp.s = s; rp.p = {I.route_pts.back().x, I.route_pts.back().z};
+        route.push_back(rp);
+    }
     stats.route_len = std::max(0.0, s_hi);
 
     // Rail level profile: DEM along the route, smoothed, then grade limited to 2.5%.
@@ -1288,6 +1297,70 @@ World::~World() {
     impl_ = nullptr;
 }
 
+// ---------------------------------------------------------------- lineside
+
+void World::build_lineside() {
+    Impl &I = *impl_;
+    const WorldConfig &c = this->cfg;
+    std::string path = c.cache_dir + "/osm_" + c.area + ".json";
+    std::ifstream f(path, std::ios::binary);
+    if (!f) { lineside_note = "no OSM cache file at " + path; return; }
+    std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    if (text.size() < 64) { lineside_note = "OSM cache file is empty"; return; }
+    owx::Input in;
+    in.osm_json = std::move(text);
+    in.origin_lat = c.start_lat;
+    in.origin_lon = c.start_lon;
+    double reach = std::max(c.ahead, c.back) + c.ground_half + 200.0;
+    in.south = c.start_lat - reach / I.mlat;
+    in.north = c.start_lat + reach / I.mlat;
+    in.west = c.start_lon - reach / I.mlon;
+    in.east = c.start_lon + reach / I.mlon;
+    for (size_t i = 0; i < I.route_pts.size() && i < I.R.size(); ++i) {
+        double lat = 0, lon = 0;
+        I.to_geo(I.route_pts[i].x, I.route_pts[i].z, lat, lon);
+        in.lat.push_back(lat);
+        in.lon.push_back(lon);
+        in.rail_y.push_back(I.R[i]);
+    }
+    in.ground_fn = [&I](double lat, double lon) {
+        V2 p = I.to_local(lat, lon);
+        return I.dem_at_xy(p.x, p.z);
+    };
+    owx::Output out;
+    if (!owx::build(in, out)) {
+        lineside_note = out.error.empty() ? "lineside build failed" : out.error;
+        return;
+    }
+    road = std::move(out.road);
+    ramp = std::move(out.ramp);
+    deck = std::move(out.deck);
+    platform = std::move(out.platform);
+    safety = std::move(out.safety);
+    board = std::move(out.board);
+    bridge = std::move(out.bridge);
+    subway = std::move(out.subway);
+    boards = std::move(out.boards);
+    cross_list = std::move(out.cross_list);
+    station_list = std::move(out.station_list);
+    stats.crossings = out.crossings;
+    stats.stations = out.stations;
+    stats.platforms = out.platforms;
+    stats.footbridges = out.footbridges;
+    stats.subways = out.subways;
+    stats.crossing_tracks_max = out.crossing_tracks_max;
+    stats.crossing_tracks_sum = out.crossing_tracks_sum;
+    stats.crossings_joined = out.crossings_joined;
+    stats.station_boards = (int)boards.size();
+    stats.worst_flush = out.worst_flush;
+    stats.worst_ramp_grade = out.worst_ramp_grade;
+    stats.lineside_tris = (double)(road.tri_count() + ramp.tri_count() + deck.tri_count() +
+                                   platform.tri_count() + safety.tri_count() + board.tri_count() +
+                                   bridge.tri_count() + subway.tri_count());
+    lineside_note.clear();
+    for (const auto &d : out.diagnoses) { lineside_note += d; lineside_note += "\n"; }
+}
+
 bool World::load_and_build(const WorldConfig &c) {
     cfg = c;
     delete impl_;
@@ -1300,6 +1373,7 @@ bool World::load_and_build(const WorldConfig &c) {
     build_junctions(*this, *impl_, cfg);
     build_ground();
     build_track();
+    build_lineside();
     return true;
 }
 

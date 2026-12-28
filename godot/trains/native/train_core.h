@@ -1,0 +1,297 @@
+// Open World Train Sim: C++ train core.
+//
+// This file holds the engine-independent part of the train code: the catalog
+// of the five built-in British trains, the driving physics model (ported from
+// the Rust game's physics), and the procedural mesh builders for the train
+// bodies, their cabs and the cab interiors (built from the Rust game's
+// assets/cabs/<id>/cab.ron descriptions).
+//
+// The Godot binding lives in train_extension.cpp and only converts MeshData
+// to ArrayMesh / StandardMaterial3D and drives the Sim.
+#pragma once
+
+#include <cmath>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace tcore {
+
+// ---------------------------------------------------------------- math ----
+struct V3 {
+    float x = 0, y = 0, z = 0;
+    V3() = default;
+    V3(float x_, float y_, float z_) : x(x_), y(y_), z(z_) {}
+};
+inline V3 operator+(V3 a, V3 b) { return V3(a.x + b.x, a.y + b.y, a.z + b.z); }
+inline V3 operator-(V3 a, V3 b) { return V3(a.x - b.x, a.y - b.y, a.z - b.z); }
+inline V3 operator*(V3 a, float s) { return V3(a.x * s, a.y * s, a.z * s); }
+inline V3 operator*(float s, V3 a) { return V3(a.x * s, a.y * s, a.z * s); }
+inline V3 operator-(V3 a) { return V3(-a.x, -a.y, -a.z); }
+inline float dot(V3 a, V3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+inline V3 cross(V3 a, V3 b) {
+    return V3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
+}
+inline float length(V3 a) { return std::sqrt(dot(a, a)); }
+inline V3 normalize(V3 a) {
+    float l = length(a);
+    return l > 1e-9f ? a * (1.0f / l) : V3(0, 1, 0);
+}
+inline V3 lerp(V3 a, V3 b, float t) { return a + (b - a) * t; }
+
+struct Basis {
+    V3 x{1, 0, 0}, y{0, 1, 0}, z{0, 0, 1};
+    V3 apply(V3 v) const { return V3(x.x * v.x + y.x * v.y + z.x * v.z, x.y * v.x + y.y * v.y + z.y * v.z, x.z * v.x + y.z * v.y + z.z * v.z); }
+    Basis mul(const Basis& o) const {
+        Basis r;
+        r.x = apply(o.x);
+        r.y = apply(o.y);
+        r.z = apply(o.z);
+        return r;
+    }
+};
+Basis rot_x(float deg);
+Basis rot_y(float deg);
+Basis rot_z(float deg);
+
+// ------------------------------------------------------------- materials --
+struct MatDef {
+    std::string name;
+    float r = 0.5f, g = 0.5f, b = 0.5f;
+    float metallic = 0.0f;
+    float roughness = 0.6f;
+    float emissive = 0.0f;  // 0 = none; else emission energy multiplier of base colour
+    float opacity = 1.0f;
+    bool unlit = false;
+};
+
+struct Surface {
+    int mat = 0;
+    std::vector<float> v;  // interleaved px,py,pz,nx,ny,nz
+    std::vector<uint32_t> i;
+};
+
+struct MeshData {
+    std::vector<MatDef> mats;
+    std::vector<Surface> surfaces;
+};
+
+// Small immediate-mode mesh builder. All geometry is grouped by material into
+// one surface per material, with per-vertex normals so Godot can light it.
+class MeshBuilder {
+public:
+    MeshData data;
+
+    int mat(const char* name, float r, float g, float b, float metallic, float roughness, float emissive = 0.0f,
+            float opacity = 1.0f, bool unlit = false);
+    int mat_index(const char* name) const;
+
+    void vertex(int m, V3 p, V3 n, uint32_t& index);
+    // Triangle with an explicit outward normal; winding is fixed for Godot.
+    void tri_n(int m, V3 a, V3 b, V3 c, V3 na, V3 nb, V3 nc);
+    void tri_flat(int m, V3 a, V3 b, V3 c, V3 out);
+    // Quad a,b,c,d (in order around the face) with outward normal out.
+    void quad_flat(int m, V3 a, V3 b, V3 c, V3 d, V3 out);
+    void quad_flat2(int m, V3 a, V3 b, V3 c, V3 d);  // normal from the points
+    void box(V3 c, V3 size, int m, const Basis& B = Basis());
+    void box_minmax(V3 lo, V3 hi, int m);
+    // Cylinder centred at c. axis: 0 = X, 1 = Y, 2 = Z. r2 >= 0 gives a cone top.
+    void cyl(V3 c, float r, float h, int m, int axis = 1, int seg = 16, float r2 = -1.0f, bool caps = true);
+    void sphere(V3 c, float r, int m, int seg = 12);
+    void beam(V3 a, V3 b, float radius, int m, int seg = 8);
+    // Ring with major radius R and tube radius r in the local XY plane of B,
+    // swept from 0 to arc_deg (degrees, 360 = full ring).
+    void torus(V3 c, float R, float r, float arc_deg, int m, const Basis& B = Basis(), int seg = 24, int tube = 8);
+    void add(const MeshBuilder& o, const Basis& B = Basis(), V3 t = V3());
+    // Add another builder's geometry using one fixed material for everything.
+    void add_override(const MeshBuilder& o, int mat, const Basis& B = Basis(), V3 t = V3());
+    int vertex_count() const;
+};
+
+// Vertical rounded body section (same shape as the Rust game's body_section).
+// Lists points clockwise starting at the left bottom corner.
+void body_section(float w, float y0, float y1, float shoulder, float arch, std::vector<V3>& out);
+// Extra points on the vertical side at given heights (for crisp livery bands).
+void body_section_ex(float w, float y0, float y1, float shoulder, float arch, const float* extra_y, int extra_n,
+                     std::vector<V3>& out);
+
+// --------------------------------------------------------------- catalog --
+enum Livery { LIV_GBRF, LIV_INTERCITY, LIV_NORTHERN, LIV_COAL, LIV_PENDOLINO, LIV_BR_GREEN };
+enum VehicleKind { VK_LOCO, VK_POWER_CAR, VK_DMU_CAR, VK_COACH, VK_WAGON };
+
+struct VehicleDef {
+    int kind = VK_COACH;
+    float length_m = 20.0f;  // body length (coupler-face length adds BUILTIN_COUPLER_GAP_M)
+    int livery = LIV_INTERCITY;
+    std::string label;
+    std::string cab;  // cab id ("hst", ...) or empty
+    float mass_t = 40.0f, power_kw = 0.0f, max_tractive_kn = 0.0f, max_brake_kn = 25.0f, max_speed_kmh = 160.0f;
+    int bogie_count = 2;
+    float bogie_centre_length_m = 15.0f;
+    float rigid_wheelbase_m = 2.4384f;
+    float wheel_radius_m = 0.4572f;
+    std::vector<float> axle_offsets_m;  // relative to vehicle centre, sorted
+    int powered_axles = 0;
+    bool electric = false, tilting = false;
+    std::string wagon_type;  // Engine, Passenger, Freight
+};
+
+struct TrainDef {
+    std::string name, number, description;
+    int kind = 0;
+    float mass_kg = 0, power_kw = 0, max_tractive_kn = 0, max_brake_kn = 0, max_speed_kmh = 0;
+    std::vector<VehicleDef> vehicles;
+    float coupler_face_length_m(int i) const;
+    float consist_length_m() const;
+    float vehicle_center_offset(int i) const;  // from the front of the train
+    float loco_center_offset() const;
+    float axle_count() const;
+    float adhesive_mass_kg() const;
+    float adhesive_axles() const;
+};
+
+const std::vector<TrainDef>& catalog();
+const TrainDef& train_def(int index);
+int train_count();
+int cab_index_for(const std::string& cab_id);  // index into catalog, or -1
+const char* reverser_label(int rev);
+
+// ------------------------------------------------------------- simulation --
+// Driving model per train, ported from the Rust core physics: tractive effort
+// limited by maximum force, power and Curtius-Kniffler wheel/rail adhesion;
+// Davis rolling and air resistance with starting friction; gravity on the
+// grade; brake-shoe friction; speed-limit warning and optional assist; plus
+// air-brake gauge pressures for the cab dials.
+struct Sim {
+    int train_index = 0;
+    float s_front = 0.0f;    // metres from the start of the line to the train front
+    float speed_mps = 0.0f;  // signed, positive in the direction of increasing s
+    int throttle = 0;        // 0..8
+    int brake = 0;           // 0..5
+    int reverser = 0;        // 0 = forward, 1 = neutral, 2 = reverse
+    float consist_length = 0.0f;
+    float loco_center_offset = 0.0f;
+
+    // Live state for the cab gauges and HUD.
+    float brake_pipe_psi = 90.0f;
+    float brake_cyl_psi = 0.0f;
+    float main_res_psi = 100.0f;
+    float traction_n = 0.0f;
+    float resistance_n = 0.0f;
+    float brake_force_n = 0.0f;
+    float wheel_distance_m = 0.0f;
+    float fuel_pct = 82.0f;
+    float speed_limit_kmh = 160.0f;
+    bool speeding = false;
+    bool auto_brake = false;
+    float over_s = 0.0f;
+    int auto_brake_notch = 0;
+    float limit_grade_pct = 0.0f;
+
+    void reset(int index);
+    void step(float dt, float grade_pct, float limit_kmh, bool enforce_limit);
+    float speed_kmh() const;
+    float speed_mph() const;
+    float max_speed_kmh() const;
+    float throttle_frac() const;
+    float brake_frac() const;
+    float reverser_sign() const;
+    float traction_power_kw() const;
+    float amps() const;     // cab ammeter reading, x100 A
+    float load_pct() const; // fraction of available power in use, 0..100
+    float car_s(int car) const;
+    float distance_to_stop_m() const;
+    void notch_up();
+    void notch_down();
+    void brake_apply();
+    void brake_release();
+    void cycle_reverser();
+    void emergency_brake();
+
+private:
+    float m_drive_force(float v) const;
+    float m_resistance(float v) const;
+    float m_brake_force(float v) const;
+    float m_adhesion_limit(float v) const;
+};
+
+// -------------------------------------------------------- train geometry ---
+struct AxleMesh {
+    float z = 0.0f;  // axle centre along the vehicle (vehicle origin = centre, +Z = forward)
+    MeshData mesh;   // origin at the axle centre; rotation about local X spins the wheel
+};
+
+struct LabelDef {
+    std::string text;
+    V3 pos;
+    Basis basis;  // label plane; text reads along +X of basis, up is +Y
+    float height = 0.3f;  // cap height in metres
+    float r = 1, g = 1, b = 1;
+    float bg_r = 0, bg_g = 0, bg_b = 0, bg_alpha = 0.0f;
+    float outline = 0.0f;
+};
+
+struct VehicleModel {
+    MeshData body;                 // everything that does not spin
+    std::vector<AxleMesh> axles;   // one spinning wheel set per axle
+    std::vector<LabelDef> labels;  // lettering and numbers
+    std::string cab_id;            // cab in this vehicle, or empty
+    float cab_z = 0.0f;            // cab eye origin offset from the vehicle centre
+};
+
+struct TrainModelData {
+    std::vector<VehicleModel> vehicles;
+    float consist_length = 0.0f;
+};
+
+TrainModelData build_train(int index);
+
+// ---------------------------------------------------------------- cabs -----
+struct CabReadout {
+    std::string label;
+    int value = 0;
+    std::string unit;
+    float x = 0, y = 0, width = 10, font_size = 14;
+    float r = 1, g = 1, b = 1;
+};
+
+struct CabLightDef {
+    V3 pos;
+    float r = 1, g = 1, b = 1;
+    float intensity = 200.0f, range = 4.0f;
+};
+
+struct CabDyn {
+    // kind: "lever" (key throttle/brake/reverser) or "needle" (key = dial key)
+    std::string kind;
+    std::string key;
+    MeshData mesh;
+    V3 pivot;
+    Basis basis;
+    char axis = 'x';         // lever rotation axis
+    float sweep_deg = 55.0f; // lever sweep
+    int value_kind = 0;      // needle: dial value enum
+    bool has_value2 = false;
+    int value2_kind = 0;
+    float radius = 0.05f;
+    float vmin = 0, vmax = 100, from_deg = 225, to_deg = 135;
+    // lamp (kind == "lamp"): colour when lit, kind: 0 green, 1 caution, 2 danger, 3 aws
+    float lr = 0, lg = 0, lb = 0;
+    float lamp_radius = 0.016f;
+};
+
+struct CabData {
+    std::string id, title;
+    V3 eye_point{0, 3.0f, 0};
+    float start_pitch = 0, start_yaw = 0;  // degrees, positive pitch looks down
+    float limit_pitch = 35, limit_yaw = 70;
+    MeshData statics;
+    std::vector<CabDyn> dynamics;
+    std::vector<LabelDef> labels;
+    std::vector<CabLightDef> lights;
+    std::vector<CabReadout> readouts;
+};
+
+CabData build_cab(const std::string& id);
+
+}  // namespace tcore
