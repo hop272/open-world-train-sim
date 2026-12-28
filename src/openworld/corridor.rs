@@ -1666,6 +1666,7 @@ impl CorridorParser {
         let walkway = tag(tags, "highway")
             .is_some_and(|h| matches!(h, "footway" | "pedestrian" | "path" | "steps"));
         if walkway
+            && tag(tags, "footway") != Some("sidewalk")
             && (is_bridge_tag(tag(tags, "bridge")) || tag(tags, "man_made") == Some("bridge"))
         {
             self.data.station_structures.push(StationStructure {
@@ -1677,6 +1678,7 @@ impl CorridorParser {
             return;
         }
         if walkway
+            && tag(tags, "footway") != Some("sidewalk")
             && (is_tunnel_tag(tag(tags, "tunnel")) || tag(tags, "footway") == Some("underpass"))
         {
             self.data.station_structures.push(StationStructure {

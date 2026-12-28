@@ -795,7 +795,6 @@ fn british_osm_station_and_platform_tags_reach_plan_and_chunks_both_ways() {
 }
 
 #[test]
-#[test]
 fn tagged_station_canopy_footbridge_subway_and_building_are_built_without_guessing() {
     use super::corridor::*;
     let json = r#"{
@@ -812,7 +811,9 @@ fn tagged_station_canopy_footbridge_subway_and_building_are_built_without_guessi
         {"type":"way","id":6,"tags":{"highway":"footway","bridge":"yes"},
          "geometry":[{"lat":56.1060,"lon":-3.9507},{"lat":56.1060,"lon":-3.9492}]},
         {"type":"way","id":7,"tags":{"highway":"footway","tunnel":"yes"},
-         "geometry":[{"lat":56.1080,"lon":-3.9507},{"lat":56.1080,"lon":-3.9492}]}
+         "geometry":[{"lat":56.1080,"lon":-3.9507},{"lat":56.1080,"lon":-3.9492}]},
+        {"type":"way","id":8,"tags":{"highway":"footway","footway":"sidewalk","bridge":"yes"},
+         "geometry":[{"lat":56.1065,"lon":-3.9507},{"lat":56.1065,"lon":-3.9492}]}
       ]}"#;
     let bbox = Bbox::new(56.09, -3.97, 56.12, -3.93);
     let corridor = parse_overpass_corridor(json, bbox).expect("corridor");
@@ -821,7 +822,7 @@ fn tagged_station_canopy_footbridge_subway_and_building_are_built_without_guessi
     assert_eq!(
         corridor.station_structures.len(),
         3,
-        "canopy, footbridge and subway tags make structures"
+        "canopy, footbridge and subway tags make structures; a road-bridge sidewalk is not a station footbridge"
     );
     let (alignment, track, mut dem) = station_test_alignment(&[(56.099, -3.95), (56.111, -3.95)]);
     let features = super::world::project_features(&alignment, &corridor, &mut dem);

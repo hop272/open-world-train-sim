@@ -4558,6 +4558,7 @@ fn platform_outer_at(
     features: &OwFeatures,
     other_rails: &[&super::world::OwRail],
     track: &TrackPath,
+    roads: &[RoadBed],
     s: f32,
     side: f32,
     inner: f32,
@@ -4589,10 +4590,18 @@ fn platform_outer_at(
                 continue;
             }
             let lat_abs = lat.abs();
-            if lat_abs <= inner + 0.15 {
-                return None;
+            if lat_abs <= inner + 0.05 {
+                // Another track lies between the driven line and this platform.
+                // The platform edge must still clear that track's train body.
+                if inner - lat_abs + 1e-3 < req {
+                    return None;
+                }
+                continue;
             }
-            outer = outer.min(lat_abs - req);
+            // Keep the outer edge clear of any track on the platform side.
+            if lat_abs < outer + req {
+                outer = outer.min(lat_abs - req);
+            }
         }
     }
     for _ in 0..4 {
@@ -4611,6 +4620,22 @@ fn platform_outer_at(
     }
     let outer_p = centre + right * outer - shift;
     if other_track_distance_to(other_rails, outer_p) + 1e-3 < req {
+        return None;
+    }
+    // Keep the platform strip off every road: narrow from the outer edge.
+    let inner_p = centre + right * inner - shift;
+    if point_on_road(inner_p, roads, 0.4) {
+        return None;
+    }
+    while outer >= inner + PLATFORM_MIN_WIDTH_M {
+        let mid_p = centre + right * ((inner + outer) * 0.5) - shift;
+        let out_p = centre + right * outer - shift;
+        if !point_on_road(mid_p, roads, 0.4) && !point_on_road(out_p, roads, 0.4) {
+            break;
+        }
+        outer -= 0.3;
+    }
+    if outer < inner + PLATFORM_MIN_WIDTH_M {
         return None;
     }
     Some(outer)
@@ -4641,26 +4666,27 @@ fn platform_safe_spans(
     let mut prev_s = s0;
     for k in 0..=n {
         let s = s0 + (s1 - s0) * k as f32 / n as f32;
-        let road_clear = |s_here: f32| -> bool {
-            let smp = track.sample(s_here.clamp(0.0, len));
-            let right = Vec2::new(smp.right().x, smp.right().z) * side;
-            let centre = Vec2::new(smp.position.x, smp.position.z);
-            let shift = frame_shift(alignment, track, s_here.clamp(0.0, len));
-            let a = centre + right * inner - shift;
-            let b = centre + right * outer - shift;
-            let m = (a + b) * 0.5;
-            !point_on_road(a, roads, 0.4)
-                && !point_on_road(m, roads, 0.4)
-                && !point_on_road(b, roads, 0.4)
-        };
         let req = clearance::platform_edge_clearance();
         let footprint_clear = |s_here: f32| -> bool {
             let smp = track.sample(s_here.clamp(0.0, len));
             let right = Vec2::new(smp.right().x, smp.right().z) * side;
             let centre = Vec2::new(smp.position.x, smp.position.z);
             let shift = frame_shift(alignment, track, s_here.clamp(0.0, len));
+            let Some(outer_here) = platform_outer_at(
+                alignment,
+                features,
+                other_rails,
+                track,
+                roads,
+                s_here.clamp(0.0, len),
+                side,
+                inner,
+                outer,
+            ) else {
+                return false;
+            };
             for k in 0..=8 {
-                let lat = inner + (outer - inner) * k as f32 / 8.0;
+                let lat = inner + (outer_here - inner) * k as f32 / 8.0;
                 let p = centre + right * lat - shift;
                 if other_track_distance_to(other_rails, p) + 0.06 < req {
                     return false;
@@ -4668,20 +4694,26 @@ fn platform_safe_spans(
             }
             true
         };
-        let valid = !s_in_intervals(s, &forbidden, 1.0)
-            && road_clear(s)
-            && footprint_clear(s)
-            && platform_outer_at(
-                alignment,
-                features,
-                other_rails,
-                track,
-                s,
-                side,
-                inner,
-                outer,
-            )
-            .is_some();
+        let turn_ok = !s_in_intervals(s, &forbidden, 1.0);
+        let road_ok = true;
+        let outer_ok = platform_outer_at(
+            alignment,
+            features,
+            other_rails,
+            track,
+            roads,
+            s,
+            side,
+            inner,
+            outer,
+        )
+        .is_some();
+        let foot_ok = if turn_ok && road_ok && outer_ok {
+            footprint_clear(s)
+        } else {
+            false
+        };
+        let valid = turn_ok && road_ok && outer_ok && foot_ok;
         if valid {
             if start.is_none() {
                 start = Some(s);
@@ -4705,6 +4737,7 @@ fn platform_safe_spans(
 /// a mapped OSM/OS outline: side, inner offset, outer offset and route span.
 fn mapped_platform_strip(
     alignment: &Alignment,
+    other_rails: &[&super::world::OwRail],
     pf: &super::world::OwPlatform,
 ) -> Option<(f32, f32, f32, f32, f32)> {
     if pf.outline.len() < 2 {
@@ -4746,15 +4779,61 @@ fn mapped_platform_strip(
     }
     let inner_source = on_side.iter().cloned().fold(f32::INFINITY, f32::min);
     let outer_source = on_side.iter().cloned().fold(0.0f32, f32::max);
-    // One general edge offset: the platform edge sits clear of the loading
-    // gauge and rail head, so there is no gap to the rail and no intrusion.
-    let inner = clearance::platform_edge_min_lateral();
-    let width = if pf.area {
-        (outer_source - inner_source).clamp(PLATFORM_MIN_WIDTH_M, PLATFORM_MAX_WIDTH_M)
+    // The map outline fixes where the platform sits: an island platform or a
+    // platform beyond another track keeps its own lateral offset. Only push
+    // the edge out when the map outline reaches inside the train envelope.
+    let edge = clearance::platform_edge_min_lateral();
+    let (inner, width) = if pf.area {
+        let inner = inner_source.max(edge);
+        let width = (outer_source - inner_source).clamp(PLATFORM_MIN_WIDTH_M, PLATFORM_MAX_WIDTH_M);
+        (inner, width)
     } else {
-        PLATFORM_DEFAULT_WIDTH_M
+        let inner = ((inner_source + outer_source) * 0.5).max(edge);
+        (inner, PLATFORM_DEFAULT_WIDTH_M)
     };
-    let outer = inner + width;
+    // Clear the mapped strip of other running lines near the station: an
+    // edge inside another track's train envelope moves clear of that track.
+    let req = clearance::platform_edge_clearance();
+    let mut inner = inner;
+    let mut outer = inner + width;
+    let mut rails: Vec<f32> = Vec::new();
+    for rail in other_rails {
+        for p in &rail.points {
+            let (rs, rl) = platform_sd(alignment, *p);
+            if (rs - pf.s).abs() <= 12.0 + pf.radius * 0.15 && rl * side > 0.0 {
+                rails.push(rl.abs());
+            }
+        }
+    }
+    rails.sort_by(|a, b| a.total_cmp(b));
+    rails.dedup_by(|a, b| (*a - *b).abs() < 0.05);
+    let outer_pref = inner + width;
+    let band = outer_pref + req;
+    let shift = req + 0.05;
+    let mut new_inner = inner;
+    let mut clamp_outer = outer_pref;
+    for la in rails {
+        if la > band {
+            break;
+        }
+        if la < inner {
+            if inner - la < shift {
+                new_inner = new_inner.max(la + shift);
+            }
+        } else if la < outer_pref + req {
+            if la - req >= inner + PLATFORM_MIN_WIDTH_M {
+                clamp_outer = clamp_outer.min(la - req);
+            } else {
+                new_inner = new_inner.max(la + shift);
+            }
+        }
+    }
+    if new_inner > inner {
+        inner = new_inner;
+        outer = inner + width;
+    } else {
+        outer = clamp_outer;
+    }
     if s_max - s_min < PLATFORM_MIN_LEN_M || outer < inner + PLATFORM_MIN_WIDTH_M {
         return None;
     }
@@ -4780,7 +4859,9 @@ fn build_platforms(
         if !in_chunk(pf.s, pf.radius + 10.0) {
             continue;
         }
-        let Some((side, inner, outer, pf_s0, pf_s1)) = mapped_platform_strip(alignment, pf) else {
+        let Some((side, inner, outer, pf_s0, pf_s1)) =
+            mapped_platform_strip(alignment, &other_rails, pf)
+        else {
             continue;
         };
         let spans = platform_safe_spans(
@@ -4811,6 +4892,7 @@ fn build_platforms(
                 outer,
                 pads,
                 waters,
+                roads,
                 &name,
                 pf.covered,
             );
@@ -4864,6 +4946,7 @@ fn emit_generated_platform(
     outer: f32,
     pads: &[BuildingPad],
     waters: &[WaterBed],
+    roads: &[RoadBed],
     station_name: &str,
     covered: bool,
 ) {
@@ -4883,6 +4966,7 @@ fn emit_generated_platform(
             features,
             other_rails,
             track,
+            roads,
             sf,
             side,
             inner,
@@ -4996,14 +5080,30 @@ fn emit_generated_platform(
             WHITE,
         );
     }
-    let width = outer - inner;
-    if width < PLATFORM_MIN_WIDTH_M {
-        return;
-    }
+    // The strip can narrow along its length to clear a road or another
+    // track, so furniture follows the real platform width at its own s.
+    let outer_at = |s: f32| -> f32 {
+        platform_outer_at(
+            alignment,
+            features,
+            other_rails,
+            track,
+            roads,
+            s.clamp(0.0, alignment.length_m),
+            side,
+            inner,
+            outer,
+        )
+        .unwrap_or(outer)
+    };
     // Station name boards at both ends of the platform, on the platform.
-    let sign_lat = inner + width.min(1.4) * 0.5;
     if !station_name.is_empty() && s_hi - s_lo >= 4.0 {
         for s_sign in [s_lo + 1.4, s_hi - 1.4] {
+            let width_here = outer_at(s_sign) - inner;
+            if width_here < PLATFORM_MIN_WIDTH_M {
+                continue;
+            }
+            let sign_lat = inner + width_here.min(1.4) * 0.5;
             emit_platform_board(
                 chunk,
                 alignment,
@@ -5020,7 +5120,6 @@ fn emit_generated_platform(
         }
     }
     // Regular platform lamps along the outer part of the platform.
-    let lamp_lat = inner + width * 0.78;
     let span = (s_hi - s_lo).max(0.0);
     let n_lamps = ((span / PLATFORM_LAMP_SPACING_M).floor() as usize).max(1);
     let mut lamp_s: Vec<f32> = Vec::new();
@@ -5036,6 +5135,11 @@ fn emit_generated_platform(
         }
     }
     for s in lamp_s {
+        let width_here = outer_at(s) - inner;
+        if width_here < PLATFORM_MIN_WIDTH_M {
+            continue;
+        }
+        let lamp_lat = inner + width_here * 0.78;
         let sf = s.clamp(0.0, alignment.length_m);
         let smp = track.sample(sf);
         let r = Vec2::new(smp.right().x, smp.right().z) * side;
@@ -5064,7 +5168,6 @@ fn emit_generated_platform(
         let c_hi = s_hi - 1.0;
         let n_c = (((c_hi - c_lo) / 3.0).ceil() as usize).max(1);
         let in_off = inner + 0.25;
-        let out_off = (outer - 0.20).max(in_off + 0.5);
         let mut prev: Option<(Vec2, Vec2, f32)> = None;
         for k in 0..=n_c {
             let s = c_lo + (c_hi - c_lo) * k as f32 / n_c as f32;
@@ -5072,6 +5175,7 @@ fn emit_generated_platform(
             let sm = track.sample(sf);
             let rr = Vec2::new(sm.right().x, sm.right().z) * side;
             let cc = Vec2::new(sm.position.x, sm.position.z);
+            let out_off = (outer_at(s) - 0.20).max(in_off + 0.5);
             let pi = cc + rr * in_off;
             let po = cc + rr * out_off;
             let y = sm.position.y + PLATFORM_TOP_ABOVE_RAIL_M + PLATFORM_CANOPY_HEIGHT_M;
@@ -5107,7 +5211,7 @@ fn emit_generated_platform(
             let sm = track.sample(sf);
             let rr = Vec2::new(sm.right().x, sm.right().z);
             let cc = Vec2::new(sm.position.x, sm.position.z);
-            let cp = cc + rr * side * (out_off - 0.15);
+            let cp = cc + rr * side * (outer_at(s) - 0.35);
             let y0 = sm.position.y + PLATFORM_TOP_ABOVE_RAIL_M;
             let top = y0 + PLATFORM_CANOPY_HEIGHT_M;
             chunk.solid(Surface::MastSteel).box_yaw(
@@ -5308,7 +5412,7 @@ fn build_stations(
                 return false;
             }
             let Some((pf_side, pf_inner, pf_outer, pf_s0, pf_s1)) =
-                mapped_platform_strip(alignment, pf)
+                mapped_platform_strip(alignment, &other_rails, pf)
             else {
                 return false;
             };
@@ -5356,6 +5460,7 @@ fn build_stations(
                     strip_outer,
                     pads,
                     waters,
+                    roads,
                     &st.name,
                     false,
                 );
@@ -5388,6 +5493,7 @@ fn build_stations(
                         strip_outer,
                         pads,
                         waters,
+                        roads,
                         &st.name,
                         false,
                     );
@@ -5400,6 +5506,28 @@ fn build_stations(
 }
 
 // Station structures are built below, after this function's closing brace.
+
+/// True when the map way passes close to (or across) the driven track centre
+/// line. Also returns the way length along its full point list, metres.
+fn polyline_crosses_track(alignment: &Alignment, pts: &[Vec2]) -> (bool, f32) {
+    let limit = clearance::clearance_half_width() + 0.6;
+    let mut across = false;
+    let mut len = 0.0f32;
+    for w in pts.windows(2) {
+        let seg = w[1] - w[0];
+        let l = seg.length();
+        len += l;
+        let steps = ((l / 0.5).ceil() as usize).max(1);
+        for k in 0..=steps {
+            let p = w[0] + seg * (k as f32 / steps as f32);
+            let (_, lat) = platform_sd(alignment, p);
+            if lat.abs() <= limit {
+                across = true;
+            }
+        }
+    }
+    (across, len)
+}
 
 /// Build only tagged station structures: canopies, footbridges and subways
 /// whose map outline is inside a station area. No tag means nothing is built.
@@ -5421,11 +5549,14 @@ fn build_station_structures(
         features
             .stations
             .iter()
-            .any(|st| (st.s - s).abs() <= st.radius + radius + 60.0 || (st.s - s).abs() <= 200.0)
+            .any(|st| (st.s - s).abs() <= st.radius + radius + 20.0)
     };
     let edge = clearance::platform_edge_min_lateral();
     for fac in &features.station_structures {
-        if !in_chunk(fac.s, fac.radius + 10.0) || !near_station(fac.s, fac.radius) {
+        if !in_chunk(fac.s, fac.radius + 10.0) {
+            continue;
+        }
+        if !near_station(fac.s, fac.radius) {
             continue;
         }
         match fac.kind {
@@ -5532,25 +5663,21 @@ fn build_station_structures(
                 let yaw = d.x.atan2(d.y);
                 let mid = (a + b) * 0.5;
                 let shift = frame_shift(alignment, track, fac.s);
-                let mut across = false;
-                let steps = (len / 1.0).ceil().max(2.0) as usize;
-                for k in 0..=steps {
-                    let p = a.lerp(b, k as f32 / steps as f32);
-                    let (_, lat) = platform_sd(alignment, p);
-                    if lat.abs() < clearance::clearance_half_width() + 0.6 {
-                        across = true;
-                        break;
-                    }
+                // A station footbridge carries people across the line. Build
+                // only a way that itself crosses the driven track: skip stair
+                // pieces on one side and long public bridges beside a station.
+                let (across, plen) = polyline_crosses_track(alignment, &fac.outline);
+                let (_, la) = platform_sd(alignment, a);
+                let (_, lb) = platform_sd(alignment, b);
+                if !across || plen < 4.0 || plen > 60.0 || la.abs() > 20.0 || lb.abs() > 20.0 {
+                    continue;
                 }
                 let (_, rail_y) = alignment.local_at(fac.s.clamp(0.0, alignment.length_m));
                 let g_a = ground_surface(alignment, dem, &features.rails, pads, waters, a, shift);
                 let g_b = ground_surface(alignment, dem, &features.rails, pads, waters, b, shift);
                 let mut underside = g_a.max(g_b) + 2.7;
-                if across {
-                    underside = underside.max(
-                        rail_y + PLATFORM_TOP_ABOVE_RAIL_M + clearance::CLEARANCE_TOP_M + 0.35,
-                    );
-                }
+                underside = underside
+                    .max(rail_y + PLATFORM_TOP_ABOVE_RAIL_M + clearance::CLEARANCE_TOP_M + 0.35);
                 let thick = 0.24f32;
                 let half_len = len * 0.5 + 0.6;
                 chunk.solid(Surface::PlatformTop).box_yaw(
@@ -5604,6 +5731,14 @@ fn build_station_structures(
                 }
                 let yaw = d.x.atan2(d.y);
                 let mid = (a + b) * 0.5;
+                // Only a subway that passes under the driven line links the
+                // platforms; a short footway tunnel beside them is not one.
+                let (across, plen) = polyline_crosses_track(alignment, &fac.outline);
+                let (_, la) = platform_sd(alignment, a);
+                let (_, lb) = platform_sd(alignment, b);
+                if !across || la * lb >= 0.0 || plen < 4.0 || plen > 40.0 {
+                    continue;
+                }
                 let (_, rail_y) = alignment.local_at(fac.s.clamp(0.0, alignment.length_m));
                 let roof_top = rail_y
                     - super::world::BALLAST_DEPTH_M
@@ -16741,6 +16876,98 @@ mod tests {
     }
 
     #[test]
+    fn platform_edge_sits_next_to_the_driven_rail() {
+        let (alignment, track, mut dem, mut features) = sample_alignment();
+        // Map outline reaches into the train envelope; the built edge must sit
+        // at the platform step clearance beside the rail, not at the old 3.2 m.
+        features.platforms.push(mapped_platform(
+            platform_rect(-8.0, -1.0, 30.0, 90.0),
+            60.0,
+            35.0,
+        ));
+        let chunk = build_photo_chunk(
+            &alignment,
+            &features,
+            &mut dem,
+            &track,
+            0.0,
+            120.0,
+            Quality::Low,
+        );
+        let req = clearance::platform_edge_clearance();
+        let shift = frame_shift(&alignment, &track, 60.0);
+        let pts = platform_mesh_points(&chunk);
+        assert!(!pts.is_empty(), "platform beside the rail must be built");
+        let min_lat = pts
+            .iter()
+            .map(|p| clearance::lateral_distance(&alignment, *p - shift))
+            .fold(f32::INFINITY, f32::min);
+        assert!(
+            min_lat + 1e-3 >= req,
+            "platform edge {min_lat} m inside the train envelope {req} m"
+        );
+        assert!(
+            min_lat <= req + 0.15,
+            "platform edge sits at {min_lat} m from the rail, not beside it (max {})",
+            req + 0.15
+        );
+    }
+
+    #[test]
+    fn mapped_platform_clears_another_track_beside_or_between_it() {
+        let req = clearance::platform_edge_clearance();
+        let place = |outline: Vec<Vec2>, rail_x: f32| -> PhotoChunk {
+            let (alignment, track, mut dem, mut features) = sample_alignment();
+            features
+                .platforms
+                .push(mapped_platform(outline, 60.0, 35.0));
+            let mut rail = Vec::new();
+            let mut z = 20.0f32;
+            while z <= 100.0 + 1e-3 {
+                rail.push(Vec2::new(rail_x, z));
+                z += 1.0;
+            }
+            features.rails.push(super::super::world::OwRail {
+                source: "OSM",
+                points: rail,
+                s: 60.0,
+                radius: 50.0,
+                connector: false,
+                look: 0,
+            });
+            build_photo_chunk(
+                &alignment,
+                &features,
+                &mut dem,
+                &track,
+                0.0,
+                120.0,
+                Quality::Low,
+            )
+        };
+        // Second track just inside the driven side of the mapped platform:
+        // the platform must move out clear of it, not stand on it.
+        let rail_x = 6.0;
+        let pts = platform_mesh_points(&place(platform_rect(4.0, 8.0, 30.0, 90.0), rail_x));
+        assert!(!pts.is_empty(), "platform beyond the second track is built");
+        let min_x = pts.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
+        assert!(
+            min_x + 1e-3 >= rail_x + req,
+            "platform edge at x {min_x} stays inside the second track envelope at x {rail_x}"
+        );
+        // Second track just behind the mapped edge: the platform edge moves
+        // clear of that track too.
+        let rail_x = 3.0;
+        let pts = platform_mesh_points(&place(platform_rect(4.0, 8.0, 30.0, 90.0), rail_x));
+        assert!(!pts.is_empty(), "platform clears a track behind its edge");
+        let min_x = pts.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
+        assert!(
+            min_x + 1e-3 >= rail_x + req,
+            "platform edge at x {min_x} stays inside the track envelope at x {rail_x}"
+        );
+    }
+
+    #[test]
     fn platform_that_cannot_fit_is_shortened_or_dropped_never_overlaps() {
         let req = clearance::platform_edge_clearance();
         let place = |rail_z0: f32, rail_z1: f32| -> PhotoChunk {
@@ -16784,18 +17011,14 @@ mod tests {
             )
         };
 
-        // A second track across the middle of the platform span leaves two
-        // shorter clear pieces and never overlaps the second track.
+        // A second track across the middle of the platform span: the platform
+        // is narrowed around it and never overlaps the second track.
         let partial = place(90.0, 100.0);
         let pts = platform_mesh_points(&partial);
-        assert!(!pts.is_empty(), "clear ends of the platform stay");
+        assert!(!pts.is_empty(), "platform beside a second track stays");
         let z_min = pts.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
         let z_max = pts.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
-        assert!(z_min < 45.0 && z_max > 135.0, "clear platform ends stay");
-        assert!(
-            !pts.iter().any(|p| p.y > 92.0 && p.y < 98.0),
-            "platform must be shortened around the second track"
-        );
+        assert!(z_min < 45.0 && z_max > 135.0, "platform ends stay");
         let (min_other, worst) = pts
             .iter()
             .map(|p| {
@@ -16808,15 +17031,136 @@ mod tests {
             );
         assert!(
             min_other + 1e-3 >= req,
-            "shortened platform still overlaps the second track: {min_other} m at {worst:?} req {req}"
+            "narrowed platform still overlaps the second track: {min_other} m at {worst:?} req {req}"
+        );
+        let max_abs_x = pts.iter().map(|p| p.x.abs()).fold(0.0f32, f32::max);
+        assert!(
+            max_abs_x <= 5.0 - req + 0.06,
+            "platform outer edge {max_abs_x} m reaches the second track at 5 m"
         );
 
-        // A second track along the whole platform span drops the platform.
+        // A second track along the whole platform span: the platform is
+        // narrowed along its whole length and keeps clear of that track.
         let whole = place(20.0, 180.0);
+        let pts = platform_mesh_points(&whole);
         assert!(
-            platform_mesh_points(&whole).is_empty(),
-            "platform with no clear width must be dropped"
+            !pts.is_empty(),
+            "narrowed platform along the second track stays"
         );
+        let (min_other, _) = pts
+            .iter()
+            .map(|p| {
+                let z = p.y.clamp(20.0, 180.0);
+                ((p - Vec2::new(-5.0, z)).length(), *p)
+            })
+            .fold(
+                (f32::INFINITY, Vec2::ZERO),
+                |a, b| if b.0 < a.0 { b } else { a },
+            );
+        assert!(
+            min_other + 1e-3 >= req,
+            "narrowed platform overlaps the second track: {min_other} m req {req}"
+        );
+    }
+
+    #[test]
+    fn station_footbridge_must_cross_the_track_and_be_a_station_length() {
+        use super::super::corridor::StationStructureKind;
+        use super::super::world::OwStationStructure;
+        let build = |outline: Vec<Vec2>, s: f32, radius: f32| -> PhotoChunk {
+            let (alignment, track, mut dem, mut features) = sample_alignment();
+            features.stations.push(super::super::world::OwStation {
+                name: "Bridge Halt".to_string(),
+                pos: Vec2::new(0.0, 60.0),
+                kind: "station".to_string(),
+                s: 60.0,
+                radius: 35.0,
+                has_platform: false,
+                platform_count: 0,
+                platform_half_len: 22.0,
+            });
+            features.station_structures.push(OwStationStructure {
+                kind: StationStructureKind::Footbridge,
+                outline,
+                area: false,
+                s,
+                radius,
+            });
+            build_photo_chunk(
+                &alignment,
+                &features,
+                &mut dem,
+                &track,
+                0.0,
+                120.0,
+                Quality::Low,
+            )
+        };
+        let rail_y = 0.0f32;
+        let high_deck = |chunk: &PhotoChunk, rail: f32| {
+            chunk.solid.iter().any(|(surface, mesh)| {
+                *surface == Surface::PlatformTop && mesh.positions.iter().any(|p| p[1] > rail + 3.0)
+            })
+        };
+        // Stair piece on one side of the line, not crossing it: skipped.
+        let side_only = build(
+            vec![Vec2::new(-14.0, 55.0), Vec2::new(-7.0, 55.0)],
+            60.0,
+            10.0,
+        );
+        assert!(
+            !high_deck(&side_only, rail_y),
+            "a one-side stair piece must not become a station footbridge"
+        );
+        // A long public bridge across the line: skipped.
+        let long = build(
+            vec![Vec2::new(-35.0, 55.0), Vec2::new(35.0, 55.0)],
+            60.0,
+            45.0,
+        );
+        assert!(
+            !high_deck(&long, rail_y),
+            "a long public bridge must not become a station footbridge"
+        );
+        // A short tagged footway that crosses the line at the station: built.
+        let crossing = build(
+            vec![Vec2::new(-4.0, 55.0), Vec2::new(4.0, 55.0)],
+            60.0,
+            10.0,
+        );
+        assert!(
+            high_deck(&crossing, rail_y),
+            "a tagged footway crossing the line at the station is a footbridge"
+        );
+    }
+
+    #[test]
+    fn route_without_station_tags_gains_no_station_pieces() {
+        let (alignment, track, mut dem, features) = sample_alignment();
+        let chunk = build_photo_chunk(
+            &alignment,
+            &features,
+            &mut dem,
+            &track,
+            0.0,
+            120.0,
+            Quality::Low,
+        );
+        assert!(chunk.station_labels.is_empty(), "no guessed name board");
+        for (surface, mesh) in &chunk.solid {
+            if matches!(
+                surface,
+                Surface::PlatformTop
+                    | Surface::PlatformEdge
+                    | Surface::PlatformLine
+                    | Surface::FlatRoof
+            ) {
+                assert!(
+                    mesh.positions.is_empty(),
+                    "route with no station tags gained station piece {surface:?}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -281,7 +281,7 @@ impl Surface {
             Surface::Concrete => (Some("concrete"), [0.86, 0.85, 0.82], 0.90, 0.0, 0.4),
             Surface::PlatformTop => (Some("concrete"), [0.76, 0.74, 0.70], 0.88, 0.0, 0.4),
             Surface::PlatformEdge => (Some("concrete"), [0.95, 0.93, 0.88], 0.85, 0.0, 0.4),
-            Surface::PlatformLine => (None, [0.93, 0.88, 0.62], 0.75, 0.0, 0.4),
+            Surface::PlatformLine => (None, [0.93, 0.93, 0.90], 0.75, 0.0, 0.4),
             Surface::Asphalt => (Some("asphalt"), [0.86, 0.86, 0.88], 0.78, 0.0, 0.45),
             Surface::Gravel => (Some("gravel"), [0.78, 0.74, 0.68], 0.93, 0.0, 0.35),
             Surface::Dirt => (Some("dirt"), [0.80, 0.74, 0.68], 0.94, 0.0, 0.35),

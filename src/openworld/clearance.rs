@@ -56,10 +56,15 @@ pub fn clearance_half_width() -> f32 {
 /// chord between two platform rings, metres.
 pub const PLATFORM_CURVE_MARGIN_M: f32 = 0.05;
 
+/// Half width of the widest train body at the platform edge, metres. The
+/// platform edge clears the train side, not the whole ballast shoulder.
+pub const TRAIN_HALF_WIDTH_M: f32 = 1.45;
+/// Stepping gap between a train side and the platform edge, metres.
+pub const PLATFORM_STEP_GAP_M: f32 = 0.15;
 /// Minimum lateral distance from the track centre line to a platform edge:
-/// the loading gauge half width plus the full rail head width, metres.
+/// the train body half width plus the stepping gap, metres.
 pub fn platform_edge_clearance() -> f32 {
-    clearance_half_width() + 2.0 * super::track_look::RAIL_HALF_W_M
+    TRAIN_HALF_WIDTH_M + PLATFORM_STEP_GAP_M
 }
 
 /// Platform edge geometry offset: the required clearance plus a small curve
