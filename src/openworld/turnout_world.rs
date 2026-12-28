@@ -274,17 +274,19 @@ fn route_arms(
     if route.len() < 3 || junction.branches.len() < 2 {
         return None;
     }
+    // The junction node must lie on the driven route centre line. Alignment
+    // samples are about 20 m apart, so use the distance to the route polyline,
+    // not to a sample: a nearby parallel yard road node 6 m away is not on
+    // the driven line and must not place a turnout or trim on that line.
+    if dist_point_polyline(node, route) > 3.0 {
+        return None;
+    }
     let mut best = (f32::INFINITY, 0usize);
     for (i, p) in route.iter().enumerate() {
         let d = p.distance(node);
         if d < best.0 {
             best = (d, i);
         }
-    }
-    // Alignment samples are 20 m apart, so a node on the line is at most
-    // about 10 m from a sample (a little more on a turnout curve).
-    if best.0 > 16.0 {
-        return None;
     }
     let k = best.1;
     if k == 0 || k + 1 >= route.len() {
@@ -295,12 +297,39 @@ fn route_arms(
         .iter()
         .map(|b| b.points.iter().map(|p| to_local(origin, *p)).collect())
         .collect();
-    // Match the route well before and well after the node to the arm
-    // polyline it lies on. Distances beat headings here: a shallow branch
-    // leaves the main line at only a few degrees and both arms point almost
-    // the same way at the node.
-    let behind = route[k.saturating_sub(2)];
-    let ahead = route[(k + 2).min(route.len() - 1)];
+    // Match the route a short distance before and after the node to the
+    // arm polyline it lies on. A fixed sample step (20 m per vertex) can
+    // jump past a short arm between two yard throat nodes; walk 10 m along
+    // the route polyline instead. Distances beat headings here: a shallow
+    // branch leaves the main line at only a few degrees and both arms point
+    // almost the same way at the node.
+    let route_pt_at = |from: Vec2, step: isize, dist: f32| -> Vec2 {
+        let mut cur = from;
+        let mut left = dist;
+        let mut i = k as isize;
+        while left > 1e-4 {
+            let ni = i + step;
+            if ni < 0 || ni as usize >= route.len() {
+                break;
+            }
+            let next = route[ni as usize];
+            let seg = cur.distance(next);
+            if seg <= 1e-6 {
+                i = ni;
+                continue;
+            }
+            if seg >= left {
+                return cur.lerp(next, left / seg);
+            }
+            left -= seg;
+            cur = next;
+            i = ni;
+        }
+        cur
+    };
+    let node_on_route = route[k];
+    let behind = route_pt_at(node_on_route, -1, 10.0);
+    let ahead = route_pt_at(node_on_route, 1, 10.0);
     let mut inc = (0usize, f32::INFINITY);
     let mut out = (0usize, f32::INFINITY);
     for (i, arm) in arms.iter().enumerate() {
@@ -313,7 +342,7 @@ fn route_arms(
             out = (i, dout);
         }
     }
-    if inc.0 == out.0 || inc.1 > 30.0 || out.1 > 30.0 {
+    if inc.0 == out.0 || inc.1 > 12.0 || out.1 > 12.0 {
         return None;
     }
     Some((inc.0, out.0))
@@ -936,6 +965,105 @@ mod tests {
         let same = apply_trims(&pts, &[(Vec2::new(0.0, 50.0), Vec2::new(50.0, 50.0))]);
         assert_eq!(same.len(), 1);
         assert_eq!(same[0].len(), pts.len());
+    }
+
+    #[test]
+    fn nearby_parallel_yard_node_is_not_on_the_driven_route() {
+        // Running line along y = 0. A yard road at y = 6 has a junction node
+        // at (100, 6), 6 m from the driven line. The route must not match it
+        // and must not add a missing main line or trim near the yard.
+        let main = way(1, &[(-300.0, 0.0), (0.0, 0.0), (300.0, 0.0)], "branch", "");
+        let y1 = way(2, &[(-100.0, 6.0), (100.0, 6.0), (300.0, 6.0)], "", "yard");
+        let y2 = way(3, &[(100.0, 6.0), (200.0, 30.0)], "", "yard");
+        let ways = vec![main, y1, y2];
+        let det = detect(&ways);
+        assert_eq!(det.junctions.len(), 1);
+        let j = &det.junctions[0];
+        let route: Vec<Vec2> = (-15..=15)
+            .map(|i| Vec2::new(i as f32 * 20.0, 0.0))
+            .collect();
+        assert!(
+            route_arms(&route, Vec2::new(100.0, 6.0), j, base()).is_none(),
+            "a node 6 m beside the route is not a route junction"
+        );
+        let plan = plan_detection(&det, &ways, base(), &route);
+        assert_eq!(plan.missing_main, 0);
+        assert!(!plan.trims.iter().any(|t| t.way_id == 1));
+    }
+
+    #[test]
+    fn yard_fan_gets_turnouts_for_every_shared_node_branch() {
+        // Running line along x, yard throat at x=0 with two yard roads that
+        // share the node, and a later yard-to-yard connection at x=120 on
+        // the first road.
+        let main = way(1, &[(-300.0, 0.0), (0.0, 0.0), (300.0, 0.0)], "branch", "");
+        let y1 = way(
+            2,
+            &[(0.0, 0.0), (30.0, 8.0), (120.0, 25.0), (300.0, 25.0)],
+            "",
+            "yard",
+        );
+        let mut y1 = y1;
+        y1.tags.maxspeed_kmh = None;
+        let y2 = way(
+            3,
+            &[(0.0, 0.0), (35.0, -4.0), (120.0, -20.0), (300.0, -20.0)],
+            "",
+            "yard",
+        );
+        let mut y2 = y2;
+        y2.tags.maxspeed_kmh = None;
+        let y3 = way(
+            4,
+            &[(120.0, 25.0), (160.0, 45.0), (300.0, 80.0)],
+            "",
+            "yard",
+        );
+        let mut y3 = y3;
+        y3.tags.maxspeed_kmh = None;
+        let ways = vec![main, y1, y2, y3];
+        let det = detect(&ways);
+        assert_eq!(det.junctions.len(), 2, "throat and yard-to-yard node");
+        let plan = plan_detection(&det, &ways, base(), &main_route());
+        assert_eq!(plan.junctions, 2);
+        assert_eq!(plan.turnouts.len(), 3, "two throat roads plus one fan road");
+        assert_eq!(plan.missing_main, 0, "route stays on the main line");
+        // Every planned turnout has a full assembly with blades/frog geometry
+        // on the through road and a diverging road from toe to join.
+        for t in &plan.turnouts {
+            assert!(t.through.len() > 2);
+            assert!(t.diverging.len() > 2);
+            assert!(t.node.distance(t.diverging[0]) > 20.0);
+        }
+        // The raw yard arms under the turnouts are trimmed, never left as
+        // blunt duplicate stubs.
+        assert!(plan.trims.iter().any(|t| t.way_id == 2));
+        assert!(plan.trims.iter().any(|t| t.way_id == 3));
+        assert!(plan.trims.iter().any(|t| t.way_id == 4));
+    }
+
+    #[test]
+    fn yard_ways_without_shared_nodes_get_no_turnout_or_join() {
+        let main = way(1, &[(-300.0, 0.0), (0.0, 0.0), (300.0, 0.0)], "branch", "");
+        // Three parallel yard ways end near the running line and near each
+        // other, but share no OSM node with it or with each other.
+        let mut ways = vec![main];
+        for (i, y) in [8.0f64, 12.0, 16.0].into_iter().enumerate() {
+            let mut w = way(
+                10 + i as i64,
+                &[(20.0, y), (120.0, y), (300.0, y)],
+                "",
+                "yard",
+            );
+            w.tags.maxspeed_kmh = None;
+            ways.push(w);
+        }
+        let det = detect(&ways);
+        assert!(det.junctions.is_empty());
+        let plan = plan_detection(&det, &ways, base(), &main_route());
+        assert!(plan.turnouts.is_empty());
+        assert!(plan.curves.is_empty());
+        assert!(plan.trims.is_empty());
     }
 
     #[test]

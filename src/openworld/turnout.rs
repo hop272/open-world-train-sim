@@ -1072,7 +1072,7 @@ mod tests {
     }
 
     #[test]
-    fn siding_route_is_untouched() {
+    fn siding_at_shared_node_leaves_main_route_straight() {
         let b = base();
         let route: Vec<LatLon> = vec![ll(b, -100.0, 0.0), ll(b, 0.0, 0.0), ll(b, 100.0, 0.0)];
         let mut siding = way(2, &[(0.0, 0.0), (50.0, 40.0)]);
@@ -1081,9 +1081,19 @@ mod tests {
         siding.tags.maxspeed_kmh = None;
         let ways = vec![way(1, &[(-100.0, 0.0), (0.0, 0.0), (100.0, 0.0)]), siding];
         let det = detect(&ways);
-        assert!(det.junctions.is_empty());
+        assert_eq!(det.junctions.len(), 1, "shared node is a real switch");
         let out = apply_detection_to_route(&route, &det);
-        assert_eq!(out, route);
+        // The route stays on the main line: no point bends toward the siding.
+        assert!(out.len() >= route.len());
+        assert!(crate::openworld::map_data::haversine_m(out[0], route[0]) < 0.01);
+        assert!(
+            crate::openworld::map_data::haversine_m(*out.last().unwrap(), *route.last().unwrap())
+                < 0.01
+        );
+        for p in &out {
+            let y = (p.lat - b.lat) * 110_574.0;
+            assert!(y.abs() < 0.05, "route left main line: {p:?}");
+        }
     }
 
     #[test]
