@@ -3870,6 +3870,278 @@ fn road_under_rail_has_a_track_deck_and_clean_underpass() {
     );
 }
 
+/// Crossing fixture where the road and the driven rail share a map point:
+/// both ways have one node at the same place. Extra tags append to the tags.
+fn shared_crossing_corridor(
+    highway: &str,
+    road_extra_tags: &str,
+    rail_extra_tags: &str,
+    extra_tracks: &[&[(f64, f64)]],
+) -> super::corridor::CorridorData {
+    use super::corridor::parse_overpass_corridor;
+    let mut ways = vec![format!(
+        r#"{{"type":"way","id":1,"tags":{{"railway":"rail","gauge":"1435","electrified":"contact_line","usage":"main","tracks":"2","maxspeed":"80"{rail_extra_tags}}},"geometry":[{}]}}"#,
+        crossing_geom(&[(56.0, -3.0), (56.005, -3.0), (56.01, -3.0)])
+    )];
+    for (i, pts) in extra_tracks.iter().enumerate() {
+        ways.push(format!(
+            r#"{{"type":"way","id":{},"tags":{{"railway":"rail","gauge":"1435","electrified":"contact_line","usage":"main","tracks":"1","maxspeed":"80"}},"geometry":[{}]}}"#,
+            2 + i,
+            crossing_geom(pts)
+        ));
+    }
+    ways.push(format!(
+        r#"{{"type":"way","id":100,"tags":{{"highway":"{highway}","name":"Test Road"{road_extra_tags}}},"geometry":[{}]}}"#,
+        crossing_geom(&[(56.005, -3.004), (56.005, -3.0), (56.005, -2.996)])
+    ));
+    let json = format!(r#"{{"elements":[{}]}}"#, ways.join(","));
+    let bbox = Bbox::new(55.99, -3.02, 56.02, -2.98);
+    parse_overpass_corridor(&json, bbox).expect("shared crossing corridor")
+}
+
+fn shared_crossing_alignment(
+    highway: &str,
+    road_extra_tags: &str,
+    rail_extra_tags: &str,
+    extra_tracks: &[&[(f64, f64)]],
+) -> (
+    super::route_build::Alignment,
+    crate::route::TrackPath,
+    super::corridor::CorridorData,
+) {
+    use super::route_build::{build_alignment, track_from_alignment};
+    let c = shared_crossing_corridor(highway, road_extra_tags, rail_extra_tags, extra_tracks);
+    let alignment = build_alignment(&crossing_plan(), &c, |_| Ok(100.0)).expect("alignment");
+    let track = track_from_alignment(&alignment, "test", "test").expect("track");
+    (alignment, track, c)
+}
+
+/// A drivable road that meets the driven rail line at a shared map point, on
+/// level ground, with no bridge or tunnel tag is a real level crossing.
+#[test]
+fn real_level_crossing_is_detected() {
+    use super::route_build::RoadCrossingKind;
+
+    let (alignment, _, _) = shared_crossing_alignment("residential", "", "", &[]);
+    assert_eq!(alignment.road_crossings.len(), 1);
+    let cr = &alignment.road_crossings[0];
+    assert_eq!(cr.kind, RoadCrossingKind::Level);
+    assert!(cr.pos.distance(alignment.local_at(cr.s).0) < 0.05);
+    assert_eq!(cr.road_half_width, 5.5 * 0.5, "carriageway width is kept");
+
+    // A road bridge stays a bridge even at a shared map point.
+    let (bridge, _, _) =
+        shared_crossing_alignment("residential", r#","bridge":"yes","layer":"1""#, "", &[]);
+    assert_eq!(bridge.road_crossings[0].kind, RoadCrossingKind::Over);
+
+    // A footway is not a drivable road: no level crossing.
+    let (footway, _, _) = shared_crossing_alignment("footway", "", "", &[]);
+    assert!(
+        footway.road_crossings.is_empty(),
+        "footway must not get a level crossing"
+    );
+
+    // A rail bridge tag keeps the road off a level deck.
+    let (rail_bridge, _, _) =
+        shared_crossing_alignment("residential", "", r#","bridge":"yes","layer":"1""#, &[]);
+    assert_ne!(rail_bridge.road_crossings[0].kind, RoadCrossingKind::Level);
+}
+
+/// Level crossings in the map are often a short way across the track with
+/// the approach roads split off at its ends. Every approach way joins the
+/// deck on its side, unclipped, with the same surface and no gap.
+#[test]
+fn level_crossing_joins_split_approach_roads_on_both_sides() {
+    use super::corridor::parse_overpass_corridor;
+    use super::dem::DemCache;
+    use super::route_build::{RoadCrossingKind, build_alignment};
+    use super::world::project_features;
+
+    let rail = crossing_geom(&[(56.0, -3.0), (56.005, -3.0), (56.01, -3.0)]);
+    let west = crossing_geom(&[(56.005, -3.0002), (56.005, -3.00002)]);
+    let over = crossing_geom(&[(56.005, -3.00002), (56.005, -3.0), (56.005, -2.99998)]);
+    let east = crossing_geom(&[(56.005, -2.99998), (56.005, -2.9998)]);
+    let ways = [
+        format!(
+            r#"{{"type":"way","id":1,"tags":{{"railway":"rail","gauge":"1435","electrified":"contact_line","usage":"main","tracks":"2","maxspeed":"80"}},"geometry":[{rail}]}}"#
+        ),
+        format!(
+            r#"{{"type":"way","id":100,"tags":{{"highway":"unclassified","name":"Test Road"}},"geometry":[{west}]}}"#
+        ),
+        format!(
+            r#"{{"type":"way","id":101,"tags":{{"highway":"unclassified","name":"Test Road"}},"geometry":[{over}]}}"#
+        ),
+        format!(
+            r#"{{"type":"way","id":102,"tags":{{"highway":"unclassified","name":"Test Road"}},"geometry":[{east}]}}"#
+        ),
+    ];
+    let json = format!(r#"{{"elements":[{}]}}"#, ways.join(","));
+    let bbox = Bbox::new(55.99, -3.02, 56.02, -2.98);
+    let corridor = parse_overpass_corridor(&json, bbox).expect("split crossing corridor");
+    let alignment = build_alignment(&crossing_plan(), &corridor, |_| Ok(100.0)).expect("alignment");
+    assert_eq!(alignment.road_crossings.len(), 1);
+    let cr = &alignment.road_crossings[0];
+    assert_eq!(cr.kind, RoadCrossingKind::Level);
+    let mut dem = DemCache::with_root(std::path::PathBuf::from("/tmp/j8_absent_dem"));
+    let features = project_features(&alignment, &corridor, &mut dem);
+    let roads: Vec<_> = features
+        .roads
+        .iter()
+        .filter(|r| r.id == 100 || r.id == 101 || r.id == 102)
+        .collect();
+    assert_eq!(roads.len(), 3, "all three road ways are kept");
+    for road in &roads {
+        assert!(
+            road.crossing
+                .as_ref()
+                .is_some_and(|c| c.kind == RoadCrossingKind::Level),
+            "approach road {} must join the level crossing",
+            road.id
+        );
+    }
+    let dir = cr.dir;
+    let alongs: Vec<f32> = roads
+        .iter()
+        .flat_map(|r| r.points.iter())
+        .map(|p| (*p - cr.pos).dot(dir))
+        .collect();
+    let lo = alongs.iter().copied().fold(f32::INFINITY, f32::min);
+    let hi = alongs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    assert!(lo < -cr.half_span_m - 2.0 && hi > cr.half_span_m + 2.0);
+    // Every road way reaches the deck edge; no clipped gap is left at either
+    // side of the track.
+    for (id, sign) in [(100, -1.0f32), (102, 1.0f32)] {
+        let road = roads.iter().find(|r| r.id == id).unwrap();
+        let reach = road.points.iter().map(|p| (*p - cr.pos).dot(dir)).fold(
+            f32::NEG_INFINITY * sign,
+            |acc, v| {
+                if sign > 0.0 { acc.max(v) } else { acc.min(v) }
+            },
+        );
+        if sign > 0.0 {
+            assert!(
+                reach > 0.0,
+                "east approach reaches across the edge: {reach}"
+            );
+        } else {
+            assert!(
+                reach < 0.0,
+                "west approach reaches across the edge: {reach}"
+            );
+        }
+    }
+}
+
+/// The level deck sits flush with the rail head top, the road joins it on
+/// both sides with no step, and the ramps are no steeper than 1 in 20.
+#[test]
+fn level_crossing_deck_is_flush_and_road_joins_both_sides() {
+    use super::builder::road_profile_y;
+    use super::clearance::*;
+    use super::dem::DemCache;
+    use super::mesh::frame_shift;
+    use super::route_build::RoadCrossingKind;
+    use super::world::project_features;
+    use bevy::math::Vec2;
+
+    let (alignment, track, corridor) = shared_crossing_alignment("residential", "", "", &[]);
+    let cr = &alignment.road_crossings[0];
+    assert_eq!(cr.kind, RoadCrossingKind::Level);
+    let mut dem = DemCache::with_root(std::path::PathBuf::from("/tmp/j8_absent_dem"));
+    let features = project_features(&alignment, &corridor, &mut dem);
+    let road = features
+        .roads
+        .iter()
+        .find(|r| r.crossing.is_some())
+        .expect("level crossing road");
+    let shift = frame_shift(&alignment, &track, cr.s);
+    let center = cr.pos + shift;
+    let dir = cr.dir;
+    let mut road_y = |along: f32| {
+        road_profile_y(
+            &alignment,
+            &mut dem,
+            &[],
+            &[],
+            &[],
+            road,
+            shift,
+            center + dir * along,
+        )
+    };
+    let deck = road_y(0.0);
+    assert!(
+        deck <= cr.rail_y + 0.002 && deck >= cr.rail_y - 0.03,
+        "deck {deck} is not flush with rail top {}",
+        cr.rail_y
+    );
+    for along in [-cr.half_span_m + 0.1, -2.0, 2.0, cr.half_span_m - 0.1] {
+        assert!(
+            (road_y(along) - deck).abs() < 0.002,
+            "deck is not flat at {along}"
+        );
+    }
+    // No step at either end of the deck.
+    for sign in [-1.0f32, 1.0] {
+        let edge = sign * cr.half_span_m;
+        assert!(
+            (road_y(edge - sign * 0.01) - road_y(edge + sign * 0.01)).abs() < 0.01,
+            "step at deck end {sign}"
+        );
+    }
+    // Ramps are no steeper than 1 in 20.
+    for sign in [-1.0f32, 1.0] {
+        let a = sign * (cr.half_span_m + 1.0);
+        let b = sign * (cr.half_span_m + 5.0);
+        let slope = (road_y(b) - road_y(a)).abs() / 4.0;
+        assert!(slope <= 0.0501, "level crossing ramp too steep: {slope}");
+    }
+    // The road is one way across: its centre line has points on both sides
+    // of the crossing, well beyond the deck.
+    let alongs: Vec<f32> = road.points.iter().map(|p| (*p - cr.pos).dot(dir)).collect();
+    let lo = alongs.iter().copied().fold(f32::INFINITY, f32::min);
+    let hi = alongs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    assert!(lo < -cr.half_span_m - 2.0 && hi > cr.half_span_m + 2.0);
+
+    // Clearance: the flat deck is allowed at or below rail top. Anything
+    // standing above rail top in the loading gauge is rejected.
+    let p = cr.pos + dir * 0.5;
+    let _ = Vec2::ZERO;
+    assert!(on_level_crossing_deck(&alignment, p));
+    assert!(object_clears_track(
+        &alignment,
+        p,
+        cr.road_half_width,
+        cr.rail_y - 0.2,
+        deck
+    ));
+    assert!(!object_clears_track(
+        &alignment,
+        p,
+        cr.road_half_width,
+        cr.rail_y,
+        cr.rail_y + 0.5
+    ));
+}
+
+/// A road that crosses more than one track gets one continuous flat deck
+/// across every track.
+#[test]
+fn level_crossing_over_two_tracks_has_one_continuous_deck() {
+    use super::route_build::RoadCrossingKind;
+
+    let second = [(56.0, -2.99993), (56.01, -2.99993)];
+    let (alignment, _, _) = shared_crossing_alignment("residential", "", "", &[&second]);
+    assert_eq!(alignment.road_crossings.len(), 1);
+    let cr = &alignment.road_crossings[0];
+    assert_eq!(cr.kind, RoadCrossingKind::Level);
+    assert!(
+        cr.half_span_m > 5.0,
+        "deck span covers both tracks: {}",
+        cr.half_span_m
+    );
+}
+
 /// A road with no tag saying which is on top is resolved by the ground: an
 /// embankment or flat ground puts the road under the rail, a cutting puts it
 /// over. A road never gets a flat slab across the rails.

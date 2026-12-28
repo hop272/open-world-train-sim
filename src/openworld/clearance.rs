@@ -42,6 +42,12 @@ pub const ROAD_PARAPET_HEIGHT_M: f32 = 1.05;
 pub const ROAD_PARAPET_THICK_M: f32 = 0.25;
 /// Natural road ramp grade on the approaches to a bridge or underpass.
 pub const ROAD_RAMP_GRADE: f32 = 0.06;
+/// Road ramp grade on the approaches to a level crossing, 1 in 25. A level
+/// crossing ramp is never steeper than 1 in 20.
+pub const LEVEL_CROSSING_RAMP_GRADE: f32 = 0.04;
+/// Level crossing deck top is this far below the rail head top, metres. The
+/// deck is flush with the rail heads and the steel rail top stays visible.
+pub const LEVEL_CROSSING_DECK_BELOW_RAIL_M: f32 = 0.025;
 /// Road underpass headroom from the road surface to the underside of the
 /// railway slab, metres.
 pub const UNDERPASS_HEADROOM_M: f32 = 4.3;
@@ -185,11 +191,28 @@ pub fn point_clears_track(alignment: &Alignment, p: Vec2, radius: f32) -> bool {
     lateral_distance(alignment, p) - radius >= clearance_half_width()
 }
 
+/// True when `p` lies on the flat deck of a level crossing (inside the deck
+/// span along the road and inside the carriageway width).
+pub fn on_level_crossing_deck(alignment: &Alignment, p: Vec2) -> bool {
+    for cr in &alignment.road_crossings {
+        if cr.kind != RoadCrossingKind::Level {
+            continue;
+        }
+        let rel = p - cr.pos;
+        let along = rel.dot(cr.dir).abs();
+        let across = rel.dot(Vec2::new(-cr.dir.y, cr.dir.x)).abs();
+        if along <= cr.half_span_m + 0.05 && across <= cr.road_half_width + 0.05 {
+            return true;
+        }
+    }
+    false
+}
+
 /// True when an object stays clear of the track clearance zone.
 /// `radius` is the horizontal reach of the object from `p`. `y_bottom` and
 /// `y_top` are its vertical extent in the route height frame (rail top at 0
 /// at the route start). A bridge deck above the zone or a road below it is
-/// allowed.
+/// allowed. A flat level crossing deck at or below the rail top is allowed.
 pub fn object_clears_track(
     alignment: &Alignment,
     p: Vec2,
@@ -205,6 +228,11 @@ pub fn object_clears_track(
         return true;
     }
     if y_top <= rail_y - TRACK_BED_DEPTH_M - 1e-3 {
+        return true;
+    }
+    // A flat level crossing deck is at or below wheel level, never above
+    // the rail top inside the loading gauge.
+    if y_top <= rail_y + 0.005 && on_level_crossing_deck(alignment, p) {
         return true;
     }
     // Inside the horizontal zone and overlapping the vertical band.
@@ -231,6 +259,9 @@ pub fn object_clears_all_tracks(
         return true;
     }
     if y_top <= rail_y - TRACK_BED_DEPTH_M - 1e-3 {
+        return true;
+    }
+    if y_top <= rail_y + 0.005 && on_level_crossing_deck(alignment, p) {
         return true;
     }
     false

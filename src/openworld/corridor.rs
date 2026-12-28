@@ -432,6 +432,12 @@ impl RoadKind {
     pub fn is_path(self) -> bool {
         matches!(self, RoadKind::Path | RoadKind::Track)
     }
+
+    /// True for a road a vehicle can drive on. Footways, cycleways, paths
+    /// and unknown highway classes are not drivable roads.
+    pub fn is_drivable(self) -> bool {
+        !matches!(self, RoadKind::Path | RoadKind::Other)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
