@@ -1556,10 +1556,18 @@ fn resolve_road_crossings(
                 }
                 half_span_m = half_span_m.min(120.0);
             }
-            let clearance_m = road
+            let mut clearance_m = road
                 .height_m
                 .map(|h| h.clamp(clearance::ROAD_BRIDGE_MIN_CLEARANCE_M, 60.0))
                 .unwrap_or(clearance::ROAD_BRIDGE_MIN_CLEARANCE_M);
+            if kind == RoadCrossingKind::Over {
+                // Where the line runs in a cutting the ground beside it stands
+                // above the rail. Keep the deck top at or above that ground,
+                // so the road approaches come in on the ground and no ramp
+                // dives into the hillside beside the line.
+                let meet = ground_rel + 0.10 - rail_y - clearance::ROAD_DECK_SLAB_M;
+                clearance_m = clearance_m.max(meet).min(60.0);
+            }
             let under_depth = clearance::TRACK_BED_DEPTH_M
                 + clearance::UNDERPASS_SLAB_M
                 + clearance::UNDERPASS_HEADROOM_M;
