@@ -5,6 +5,8 @@ extends Node3D
 #   godot --path godot/trains -- --shots <dir> [--trains 1,0,2,3,4]
 #         [--views chase,side,cab] [--menu] [--sim 45]
 #   Saves menu.png, menu_route.png (with --menu) and train<i>_<view>.png.
+#   With --flow it also picks the HST and the Pennine line in the menu, presses
+#   START DRIVING, drives 35 s and saves flow_drive.png.
 #
 # Without --shots it opens the Open World launcher (res://ui/start_menu.gd):
 # pick a train and a start point, press START DRIVING, then drive with
@@ -41,7 +43,7 @@ func _ready() -> void:
 
 
 func _parse_args(args: PackedStringArray) -> Dictionary:
-	var out := {"shots": "", "trains": [1], "views": ["chase", "side", "cab"], "menu": false, "sim": 0.0}
+	var out := {"shots": "", "trains": [1], "views": ["chase", "side", "cab"], "menu": false, "sim": 0.0, "flow": false}
 	var i := 0
 	while i < args.size():
 		var a: String = args[i]
@@ -69,6 +71,8 @@ func _parse_args(args: PackedStringArray) -> Dictionary:
 			i += 1
 		elif a == "--menu":
 			out["menu"] = true
+		elif a == "--flow":
+			out["flow"] = true
 		i += 1
 	return out
 
@@ -134,6 +138,34 @@ func _capture_menu(dir: String) -> void:
 	menu.select_point(demo_i)
 	var ok: bool = menu.press_start()
 	print("[proof] menu test: can_start=%s press_start=%s emitted=%s" % [str(menu.can_start()), str(ok), str(got)])
+	if bool(_args.get("flow", false)):
+		# Full launcher flow: the START button signal opens the driving scene.
+		menu.start_requested.connect(_on_start_requested)
+		menu.select_train(1)
+		menu.select_point(demo_i)
+		menu.press_start()
+		await get_tree().process_frame
+		await get_tree().process_frame
+		if session == null:
+			print("[proof] flow FAILED: no session after START")
+		else:
+			session.set_camera_mode("chase")
+			var sim = session.sim
+			sim.set_brake(0)
+			sim.set_reverser(0)
+			sim.set_throttle(6)
+			session.simulate(35.0)
+			session.refresh_view()
+			_place_sleepers(sim.get_s_front() - 40.0)
+			for k in range(4):
+				await get_tree().process_frame
+			await RenderingServer.frame_post_draw
+			img = get_viewport().get_texture().get_image()
+			img.save_png(dir + "/flow_drive.png")
+			print("[proof] flow: menu START opened %s on %s; throttle 6 for 35 s -> %.1f km/h, s=%.0f m, consist=%.0f m; saved flow_drive.png" % [str(session.info["name"]), str(pts[demo_i].get("name", "")), sim.speed_kmh(), sim.get_s_front(), sim.consist_length()])
+			session.queue_free()
+			session = null
+		_free_track()
 	_menu_layer.queue_free()
 	_menu_layer = null
 	menu = null

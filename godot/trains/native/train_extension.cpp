@@ -64,10 +64,11 @@ Ref<StandardMaterial3D> make_material(const tcore::MatDef& m) {
         mat->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
     }
     if (m.name == "glass" || m.name == "windscreen") {
-        // Vehicle and cab glass: a strong, sharp sky reflection.
-        mat->set_specular(0.9f);
+        // Vehicle glass keeps a strong, sharp sky reflection. Thin cab glass
+        // gets a weak specular so the cab lamps do not leave hot spots on it.
+        mat->set_specular(m.opacity < 0.5f ? 0.06f : 0.9f);
         mat->set_feature(BaseMaterial3D::FEATURE_RIM, true);
-        mat->set_rim(0.25f);
+        mat->set_rim(m.opacity < 0.5f ? 0.08f : 0.25f);
     }
     if (m.name == "paint" || m.name == "band" || m.name == "band2" || m.name == "accent") {
         // Livery paint gets a clear coat so the body catches light and sky.
@@ -242,6 +243,7 @@ public:
             light->set_param(Light3D::PARAM_ENERGY, (double)(lt.intensity / 620.0));
             light->set_param(Light3D::PARAM_RANGE, (double)lt.range);
             light->set_param(Light3D::PARAM_ATTENUATION, 1.1);
+            light->set_param(Light3D::PARAM_SPECULAR, 0.0);
             light->set_shadow(false);
             add_child(light);
         }

@@ -228,10 +228,10 @@ func _update_camera() -> void:
 	else:
 		# Chase: above and just behind the leading vehicle, looking ahead.
 		var back: float = clampf(ll * 0.36, 5.0, 6.8)
-		var high: float = clampf(0.30 * ll + 2.0, 4.6, 6.2)
-		var p: Vector3 = lt * Vector3(-(1.4 + 0.07 * ll), high, -back)
+		var high: float = clampf(0.26 * ll + 1.9, 4.2, 5.4)
+		var p: Vector3 = lt * Vector3(-(1.1 + 0.05 * ll), high, -back)
 		cam.global_position = p
-		var target: Vector3 = lt * Vector3(0.0, 2.0, 32.0)
+		var target: Vector3 = lt * Vector3(0.0, 2.2, 0.3 * ll + 1.0)
 		cam.look_at(target, (lt.basis.y).normalized())
 		cam.fov = 62.0
 		cam.near = 0.1

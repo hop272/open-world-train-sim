@@ -84,10 +84,22 @@ export XDG_RUNTIME_DIR="$ROOT/run"
 export VK_ICD_FILENAMES="$ROOT/lvp_icd.json"
 export VK_DRIVER_FILES="$ROOT/lvp_icd.json"
 export LIBGL_ALWAYS_SOFTWARE=1
-DISP=":$(( 100 + ($$ % 500) ))"
-rm -f "/tmp/.X11-unix/X${DISP#:}" "/tmp/.X${DISP#:}-lock" 2>/dev/null || true
+# Pick a display number with no lock file and no socket. Other users may own
+# stale locks in /tmp, so test instead of removing them.
+DISP=""
+for k in $(seq 0 399); do
+    N=$(( 100 + (($$ + k * 7) % 500) ))
+    if [ ! -e "/tmp/.X${N}-lock" ] && [ ! -e "/tmp/.X11-unix/X${N}" ]; then DISP=":$N"; break; fi
+done
+if [ -z "$DISP" ]; then echo "proof_linux: no free X display number" >&2; exit 1; fi
 "$ROOT/bin/Xvfb" "$DISP" -screen 0 1280x720x24 -ac > "$ROOT/xvfb.log" 2>&1 &
 XVFB_PID=$!
-for _ in $(seq 1 50); do [ -S "/tmp/.X11-unix/X${DISP#:}" ] && break; sleep 0.1; done
+SOCK="/tmp/.X11-unix/X${DISP#:}"
+for _ in $(seq 1 80); do [ -S "$SOCK" ] && break; kill -0 "$XVFB_PID" 2>/dev/null || break; sleep 0.1; done
+if [ ! -S "$SOCK" ]; then
+    echo "proof_linux: Xvfb failed on $DISP" >&2
+    tail -5 "$ROOT/xvfb.log" >&2 || true
+    exit 1
+fi
 export DISPLAY="$DISP"
 "$@"
