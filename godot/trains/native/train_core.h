@@ -49,12 +49,23 @@ struct Basis {
         r.z = apply(o.z);
         return r;
     }
+    bool is_identity() const {
+        return x.x == 1 && x.y == 0 && x.z == 0 && y.x == 0 && y.y == 1 && y.z == 0 && z.x == 0 && z.y == 0 &&
+               z.z == 1;
+    }
 };
 Basis rot_x(float deg);
 Basis rot_y(float deg);
 Basis rot_z(float deg);
 
 // ------------------------------------------------------------- materials --
+// RGBA8 image (generated in code; the same procedural textures as the Rust
+// Open World mode).
+struct Img {
+    int w = 0, h = 0;
+    std::vector<unsigned char> rgba;
+};
+
 struct MatDef {
     std::string name;
     float r = 0.5f, g = 0.5f, b = 0.5f;
@@ -63,11 +74,19 @@ struct MatDef {
     float emissive = 0.0f;  // 0 = none; else emission energy multiplier of base colour
     float opacity = 1.0f;
     bool unlit = false;
+    // Textured material (rgba empty = plain colour). Albedo is the texture;
+    // emission is (er,eg,eb) * emissive * texture, as in the Rust materials.
+    int tex_w = 0, tex_h = 0;
+    std::vector<unsigned char> rgba;
+    float er = 0.0f, eg = 0.0f, eb = 0.0f;
+    bool blend = false;
+    bool triplanar = false;  // albedo texture mapped in 3D (grime on underframes)
 };
 
 struct Surface {
     int mat = 0;
-    std::vector<float> v;  // interleaved px,py,pz,nx,ny,nz
+    std::vector<float> v;   // interleaved px,py,pz,nx,ny,nz
+    std::vector<float> uv;  // interleaved u,v (one pair per vertex; 0,0 unless set)
     std::vector<uint32_t> i;
 };
 
@@ -84,9 +103,19 @@ public:
 
     int mat(const char* name, float r, float g, float b, float metallic, float roughness, float emissive = 0.0f,
             float opacity = 1.0f, bool unlit = false);
+    // Textured material: albedo texture, emission (er,eg,eb) * energy * texture.
+    int mat_tex(const char* name, float metallic, float roughness, float er, float eg, float eb, float energy,
+                bool blend, const Img& img);
     int mat_index(const char* name) const;
 
     void vertex(int m, V3 p, V3 n, uint32_t& index);
+    void vertex_uv(int m, V3 p, V3 n, float u, float v, uint32_t& index);
+    // Textured triangle / quad with explicit UV at each corner. Winding is
+    // fixed against the given outward normals, keeping each UV with its point.
+    void tri_uv(int m, V3 a, V3 b, V3 c, V3 na, V3 nb, V3 nc, float ua, float va, float ub, float vb, float uc,
+                float vc);
+    void quad_uv(int m, V3 a, V3 b, V3 c, V3 d, V3 na, V3 nb, V3 nc, V3 nd, float ua, float va, float ub, float vb,
+                 float uc, float vc, float ud, float vd);
     // Triangle with an explicit outward normal; winding is fixed for Godot.
     void tri_n(int m, V3 a, V3 b, V3 c, V3 na, V3 nb, V3 nc);
     void tri_flat(int m, V3 a, V3 b, V3 c, V3 out);
@@ -317,5 +346,9 @@ void paint_dial_face(const char* label, const char* unit, const char* label_left
 // OpenRails-style convention: the sweep always runs clockwise from
 // from_deg to to_deg.
 float dial_angle_degrees(float from_deg, float to_deg, float fraction);
+
+// Z of the lofted HST nose surface at (x, y), or -1 when outside the body
+// (ported from hst_livery.rs; used by the HST cab meshes).
+float hst_nose_surface_z(float x, float y);
 
 }  // namespace tcore

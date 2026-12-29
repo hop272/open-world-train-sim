@@ -56,6 +56,30 @@ int MeshBuilder::mat(const char* name, float r, float g, float b, float metallic
     return (int)data.mats.size() - 1;
 }
 
+int MeshBuilder::mat_tex(const char* name, float metallic, float roughness, float er, float eg, float eb, float energy,
+                         bool blend, const Img& img) {
+    for (size_t i = 0; i < data.mats.size(); i++) {
+        if (data.mats[i].name == name) return (int)i;
+    }
+    MatDef m;
+    m.name = name;
+    m.r = m.g = m.b = 1.0f;
+    m.metallic = metallic;
+    m.roughness = roughness;
+    m.emissive = energy;
+    m.er = er;
+    m.eg = eg;
+    m.eb = eb;
+    m.blend = blend;
+    m.tex_w = img.w;
+    m.tex_h = img.h;
+    m.rgba = img.rgba;
+    data.mats.push_back(m);
+    data.surfaces.resize(data.mats.size());
+    data.surfaces.back().mat = (int)data.mats.size() - 1;
+    return (int)data.mats.size() - 1;
+}
+
 int MeshBuilder::mat_index(const char* name) const {
     for (size_t i = 0; i < data.mats.size(); i++) {
         if (data.mats[i].name == name) return (int)i;
@@ -75,6 +99,48 @@ void MeshBuilder::vertex(int m, V3 p, V3 n, uint32_t& index) {
     s.v.push_back(n.x);
     s.v.push_back(n.y);
     s.v.push_back(n.z);
+    s.uv.push_back(0.0f);
+    s.uv.push_back(0.0f);
+}
+
+void MeshBuilder::vertex_uv(int m, V3 p, V3 n, float u, float v, uint32_t& index) {
+    if (m < 0 || m >= (int)data.mats.size()) m = 0;
+    if ((int)data.surfaces.size() < (int)data.mats.size()) data.surfaces.resize(data.mats.size());
+    Surface& s = data.surfaces[m];
+    s.mat = m;
+    index = (uint32_t)(s.v.size() / 6);
+    s.v.push_back(p.x);
+    s.v.push_back(p.y);
+    s.v.push_back(p.z);
+    s.v.push_back(n.x);
+    s.v.push_back(n.y);
+    s.v.push_back(n.z);
+    s.uv.push_back(u);
+    s.uv.push_back(v);
+}
+
+void MeshBuilder::tri_uv(int m, V3 a, V3 b, V3 c, V3 na, V3 nb, V3 nc, float ua, float va, float ub, float vb,
+                         float uc, float vc) {
+    if (dot(cross(b - a, c - a), na + nb + nc) > 0.0f) {
+        std::swap(b, c);
+        std::swap(nb, nc);
+        std::swap(ub, uc);
+        std::swap(vb, vc);
+    }
+    uint32_t ia, ib, ic;
+    vertex_uv(m, a, na, ua, va, ia);
+    vertex_uv(m, b, nb, ub, vb, ib);
+    vertex_uv(m, c, nc, uc, vc, ic);
+    Surface& s = data.surfaces[m];
+    s.i.push_back(ia);
+    s.i.push_back(ib);
+    s.i.push_back(ic);
+}
+
+void MeshBuilder::quad_uv(int m, V3 a, V3 b, V3 c, V3 d, V3 na, V3 nb, V3 nc, V3 nd, float ua, float va, float ub,
+                          float vb, float uc, float vc, float ud, float vd) {
+    tri_uv(m, a, b, c, na, nb, nc, ua, va, ub, vb, uc, vc);
+    tri_uv(m, a, c, d, na, nc, nd, ua, va, uc, vc, ud, vd);
 }
 
 // Godot front faces are clockwise. For a face with outward normal n the vertex
@@ -142,7 +208,7 @@ void MeshBuilder::cyl(V3 c, float r, float h, int m, int axis, int seg, float r2
         if (caps) {
             V3 axis_n = axis == 0 ? V3(1, 0, 0) : (axis == 2 ? V3(0, 0, 1) : V3(0, 1, 0));
             tri_flat(m, c + ring(hi, r2, a0), c + ring(hi, r2, a1), c + axis_n * hi, axis_n);
-            tri_flat(m, c + ring(lo, r, a0), c + ring(lo, r, a1), c - axis_n * lo, -axis_n);
+            tri_flat(m, c + ring(lo, r, a0), c + ring(lo, r, a1), c + axis_n * lo, -axis_n);
         }
     }
 }
@@ -225,6 +291,10 @@ void MeshBuilder::add(const MeshBuilder& o, const Basis& B, V3 t) {
             s.v.push_back(n.x);
             s.v.push_back(n.y);
             s.v.push_back(n.z);
+            float u = k / 3 + 1 < os.uv.size() ? os.uv[k / 3] : 0.0f;
+            float v2 = k / 3 + 1 < os.uv.size() ? os.uv[k / 3 + 1] : 0.0f;
+            s.uv.push_back(u);
+            s.uv.push_back(v2);
         }
         for (uint32_t idx : os.i) s.i.push_back(base + idx);
     }
@@ -232,7 +302,7 @@ void MeshBuilder::add(const MeshBuilder& o, const Basis& B, V3 t) {
 
 void MeshBuilder::add_override(const MeshBuilder& o, int m, const Basis& B, V3 t) {
     if (m < 0 || m >= (int)data.mats.size()) m = 0;
-    if ((int)data.surfaces.size() < (int)data.mats.size()) data.surfaces.resize(data.mats.size());
+    if ((int)data.surfaces.size() <= m) data.surfaces.resize(m + 1);
     Surface& s = data.surfaces[m];
     s.mat = m;
     for (size_t si = 0; si < o.data.surfaces.size(); si++) {
@@ -248,6 +318,10 @@ void MeshBuilder::add_override(const MeshBuilder& o, int m, const Basis& B, V3 t
             s.v.push_back(n.x);
             s.v.push_back(n.y);
             s.v.push_back(n.z);
+            float u = k / 3 + 1 < os.uv.size() ? os.uv[k / 3] : 0.0f;
+            float v2 = k / 3 + 1 < os.uv.size() ? os.uv[k / 3 + 1] : 0.0f;
+            s.uv.push_back(u);
+            s.uv.push_back(v2);
         }
         for (uint32_t idx : os.i) s.i.push_back(base + idx);
     }
