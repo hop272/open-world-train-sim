@@ -1,0 +1,785 @@
+extends RefCounted
+# WorldLook: the photo-look for the Open World scene.
+#  * procedural PBR maps generated in code (albedo, normal, roughness/AO), no
+#    downloaded assets: ballast, rail steel and rust, sleepers, platform and
+#    building surfaces, roofs, asphalt, grass, rock, soil, foliage and ripples;
+#  * world-space triplanar materials for the UV-less lineside/scenery meshes;
+#  * HDRI panorama sky (float HDR, generated in code), sun and sky light that
+#    follow the time of day;
+#  * soft sun shadows, SSAO, SSR, volumetric fog, glow, ACES tone mapping and a
+#    filmic colour grade;
+#  * quality presets Low / Medium / High. Medium is the default look.
+# The menu, HUD, cab and controls are not touched by this file.
+
+const SURFACE_SHADER := "res://core/shaders/surface.gdshader"
+const GROUND_SHADER := "res://core/shaders/ground.gdshader"
+const BALLAST_SHADER := "res://core/shaders/ballast.gdshader"
+const RAIL_SHADER := "res://core/shaders/rail.gdshader"
+const FOLIAGE_SHADER := "res://core/shaders/foliage.gdshader"
+const WATER_SHADER := "res://core/shaders/water.gdshader"
+
+const TEX_SIZE := 128
+
+static var _maps_cache := {}
+static var _white: ImageTexture
+static var _hdri_cache := {}
+static var _grade_tex: ImageTexture
+static var _puff_tex: ImageTexture
+static var _puff_mesh: QuadMesh
+static var _smoke_ramp: Gradient
+static var _spray_ramp: Gradient
+static var _last_quality := "Medium"
+
+
+# ------------------------------------------------------------- texture specs --
+static func _specs() -> Dictionary:
+	return {
+		# name: lo / hi albedo (sRGB), rlo / rhi roughness, nrm normal strength,
+		# ao cavity amount, rmode "inv" or "h", pattern, layers [seed, freq, kind, oct, weight, invert]
+		"ballast": {"lo": Color(0.15, 0.14, 0.125), "hi": Color(0.62, 0.58, 0.52), "rlo": 0.78, "rhi": 0.97, "nrm": 4.6, "ao": 0.55, "rmode": "inv", "pattern": "",
+			"layers": [[101, 0.095, "cell", 1, 0.60, true], [102, 0.16, "simplex", 4, 0.28, false], [103, 0.05, "simplex", 3, 0.12, false]]},
+		"sleeper": {"lo": Color(0.075, 0.065, 0.055), "hi": Color(0.25, 0.225, 0.195), "rlo": 0.72, "rhi": 0.95, "nrm": 3.2, "ao": 0.55, "rmode": "inv", "pattern": "wood",
+			"layers": [[111, 0.12, "simplex", 4, 0.6, false], [112, 0.30, "simplex", 3, 0.4, false]]},
+		"steel": {"lo": Color(0.44, 0.45, 0.47), "hi": Color(0.86, 0.88, 0.90), "rlo": 0.06, "rhi": 0.30, "nrm": 1.4, "ao": 0.15, "rmode": "inv", "pattern": "",
+			"layers": [[121, 0.22, "simplex", 3, 0.6, false], [122, 0.06, "simplex", 2, 0.4, false]]},
+		"rust": {"lo": Color(0.12, 0.085, 0.06), "hi": Color(0.36, 0.25, 0.165), "rlo": 0.55, "rhi": 0.94, "nrm": 3.6, "ao": 0.5, "rmode": "inv", "pattern": "",
+			"layers": [[131, 0.09, "simplex", 5, 0.55, false], [132, 0.24, "cell", 1, 0.25, true], [133, 0.2, "simplex", 3, 0.2, false]]},
+		"concrete": {"lo": Color(0.60, 0.60, 0.58), "hi": Color(1.0, 0.99, 0.96), "rlo": 0.62, "rhi": 0.92, "nrm": 2.0, "ao": 0.35, "rmode": "inv", "pattern": "joint",
+			"layers": [[141, 0.14, "simplex", 4, 0.6, false], [142, 0.35, "simplex", 3, 0.4, false]]},
+		"wall": {"lo": Color(0.56, 0.54, 0.51), "hi": Color(1.0, 0.98, 0.95), "rlo": 0.68, "rhi": 0.94, "nrm": 2.6, "ao": 0.45, "rmode": "inv", "pattern": "brick",
+			"layers": [[151, 0.15, "simplex", 4, 0.55, false], [152, 0.4, "simplex", 3, 0.45, false]]},
+		"roof": {"lo": Color(0.55, 0.55, 0.57), "hi": Color(1.0, 1.0, 1.0), "rlo": 0.28, "rhi": 0.86, "nrm": 2.8, "ao": 0.45, "rmode": "h", "pattern": "tile",
+			"layers": [[161, 0.16, "simplex", 4, 0.6, false], [162, 0.42, "simplex", 3, 0.4, false]]},
+		"asphalt": {"lo": Color(0.52, 0.52, 0.54), "hi": Color(0.98, 0.97, 0.96), "rlo": 0.66, "rhi": 0.94, "nrm": 2.8, "ao": 0.35, "rmode": "inv", "pattern": "",
+			"layers": [[171, 0.10, "cell", 1, 0.40, true], [172, 0.2, "simplex", 4, 0.38, false], [173, 0.05, "simplex", 3, 0.22, false]]},
+		"grass": {"lo": Color(0.09, 0.105, 0.067), "hi": Color(0.295, 0.305, 0.205), "rlo": 0.84, "rhi": 0.97, "nrm": 3.0, "ao": 0.5, "rmode": "inv", "pattern": "",
+			"layers": [[181, 0.16, "simplex", 4, 0.5, false], [182, 0.5, "simplex", 2, 0.3, false], [183, 0.045, "simplex", 3, 0.2, false]]},
+		"rock": {"lo": Color(0.18, 0.18, 0.175), "hi": Color(0.60, 0.59, 0.56), "rlo": 0.72, "rhi": 0.95, "nrm": 4.2, "ao": 0.55, "rmode": "inv", "pattern": "strata",
+			"layers": [[191, 0.10, "simplex", 4, 0.55, false], [192, 0.26, "cell", 1, 0.25, true], [193, 0.05, "simplex", 3, 0.20, false]]},
+		"soil": {"lo": Color(0.16, 0.12, 0.08), "hi": Color(0.52, 0.42, 0.29), "rlo": 0.86, "rhi": 0.98, "nrm": 2.6, "ao": 0.45, "rmode": "inv", "pattern": "",
+			"layers": [[201, 0.14, "simplex", 4, 0.55, false], [202, 0.32, "simplex", 3, 0.45, false]]},
+		"leaf": {"lo": Color(0.09, 0.13, 0.06), "hi": Color(0.33, 0.42, 0.22), "rlo": 0.62, "rhi": 0.92, "nrm": 3.0, "ao": 0.45, "rmode": "inv", "pattern": "",
+			"layers": [[211, 0.16, "cell", 1, 0.5, true], [212, 0.3, "simplex", 4, 0.35, false], [213, 0.07, "simplex", 3, 0.15, false]]},
+		"ripple": {"lo": Color(0.1, 0.1, 0.1), "hi": Color(0.9, 0.9, 0.9), "rlo": 0.04, "rhi": 0.30, "nrm": 0.65, "ao": 0.1, "rmode": "inv", "pattern": "",
+			"layers": [[221, 0.055, "simplex", 4, 0.6, false], [222, 0.13, "simplex", 3, 0.4, false]]},
+	}
+
+
+static func white_tex() -> ImageTexture:
+	if _white == null:
+		var img := Image.create(4, 4, false, Image.FORMAT_RGB8)
+		img.fill(Color(1, 1, 1))
+		_white = ImageTexture.create_from_image(img)
+	return _white
+
+
+static func _maps() -> Dictionary:
+	if not _maps_cache.is_empty():
+		return _maps_cache
+	var specs: Dictionary = _specs()
+	for key in specs.keys():
+		_maps_cache[key] = _gen_maps(key, specs[key])
+	return _maps_cache
+
+
+static func _gen_maps(key: String, sp: Dictionary) -> Dictionary:
+	var size := TEX_SIZE
+	var layers: Array = sp["layers"]
+	var h := PackedFloat32Array()
+	h.resize(size * size)
+	var wsum := 0.0
+	for L in layers:
+		var wt := float(L[4])
+		wsum += wt
+		var n := FastNoiseLite.new()
+		n.seed = int(L[0])
+		n.frequency = float(L[1])
+		var kind := str(L[2])
+		n.fractal_octaves = int(L[3])
+		if kind == "cell":
+			n.noise_type = FastNoiseLite.TYPE_CELLULAR
+			n.cellular_return_type = FastNoiseLite.RETURN_DISTANCE
+			n.fractal_type = FastNoiseLite.FRACTAL_NONE
+		else:
+			n.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+			n.fractal_type = FastNoiseLite.FRACTAL_FBM
+		# Tileable map: blend the four quadrants of a 2S x 2S noise sample.
+		var ss: int = size * 2
+		var im: Image = n.get_image(ss, ss)
+		if im == null:
+			continue
+		if im.get_format() != Image.FORMAT_L8:
+			im.convert(Image.FORMAT_L8)
+		var vals: PackedByteArray = im.get_data()
+		var inv: bool = bool(L[5])
+		for y in range(size):
+			var fy: float = float(y) / float(size)
+			for x in range(size):
+				var fx: float = float(x) / float(size)
+				var a00: float = float(vals[y * ss + x])
+				var a10: float = float(vals[y * ss + x + size])
+				var a01: float = float(vals[(y + size) * ss + x])
+				var a11: float = float(vals[(y + size) * ss + x + size])
+				var v: float = (a00 * (1.0 - fx) * (1.0 - fy) + a10 * fx * (1.0 - fy) + a01 * (1.0 - fx) * fy + a11 * fx * fy) / 255.0
+				if inv:
+					v = 1.0 - v
+				h[y * size + x] += v * wt
+	for i in range(size * size):
+		h[i] /= wsum
+	var pat := str(sp.get("pattern", ""))
+	if pat != "":
+		var h2 := h.duplicate()
+		for y in range(size):
+			for x in range(size):
+				var idx := y * size + x
+				if pat == "wood":
+					var sx: int = int(fposmod(float(x) * 0.16, float(size)))
+					var sy: int = int(fposmod(float(y) * 2.6, float(size)))
+					h[idx] = 0.72 * h2[sy * size + sx] + 0.28 * h2[idx]
+				elif pat == "brick":
+					var row: int = y / 14
+					var off: int = 16 if (row % 2) == 1 else 0
+					var xx: int = (x + off) % 32
+					var yy: int = y % 14
+					var edge: float = 1.0
+					if xx < 2 or yy < 2:
+						edge = 0.58
+					else:
+						edge = 0.86 + 0.28 * float(((row * 37 + ((x + off) / 32) * 17) % 7)) / 7.0
+					h[idx] = h2[idx] * edge
+				elif pat == "tile":
+					var row2: int = y / 16
+					var off2: int = 11 if (row2 % 2) == 1 else 0
+					var xx2: int = (x + off2) % 22
+					var yy2: int = y % 16
+					var edge2: float = 1.0
+					if xx2 < 2 or yy2 < 2:
+						edge2 = 0.55
+					else:
+						edge2 = 0.86 + 0.28 * float(((row2 * 13 + ((x + off2) / 22) * 7) % 5)) / 5.0
+					h[idx] = h2[idx] * edge2
+				elif pat == "joint":
+					var xx3: int = x % 48
+					var yy3: int = y % 48
+					if xx3 < 2 or yy3 < 2:
+						h[idx] = h2[idx] * 0.62
+					else:
+						h[idx] = h2[idx] * (0.90 + 0.16 * float((((x + 48) / 48) * 5 + ((y + 48) / 48) * 11) % 4) / 4.0)
+				elif pat == "strata":
+					var sy2: int = int(fposmod(float(y) * 3.0, float(size)))
+					h[idx] = 0.62 * h2[sy2 * size + x] + 0.38 * h2[idx]
+
+	var lo: Color = sp["lo"]
+	var hi: Color = sp["hi"]
+	var rlo := float(sp["rlo"])
+	var rhi := float(sp["rhi"])
+	var nstr := float(sp["nrm"])
+	var ao_amt := float(sp["ao"])
+	var rmode := str(sp.get("rmode", "inv"))
+	var alb := PackedByteArray()
+	alb.resize(size * size * 3)
+	var nrm := PackedByteArray()
+	nrm.resize(size * size * 3)
+	var rgh := PackedByteArray()
+	rgh.resize(size * size * 3)
+	for y in range(size):
+		var yu: int = posmod(y - 1, size)
+		var yd: int = (y + 1) % size
+		for x in range(size):
+			var xl: int = posmod(x - 1, size)
+			var xr: int = (x + 1) % size
+			var i: int = y * size + x
+			var hv: float = clampf((h[i] - 0.15) / 0.70, 0.0, 1.0)
+			var c: Color = lo.lerp(hi, hv)
+			alb[i * 3] = int(round(clampf(c.r, 0.0, 1.0) * 255.0))
+			alb[i * 3 + 1] = int(round(clampf(c.g, 0.0, 1.0) * 255.0))
+			alb[i * 3 + 2] = int(round(clampf(c.b, 0.0, 1.0) * 255.0))
+			var dx: float = (h[y * size + xl] - h[y * size + xr]) * nstr
+			var dy: float = (h[yu * size + x] - h[yd * size + x]) * nstr
+			var l: float = sqrt(dx * dx + dy * dy + 1.0)
+			nrm[i * 3] = int(round((dx / l * 0.5 + 0.5) * 255.0))
+			nrm[i * 3 + 1] = int(round((dy / l * 0.5 + 0.5) * 255.0))
+			nrm[i * 3 + 2] = int(round((1.0 / l * 0.5 + 0.5) * 255.0))
+			var rt: float = clampf(h[i] if rmode == "h" else 1.0 - h[i], 0.0, 1.0)
+			var rv: float = lerpf(rlo, rhi, rt)
+			var aov: float = 1.0 - ao_amt * (1.0 - h[i])
+			rgh[i * 3] = int(round(clampf(rv, 0.0, 1.0) * 255.0))
+			rgh[i * 3 + 1] = int(round(clampf(aov, 0.0, 1.0) * 255.0))
+			rgh[i * 3 + 2] = int(round(clampf(h[i], 0.0, 1.0) * 255.0))
+	var out := {}
+	for pair in [["alb", alb], ["nrm", nrm], ["rgh", rgh]]:
+		var img: Image = Image.create_from_data(size, size, false, Image.FORMAT_RGB8, pair[1])
+		img.generate_mipmaps()
+		out[pair[0]] = ImageTexture.create_from_image(img)
+	return out
+
+
+# ------------------------------------------------------------ material build --
+static func _surf(mp: Dictionary, opts: Dictionary = {}) -> ShaderMaterial:
+	var sm := ShaderMaterial.new()
+	sm.shader = load(SURFACE_SHADER)
+	sm.set_shader_parameter("albedo_tex", mp["alb"])
+	sm.set_shader_parameter("normal_tex", mp["nrm"])
+	sm.set_shader_parameter("rough_tex", mp["rgh"])
+	sm.set_shader_parameter("refl_tex", white_tex())
+	sm.set_shader_parameter("refl_matrix", Projection.IDENTITY)
+	if bool(opts.get("roof", false)):
+		var rm: Dictionary = _maps()["roof"]
+		sm.set_shader_parameter("roof_albedo_tex", rm["alb"])
+		sm.set_shader_parameter("roof_normal_tex", rm["nrm"])
+		sm.set_shader_parameter("roof_rough_tex", rm["rgh"])
+		sm.set_shader_parameter("roof_mode", true)
+	for k in opts.keys():
+		if k == "roof":
+			continue
+		sm.set_shader_parameter(k, opts[k])
+	return sm
+
+
+# Dress the whole world (every loaded tile and every tile that loads later).
+# Returns material groups for the runtime FX (planar reflection, wetness).
+static func dress_world(w) -> Dictionary:
+	if w == null or not w.has_method("set_material"):
+		return {}
+	if OS.get_environment("OW_LOOK_NOMATS") == "1":
+		return {}
+	var mp: Dictionary = _maps()
+	var out := {"refl": [], "wet": [], "foliage": [], "water": null, "ground": null, "shadowless": []}
+
+	var gm := ShaderMaterial.new()
+	gm.shader = load(GROUND_SHADER)
+	gm.set_shader_parameter("grass_alb", mp["grass"]["alb"])
+	gm.set_shader_parameter("grass_nrm", mp["grass"]["nrm"])
+	gm.set_shader_parameter("grass_rgh", mp["grass"]["rgh"])
+	gm.set_shader_parameter("soil_alb", mp["soil"]["alb"])
+	gm.set_shader_parameter("soil_nrm", mp["soil"]["nrm"])
+	gm.set_shader_parameter("soil_rgh", mp["soil"]["rgh"])
+	gm.set_shader_parameter("rock_alb", mp["rock"]["alb"])
+	gm.set_shader_parameter("rock_nrm", mp["rock"]["nrm"])
+	gm.set_shader_parameter("rock_rgh", mp["rock"]["rgh"])
+	gm.set_shader_parameter("refl_tex", white_tex())
+	gm.set_shader_parameter("refl_matrix", Projection.IDENTITY)
+	gm.set_shader_parameter("refl_strength", 0.0)
+	gm.set_shader_parameter("refl_gain", 1.25)
+	gm.set_shader_parameter("tint", Color(0.97, 1.0, 0.93))
+	w.set_material("ground", gm)
+	out["ground"] = gm
+	out["refl"].append({"mat": gm, "kind": "ground"})
+	out["wet"].append({"mat": gm, "wet": 1.0})
+
+	var bm := ShaderMaterial.new()
+	bm.shader = load(BALLAST_SHADER)
+	bm.set_shader_parameter("albedo_tex", mp["ballast"]["alb"])
+	bm.set_shader_parameter("normal_tex", mp["ballast"]["nrm"])
+	bm.set_shader_parameter("rough_tex", mp["ballast"]["rgh"])
+	bm.set_shader_parameter("refl_tex", white_tex())
+	bm.set_shader_parameter("refl_matrix", Projection.IDENTITY)
+	bm.set_shader_parameter("normal_strength", 1.0)
+	w.set_material("ballast", bm)
+	out["wet"].append({"mat": bm, "wet": 0.5})
+
+	var rm := ShaderMaterial.new()
+	rm.shader = load(RAIL_SHADER)
+	rm.set_shader_parameter("steel_albedo", mp["steel"]["alb"])
+	rm.set_shader_parameter("steel_normal", mp["steel"]["nrm"])
+	rm.set_shader_parameter("steel_rough", mp["steel"]["rgh"])
+	rm.set_shader_parameter("rust_albedo", mp["rust"]["alb"])
+	rm.set_shader_parameter("rust_normal", mp["rust"]["nrm"])
+	rm.set_shader_parameter("rust_rough", mp["rust"]["rgh"])
+	rm.set_shader_parameter("refl_tex", white_tex())
+	rm.set_shader_parameter("refl_matrix", Projection.IDENTITY)
+	w.set_material("rail", rm)
+	out["rail"] = rm
+
+	var surf_defs := {
+		"road": ["asphalt", {"tex_scale": 0.55, "use_vertex_color": true, "rough_scale": 0.95, "puddle_amount": 0.85, "normal_strength": 0.9, "specular": 0.32}],
+		"ramp": ["asphalt", {"tex_scale": 0.55, "use_vertex_color": true, "rough_scale": 0.95, "puddle_amount": 0.6, "normal_strength": 0.9, "specular": 0.32}],
+		"deck": ["asphalt", {"tex_scale": 0.5, "use_vertex_color": true, "puddle_amount": 0.5, "normal_strength": 0.9, "specular": 0.32}],
+		"platform": ["concrete", {"tex_scale": 0.42, "use_vertex_color": true, "rough_scale": 1.0, "puddle_amount": 0.55, "normal_strength": 0.8}],
+		"safety": ["concrete", {"tex_scale": 1.1, "use_vertex_color": true, "puddle_amount": 0.35, "normal_strength": 0.6}],
+		"board": ["concrete", {"tex_scale": 1.4, "use_vertex_color": true, "rough_scale": 0.7, "normal_strength": 0.4, "ao_strength": 0.4}],
+		"bridge": ["concrete", {"tex_scale": 0.45, "use_vertex_color": true, "normal_strength": 0.9}],
+		"subway": ["concrete", {"tex_scale": 0.45, "use_vertex_color": true, "normal_strength": 0.9}],
+		"sc_building": ["wall", {"roof": true, "tex_scale": 0.34, "roof_scale": 0.5, "use_vertex_color": true, "normal_strength": 0.9, "rough_scale": 1.0, "ao_strength": 0.9, "puddle_amount": 0.0}],
+		"sc_signal": ["steel", {"tex_scale": 1.0, "use_vertex_color": true, "metallic": 0.55, "rough_scale": 0.9, "rough_min": 0.25, "normal_strength": 0.5, "ao_strength": 0.5, "specular": 0.5}],
+		"sc_barrier": ["wall", {"tex_scale": 0.5, "use_vertex_color": true, "normal_strength": 0.9}],
+		"sc_road": ["asphalt", {"tex_scale": 0.55, "use_vertex_color": true, "puddle_amount": 0.85, "normal_strength": 0.9, "specular": 0.32}],
+		"sc_structure": ["concrete", {"tex_scale": 0.4, "use_vertex_color": true, "normal_strength": 0.9}],
+	}
+	for key in surf_defs.keys():
+		var d: Array = surf_defs[key]
+		var ud: Dictionary = d[1]
+		var sm := _surf(mp[str(d[0])], ud)
+		w.set_material(str(key), sm)
+		if ud.has("puddle_amount"):
+			out["refl"].append({"mat": sm, "kind": "surface"})
+			out["wet"].append({"mat": sm, "wet": 1.0})
+
+	var slp := _surf(mp["sleeper"], {"tex_scale": 0.85, "use_vertex_color": false, "normal_strength": 0.9, "tint": Color(1.28, 1.24, 1.20)})
+	w.set_material("sleeper", slp)
+	out["wet"].append({"mat": slp, "wet": 0.5})
+	w.set_material("steel", _surf(mp["steel"], {"tex_scale": 1.4, "use_vertex_color": false, "metallic": 0.85, "rough_scale": 0.9, "normal_strength": 0.7, "specular": 0.6, "tint": Color(0.92, 0.92, 0.95)}))
+	w.set_material("buffer", _surf(mp["steel"], {"tex_scale": 1.2, "use_vertex_color": false, "metallic": 0.35, "rough_scale": 1.0, "normal_strength": 0.6, "tint": Color(0.95, 0.16, 0.11)}))
+
+	var fm := ShaderMaterial.new()
+	fm.shader = load(FOLIAGE_SHADER)
+	fm.set_shader_parameter("albedo_tex", mp["leaf"]["alb"])
+	fm.set_shader_parameter("normal_tex", mp["leaf"]["nrm"])
+	fm.set_shader_parameter("rough_tex", mp["leaf"]["rgh"])
+	fm.set_shader_parameter("refl_tex", white_tex())
+	fm.set_shader_parameter("refl_matrix", Projection.IDENTITY)
+	fm.set_shader_parameter("backlight_strength", 0.45)
+	fm.set_shader_parameter("tex_scale", 0.55)
+	w.set_material("sc_tree", fm)
+	w.set_material("sc_bush", fm)
+	out["foliage"].append(fm)
+
+	var wm := ShaderMaterial.new()
+	wm.shader = load(WATER_SHADER)
+	wm.set_shader_parameter("ripple_normal", mp["ripple"]["nrm"])
+	wm.set_shader_parameter("ripple_rough", mp["ripple"]["rgh"])
+	wm.set_shader_parameter("refl_tex", white_tex())
+	wm.set_shader_parameter("refl_matrix", Projection.IDENTITY)
+	wm.set_shader_parameter("refl_strength", 0.0)
+	wm.set_shader_parameter("refl_gain", 1.25)
+	w.set_material("sc_water", wm)
+	out["water"] = wm
+	out["refl"].append({"mat": wm, "kind": "water"})
+	return out
+
+
+# --------------------------------------------------------------- sky + time --
+static func _sun_dir(hour: float) -> Vector3:
+	var ang: float = (hour - 6.0) / 12.0 * PI
+	var el: float = deg_to_rad(55.0) * sin(ang)
+	var az: float = deg_to_rad(90.0 + (hour - 6.0) * 15.0)
+	return Vector3(cos(el) * sin(az), sin(el), -cos(el) * cos(az)).normalized()
+
+
+static func state(hour: float) -> Dictionary:
+	hour = fposmod(hour, 24.0)
+	var d: Vector3 = _sun_dir(hour)
+	var s: float = clampf(d.y, -1.0, 1.0)
+	var day: float = smoothstep(-0.08, 0.30, s)
+	var zen: Color = Color(0.004, 0.008, 0.022).lerp(Color(0.10, 0.14, 0.36), smoothstep(-0.20, 0.02, s)).lerp(Color(0.13, 0.31, 0.72), smoothstep(0.06, 0.50, s))
+	var hor: Color = Color(0.015, 0.025, 0.055).lerp(Color(0.95, 0.50, 0.26), smoothstep(-0.16, 0.02, s)).lerp(Color(0.62, 0.74, 0.88), smoothstep(0.10, 0.50, s))
+	var sun_col: Color = Color(0.55, 0.65, 0.95).lerp(Color(1.0, 0.52, 0.26), smoothstep(-0.04, 0.16, s)).lerp(Color(1.0, 0.95, 0.86), smoothstep(0.16, 0.55, s))
+	var sun_energy: float = 0.04 + 2.05 * smoothstep(-0.05, 0.35, s)
+	var fog_col: Color = hor.lerp(zen, 0.30)
+	var morning: float = exp(-pow((hour - 7.0) / 1.6, 2.0)) + 0.55 * exp(-pow((hour - 19.0) / 1.8, 2.0))
+	var fog_density: float = 0.00022 + 0.00055 * morning + 0.0002 * (1.0 - day)
+	return {
+		"hour": hour, "dir": d, "height": s, "day": day,
+		"sun_col": sun_col, "sun_energy": sun_energy,
+		"zenith": zen, "horizon": hor, "fog_col": fog_col,
+		"fog_density": fog_density, "morning": morning,
+		"ambient_col": hor.lerp(zen, 0.25), "ambient_energy": lerpf(0.35, 1.05, day),
+		"fill_col": Color(0.72, 0.82, 1.0), "fill_energy": lerpf(0.10, 0.30, day),
+		"exposure": lerpf(1.45, 0.92, day), "bg_energy": lerpf(1.0, 1.0, day),
+		"cloud_cover": 0.40, "sun_visible": smoothstep(-0.10, 0.02, s),
+	}
+
+
+static func _cloud_noise() -> PackedByteArray:
+	if _hdri_cache.has("_clouds"):
+		return _hdri_cache["_clouds"]
+	var n := FastNoiseLite.new()
+	n.seed = 7
+	n.frequency = 0.014
+	n.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	n.fractal_type = FastNoiseLite.FRACTAL_FBM
+	n.fractal_octaves = 5
+	var im: Image = n.get_image(256, 256)
+	if im.get_format() != Image.FORMAT_L8:
+		im.convert(Image.FORMAT_L8)
+	var raw: PackedByteArray = im.get_data()
+	_hdri_cache["_clouds"] = raw
+	return raw
+
+
+static func _make_hdri(hour: float, w: int, h: int) -> ImageTexture:
+	var st: Dictionary = state(hour)
+	var sun_dir: Vector3 = st["dir"]
+	var zen: Color = st["zenith"]
+	var hor: Color = st["horizon"]
+	var sun_col: Color = st["sun_col"]
+	var sun_vis: float = float(st["sun_visible"])
+	var cover: float = float(st["cloud_cover"])
+	var clouds: PackedByteArray = _cloud_noise()
+	var buf := PackedFloat32Array()
+	buf.resize(w * h * 4)
+	var ground_col := Color(0.045, 0.045, 0.04) * (0.4 + 0.6 * float(st["day"]))
+	var cloud_lit: Color = hor.lerp(Color(1.0, 0.99, 0.96), 0.62) * (0.45 + 0.45 * float(st["day"]))
+	var idx := 0
+	for y in range(h):
+		var v: float = (float(y) + 0.5) / float(h)
+		var theta: float = v * PI
+		var sy: float = cos(theta)
+		var sr: float = sin(theta)
+		for x in range(w):
+			var u: float = (float(x) + 0.5) / float(w)
+			var phi: float = (u - 0.5) * TAU
+			var dir := Vector3(sr * sin(phi), sy, -sr * cos(phi))
+			var a: float = dir.y
+			var ht: float = pow(1.0 - clampf(a, 0.0, 1.0), 3.0)
+			var col: Color
+			if a >= 0.0:
+				col = zen.lerp(hor, ht)
+			else:
+				col = hor.lerp(ground_col, clampf(-a * 3.5, 0.0, 1.0))
+			# sun disc and glow
+			var cd: float = dir.dot(sun_dir)
+			var cpos: float = maxf(cd, 0.0)
+			if sun_vis > 0.001:
+				var glow: float = pow(cpos, 160.0) * 2.6 + pow(cpos, 10.0) * 0.30
+				var disc: float = smoothstep(0.99955, 0.99985, cd) * 45.0
+				var sc: float = (glow + disc) * sun_vis
+				col.r += sun_col.r * sc
+				col.g += sun_col.g * sc
+				col.b += sun_col.b * sc
+			# clouds on the upper hemisphere
+			if a > 0.015 and cover > 0.001:
+				var cu: int = int((1.0 - absf(2.0 * fposmod(u * 2.0, 1.0) - 1.0)) * 255.0)
+				var cv: int = int((1.0 - absf(2.0 * fposmod((1.0 - a) * 1.1, 1.0) - 1.0)) * 255.0)
+				var cn: float = float(clouds[cv * 256 + cu]) / 255.0
+				var cn2: float = float(clouds[((cv + 37) % 256) * 256 + ((cu + 91) % 256)]) / 255.0
+				var cf: float = smoothstep(0.52, 0.78, cn * 0.7 + cn2 * 0.3 + 0.10 * (1.0 - a))
+				cf *= cover * smoothstep(0.015, 0.14, a)
+				# lit edges: brighter toward the sun
+				var lit: float = clampf(0.45 + 0.55 * cpos + 0.15 * (1.0 - ht), 0.0, 1.2)
+				var cc: Color = col.lerp(cloud_lit, clampf(cf * lit, 0.0, 1.0))
+				# darker cloud bases
+				cc = cc * (1.0 - 0.22 * cf * (1.0 - lit))
+				col = cc
+			if col.r < 0.0:
+				col.r = 0.0
+			if col.g < 0.0:
+				col.g = 0.0
+			if col.b < 0.0:
+				col.b = 0.0
+			buf[idx] = col.r
+			buf[idx + 1] = col.g
+			buf[idx + 2] = col.b
+			buf[idx + 3] = 1.0
+			idx += 4
+	var img: Image = Image.create_from_data(w, h, false, Image.FORMAT_RGBAF, buf.to_byte_array())
+	var tex: ImageTexture = ImageTexture.create_from_image(img)
+	return tex
+
+
+static func hdri(hour: float, w: int, h: int) -> ImageTexture:
+	var bucket: float = round(hour * 4.0) / 4.0
+	var key: String = "%s_%d_%d" % [str(bucket), w, h]
+	if _hdri_cache.has(key):
+		return _hdri_cache[key]
+	if _hdri_cache.size() > 24:
+		for k in _hdri_cache.keys():
+			if str(k) != "_clouds":
+				_hdri_cache.erase(k)
+				break
+	var tex: ImageTexture = _make_hdri(bucket, w, h)
+	_hdri_cache[key] = tex
+	return tex
+
+
+static func _grade_lut() -> ImageTexture:
+	if _grade_tex != null:
+		return _grade_tex
+	var n := 256
+	var buf := PackedByteArray()
+	buf.resize(n * 4)
+	for i in range(n):
+		var t: float = float(i) / float(n - 1)
+		var s: float = t * t * (3.0 - 2.0 * t)
+		var v: float = lerpf(t, s, 0.45)
+		var r: float = v + 0.030 * t * t - 0.008 * (1.0 - t) * (1.0 - t)
+		var g: float = v + 0.004
+		var b: float = v + 0.022 * (1.0 - t) * (1.0 - t) - 0.020 * t * t
+		buf[i * 4] = int(round(clampf(r, 0.0, 1.0) * 255.0))
+		buf[i * 4 + 1] = int(round(clampf(g, 0.0, 1.0) * 255.0))
+		buf[i * 4 + 2] = int(round(clampf(b, 0.0, 1.0) * 255.0))
+		buf[i * 4 + 3] = 255
+	var img: Image = Image.create_from_data(n, 1, false, Image.FORMAT_RGBA8, buf)
+	_grade_tex = ImageTexture.create_from_image(img)
+	return _grade_tex
+
+
+static func install(parent: Node3D, hour: float = 12.0) -> Dictionary:
+	var st: Dictionary = state(hour)
+	var skymat := PanoramaSkyMaterial.new()
+	skymat.panorama = hdri(hour, 256, 128)
+	skymat.filter = true
+	skymat.energy_multiplier = 1.0
+	var sky := Sky.new()
+	sky.sky_material = skymat
+	sky.radiance_size = Sky.RADIANCE_SIZE_256
+	sky.process_mode = Sky.PROCESS_MODE_QUALITY
+
+	var env := Environment.new()
+	env.background_mode = Environment.BG_SKY
+	env.sky = sky
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.ambient_light_color = st["ambient_col"]
+	env.ambient_light_sky_contribution = 1.0
+	env.ambient_light_energy = st["ambient_energy"]
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	env.tonemap_mode = Environment.TONE_MAPPER_ACES
+	env.tonemap_exposure = st["exposure"]
+	env.tonemap_white = 6.0
+	env.glow_enabled = true
+	env.glow_intensity = 0.30
+	env.glow_strength = 1.0
+	env.glow_bloom = 0.05
+	env.glow_hdr_threshold = 1.05
+	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
+	env.ssr_enabled = true
+	env.ssr_max_steps = 48
+	env.ssr_fade_in = 0.15
+	env.ssr_fade_out = 2.0
+	env.ssr_depth_tolerance = 0.25
+	env.ssao_enabled = true
+	env.ssao_radius = 1.5
+	env.ssao_intensity = 2.0
+	env.ssao_power = 1.4
+	env.ssao_detail = 0.5
+	env.ssao_horizon = 0.06
+	env.ssao_light_affect = 0.25
+	env.fog_enabled = true
+	env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
+	env.fog_light_color = st["fog_col"]
+	env.fog_light_energy = 1.0
+	env.fog_sun_scatter = 0.20
+	env.fog_density = st["fog_density"]
+	env.fog_aerial_perspective = 0.45
+	env.fog_sky_affect = 0.22
+	env.volumetric_fog_enabled = true
+	env.volumetric_fog_density = 0.0035
+	env.volumetric_fog_albedo = Color(0.88, 0.92, 0.97)
+	env.volumetric_fog_emission = Color(0.0, 0.0, 0.0)
+	env.volumetric_fog_emission_energy = 0.0
+	env.volumetric_fog_anisotropy = 0.6
+	env.volumetric_fog_length = 70.0
+	env.volumetric_fog_detail_spread = 2.0
+	env.volumetric_fog_ambient_inject = 0.25
+	env.volumetric_fog_sky_affect = 0.25
+	env.volumetric_fog_temporal_reprojection_enabled = true
+	env.volumetric_fog_temporal_reprojection_amount = 0.9
+	env.adjustment_enabled = true
+	env.adjustment_brightness = 1.0
+	env.adjustment_contrast = 1.05
+	env.adjustment_saturation = 1.03
+	env.adjustment_color_correction = _grade_lut()
+	if OS.get_environment("OW_LOOK_NOPOST") == "1":
+		env.glow_enabled = false
+		env.ssr_enabled = false
+		env.ssao_enabled = false
+		env.volumetric_fog_enabled = false
+		env.fog_enabled = false
+		env.adjustment_enabled = false
+		env.sky = Sky.new()
+
+	var we := WorldEnvironment.new()
+	we.name = "WorldEnvironment"
+	we.environment = env
+	parent.add_child(we)
+
+	var sun := DirectionalLight3D.new()
+	sun.name = "Sun"
+	sun.light_color = st["sun_col"]
+	sun.light_energy = st["sun_energy"]
+	sun.shadow_enabled = true
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	sun.directional_shadow_max_distance = 300.0
+	sun.directional_shadow_split_1 = 0.055
+	sun.directional_shadow_split_2 = 0.16
+	sun.directional_shadow_split_3 = 0.43
+	sun.directional_shadow_blend_splits = true
+	sun.shadow_blur = 1.6
+	sun.shadow_bias = 0.035
+	sun.shadow_normal_bias = 1.6
+	sun.shadow_opacity = 0.95
+	sun.light_angular_distance = 1.0
+	parent.add_child(sun)
+
+	var fill := DirectionalLight3D.new()
+	fill.name = "FillLight"
+	fill.light_color = st["fill_col"]
+	fill.light_energy = st["fill_energy"]
+	fill.shadow_enabled = false
+	parent.add_child(fill)
+
+	var nodes := {
+		"env": we, "sun": sun, "sky": sky, "sky_mat": skymat, "fill": fill,
+		"hour": -999.0, "hdri_size": Vector2i(256, 128),
+	}
+	apply_time(nodes, hour, true)
+	return nodes
+
+
+static func apply_time(nodes: Dictionary, hour: float, force: bool = false) -> void:
+	if nodes.is_empty():
+		return
+	nodes["cur_hour"] = hour
+	var st: Dictionary = state(hour)
+	var sun: DirectionalLight3D = nodes.get("sun", null)
+	var fill: DirectionalLight3D = nodes.get("fill", null)
+	var we: WorldEnvironment = nodes.get("env", null)
+	var skymat = nodes.get("sky_mat", null)
+	var d: Vector3 = st["dir"]
+	if sun != null:
+		var up := Vector3.UP if absf(d.y) < 0.98 else Vector3(0, 0, 1)
+		sun.global_transform = Transform3D(Basis.looking_at(-d, up), Vector3.ZERO)
+		sun.light_color = st["sun_col"]
+		sun.light_energy = st["sun_energy"]
+	if fill != null:
+		var fd: Vector3 = Vector3(-d.x, 0.38, -d.z)
+		if fd.length() < 0.01:
+			fd = Vector3(0.3, 0.38, 0.4)
+		fd = fd.normalized()
+		fill.global_transform = Transform3D(Basis.looking_at(-fd, Vector3.UP), Vector3.ZERO)
+		fill.light_color = st["fill_col"]
+		fill.light_energy = st["fill_energy"]
+	if we != null and we.environment != null:
+		var env: Environment = we.environment
+		env.ambient_light_color = st["ambient_col"]
+		env.ambient_light_energy = st["ambient_energy"]
+		env.fog_light_color = st["fog_col"]
+		env.fog_density = st["fog_density"] * (1.5 if _last_quality == "Low" else 1.0)
+		env.volumetric_fog_albedo = (st["fog_col"] as Color).lerp(Color(0.92, 0.95, 1.0), 0.5)
+		env.tonemap_exposure = st["exposure"] * (1.08 if _last_quality == "Low" else 1.0)
+		env.background_energy_multiplier = st["bg_energy"]
+	if skymat != null:
+		var bucket: float = round(fposmod(hour, 24.0) * 4.0) / 4.0
+		if force or absf(float(nodes.get("hour", -999.0)) - bucket) > 0.001:
+			var hs: Vector2i = nodes.get("hdri_size", Vector2i(256, 128))
+			skymat.panorama = hdri(fposmod(hour, 24.0), hs.x, hs.y)
+			nodes["hour"] = bucket
+
+
+# --------------------------------------------------------------- quality -----
+# Low: cheap settings, most post effects off. Medium: default look. High: more.
+static func apply_quality(nodes: Dictionary, quality: String) -> void:
+	var q: String = quality if ["Low", "Medium", "High"].has(quality) else "Medium"
+	_last_quality = q
+	var we: WorldEnvironment = nodes.get("env", null)
+	var sun: DirectionalLight3D = nodes.get("sun", null)
+	var fill: DirectionalLight3D = nodes.get("fill", null)
+	var sky: Sky = nodes.get("sky", null)
+	if q == "Low":
+		nodes["hdri_size"] = Vector2i(128, 64)
+	elif q == "High":
+		nodes["hdri_size"] = Vector2i(512, 256)
+	else:
+		nodes["hdri_size"] = Vector2i(256, 128)
+	if we != null and we.environment != null:
+		var env: Environment = we.environment
+		env.glow_enabled = q != "Low"
+		env.ssr_enabled = q != "Low"
+		env.ssao_enabled = q != "Low"
+		env.ssr_max_steps = 96 if q == "High" else 48
+		env.ssao_radius = 1.9 if q == "High" else 1.5
+		env.ssao_intensity = 2.5 if q == "High" else 2.0
+		env.ssao_power = 1.6 if q == "High" else 1.4
+		env.volumetric_fog_enabled = q != "Low"
+		env.volumetric_fog_length = 110.0 if q == "High" else 70.0
+		env.volumetric_fog_density = 0.005 if q == "High" else 0.0035
+		env.volumetric_fog_detail_spread = 3.0 if q == "High" else 2.0
+		env.fog_density = 0.00060 if q == "Low" else 0.00022
+		env.adjustment_enabled = q != "Low"
+	if sun != null:
+		if q == "Low":
+			sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+			sun.directional_shadow_max_distance = 140.0
+			sun.light_angular_distance = 0.25
+			sun.shadow_blur = 0.6
+		else:
+			sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+			sun.directional_shadow_max_distance = 450.0 if q == "High" else 300.0
+			sun.light_angular_distance = 1.3 if q == "High" else 1.0
+			sun.shadow_blur = 2.2 if q == "High" else 1.6
+	if fill != null:
+		fill.visible = true
+	if sky != null:
+		sky.radiance_size = Sky.RADIANCE_SIZE_128 if q == "Low" else Sky.RADIANCE_SIZE_256
+	if we != null:
+		var vp: Viewport = we.get_viewport()
+		if vp != null:
+			if q == "Low":
+				vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+				vp.scaling_3d_scale = 0.67
+			else:
+				vp.scaling_3d_scale = 1.0
+	# Regenerate the HDRI at the new size and re-apply the time fog density.
+	nodes["hour"] = -999.0
+	apply_time(nodes, float(nodes.get("cur_hour", 12.0)), true)
+
+
+# --------------------------------------------------------------- particles ---
+static func puff_texture() -> ImageTexture:
+	if _puff_tex != null:
+		return _puff_tex
+	var n := 64
+	var buf := PackedByteArray()
+	buf.resize(n * n * 4)
+	var fn := FastNoiseLite.new()
+	fn.seed = 31
+	fn.frequency = 0.09
+	fn.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	fn.fractal_octaves = 3
+	for y in range(n):
+		for x in range(n):
+			var dx: float = (float(x) + 0.5) / float(n) * 2.0 - 1.0
+			var dy: float = (float(y) + 0.5) / float(n) * 2.0 - 1.0
+			var r: float = sqrt(dx * dx + dy * dy)
+			var nv: float = fn.get_noise_2d(float(x) * 1.7, float(y) * 1.7) * 0.5 + 0.5
+			var a: float = clampf(1.0 - r, 0.0, 1.0)
+			a = a * a * (0.55 + 0.65 * nv)
+			a = clampf(a * 1.6, 0.0, 1.0)
+			var i: int = (y * n + x) * 4
+			buf[i] = 255
+			buf[i + 1] = 255
+			buf[i + 2] = 255
+			buf[i + 3] = int(round(a * 255.0))
+	var img: Image = Image.create_from_data(n, n, false, Image.FORMAT_RGBA8, buf)
+	_puff_tex = ImageTexture.create_from_image(img)
+	return _puff_tex
+
+
+static func _ramp(spray: bool) -> Gradient:
+	if spray and _spray_ramp != null:
+		return _spray_ramp
+	if not spray and _smoke_ramp != null:
+		return _smoke_ramp
+	var g := Gradient.new()
+	g.offsets = PackedFloat32Array([0.0, 0.10, 0.55, 1.0])
+	if spray:
+		g.colors = PackedColorArray([Color(1, 1, 1, 0.0), Color(1, 1, 1, 0.55), Color(1, 1, 1, 0.30), Color(1, 1, 1, 0.0)])
+	else:
+		g.colors = PackedColorArray([Color(1, 1, 1, 0.0), Color(1, 1, 1, 0.75), Color(1, 1, 1, 0.45), Color(1, 1, 1, 0.0)])
+	if spray:
+		_spray_ramp = g
+	else:
+		_smoke_ramp = g
+	return g
+
+
+static func particle_mesh(spray: bool = false) -> QuadMesh:
+	if _puff_mesh == null:
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+		mat.billboard_keep_scale = true
+		mat.vertex_color_use_as_albedo = true
+		mat.albedo_texture = puff_texture()
+		mat.albedo_color = Color(1, 1, 1, 1)
+		mat.roughness = 1.0
+		mat.metallic_specular = 0.0
+		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		mat.disable_receive_shadows = true
+		mat.backlight_enabled = false
+		mat.no_depth_test = false
+		_puff_mesh = QuadMesh.new()
+		_puff_mesh.size = Vector2(1.0, 1.0)
+		_puff_mesh.material = mat
+	return _puff_mesh

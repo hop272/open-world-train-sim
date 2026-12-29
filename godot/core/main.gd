@@ -26,6 +26,7 @@ extends Node3D
 const TrainEnv = preload("res://trains/scripts/train_env.gd")
 const TrackSource = preload("res://trains/scripts/track_source.gd")
 const AppStore = preload("res://trains/scripts/app_store.gd")
+const WorldLook = preload("res://core/world_look.gd")
 
 var core
 var session
@@ -36,6 +37,8 @@ var store
 var _menu_layer: CanvasLayer
 var _env_done := false
 var _env_nodes := {}
+var _look_mats := {}
+var _fx
 var _proof_cam: Camera3D
 var _active_point := {}
 var _autosave_t := 0.0
@@ -73,6 +76,7 @@ func _ready() -> void:
 func _ensure_env() -> void:
 	if not _env_done:
 		_env_nodes = TrainEnv.install(self)
+		_env_nodes["cur_hour"] = 12.0
 		TrainEnv.apply_quality(_env_nodes, str(store.settings.get("quality", "Medium")))
 		_env_done = true
 
@@ -91,127 +95,35 @@ func _notification(what: int) -> void:
 		_save_session_now()
 
 
-func _texture(name: String) -> ImageTexture:
-	var p := "res://core/textures/%s.png" % name
-	var img := Image.load_from_file(ProjectSettings.globalize_path(p))
-	if img == null:
-		return null
-	return ImageTexture.create_from_image(img)
-
-
-func _ground_material() -> ShaderMaterial:
-	var gm := ShaderMaterial.new()
-	gm.shader = load("res://core/ground.gdshader")
-	gm.set_shader_parameter("grass_tex", _texture("grass"))
-	gm.set_shader_parameter("rock_tex", _texture("rock"))
-	gm.set_shader_parameter("soil_tex", _texture("soil"))
-	gm.set_shader_parameter("tint", Color(0.98, 1.04, 0.92))
-	return gm
-
-
-# The track materials come from TrainEnv (TrackSource._dress_world). The world
-# ground keeps the grass/soil/rock shader so cut and fill slopes show rock.
-func _lineside_material(brightness: float, roughness_value: float) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.vertex_color_use_as_albedo = true
-	m.vertex_color_is_srgb = true
-	m.albedo_color = Color(brightness, brightness, brightness)
-	m.roughness = roughness_value
-	m.metallic = 0.0
-	m.metallic_specular = 0.25
-	m.cull_mode = BaseMaterial3D.CULL_DISABLED
-	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
-	return m
-
-
-func _steel_material(col: Color, rough: float, metal: float) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.albedo_color = col
-	m.roughness = rough
-	m.metallic = metal
-	m.cull_mode = BaseMaterial3D.CULL_DISABLED
-	return m
-
-
-# The track materials come from TrainEnv (TrackSource._dress_world). The world
-# ground keeps the grass/soil/rock shader so cut and fill slopes show rock.
-# Lineside meshes (road, deck, platform, board, ...) use a two-sided vertex
-# colour shader; rails and steel use a duller steel so they do not mirror the
-# whole blue sky.
 func _dress_world(w: Node3D) -> void:
 	if w == null:
 		return
-	var ground_mat := _ground_material()
-	var road_mat := _lineside_material(1.0, 0.95)
-	var deck_mat := _lineside_material(1.0, 0.92)
-	var plat_mat := _lineside_material(0.95, 0.9)
-	var white_mat := _lineside_material(1.0, 0.85)
-	var bridge_mat := _lineside_material(1.05, 0.85)
-	# Scenery (lineside items from OSM): buildings and structures are matte, foliage
-	# almost chalky, water glossy so it picks up the sky, steel work and signals dull.
-	var sc_bld := _lineside_material(0.95, 0.9)
-	var sc_sig := _lineside_material(1.0, 0.65)
-	var sc_tree := _lineside_material(0.95, 0.95)
-	var sc_bush := _lineside_material(0.95, 0.95)
-	var sc_bar := _lineside_material(0.95, 0.8)
-	var sc_water := _lineside_material(1.0, 0.22)
-	sc_water.metallic_specular = 0.55
-	var sc_road := _lineside_material(1.0, 0.95)
-	var sc_struct := _lineside_material(0.95, 0.9)
-	var rail_mat := _steel_material(Color(0.46, 0.44, 0.42), 0.42, 0.55)
-	var steel_mat := _steel_material(Color(0.40, 0.40, 0.42), 0.5, 0.5)
-	var buf_mat := _steel_material(Color(0.62, 0.07, 0.05), 0.6, 0.1)
-	# Streamed world: the core applies the material to every loaded tile and to
-	# tiles that load later. The child-node path below is kept for old worlds.
-	if w.has_method("set_material"):
-		w.set_material("ground", ground_mat)
-		w.set_material("road", road_mat)
-		w.set_material("ramp", road_mat)
-		w.set_material("deck", deck_mat)
-		w.set_material("platform", plat_mat)
-		w.set_material("safety", white_mat)
-		w.set_material("board", white_mat)
-		w.set_material("bridge", bridge_mat)
-		w.set_material("subway", bridge_mat)
-		w.set_material("rail", rail_mat)
-		w.set_material("steel", steel_mat)
-		w.set_material("buffer", buf_mat)
-		w.set_material("sc_building", sc_bld)
-		w.set_material("sc_signal", sc_sig)
-		w.set_material("sc_tree", sc_tree)
-		w.set_material("sc_bush", sc_bush)
-		w.set_material("sc_barrier", sc_bar)
-		w.set_material("sc_water", sc_water)
-		w.set_material("sc_road", sc_road)
-		w.set_material("sc_structure", sc_struct)
+	# Photo-look materials for the whole streamed world (procedural PBR maps,
+	# shaders for ground, ballast, rails, lineside/scenery surfaces, foliage and
+	# water). The core applies them to every loaded tile and to later tiles.
+	_look_mats = WorldLook.dress_world(w)
+
+
+# Attach the runtime look effects to a new driving session: planar reflection,
+# motion blur, particles (exhaust, wheel dust/spray, rain), wetness and the
+# time-of-day sun/sky/HDRI update. Purely visual; the train and gameplay are
+# not changed.
+func _attach_look(w: Node3D) -> void:
+	_stop_fx()
+	if _env_nodes.is_empty() or w == null or session == null or OS.get_environment("OW_LOOK_NOFX") == "1":
 		return
-	var g := w.get_node_or_null("Ground")
-	if g != null:
-		g.material_override = ground_mat
-	var gs := w.get_node_or_null("GroundShell")
-	if gs != null:
-		gs.material_override = ground_mat
-	var mats := {
-		"RoadApproaches": road_mat, "RoadRamps": road_mat, "CrossingDecks": deck_mat,
-		"Platforms": plat_mat, "SafetyLines": white_mat, "StationBoards": white_mat,
-		"Footbridges": bridge_mat, "Subways": bridge_mat,
-		"SceneryBuildings": sc_bld, "ScenerySignals": sc_sig, "SceneryTrees": sc_tree,
-		"SceneryBushes": sc_bush, "SceneryBarriers": sc_bar, "SceneryWater": sc_water,
-		"SceneryRoads": sc_road, "SceneryStructures": sc_struct,
-	}
-	for nm in mats.keys():
-		var mi := w.get_node_or_null(nm)
-		if mi != null:
-			mi.material_override = mats[nm]
-	var rail := w.get_node_or_null("Rails")
-	if rail != null:
-		rail.material_override = rail_mat
-	var steel := w.get_node_or_null("Steel")
-	if steel != null:
-		steel.material_override = steel_mat
-	var buf := w.get_node_or_null("Buffers")
-	if buf != null:
-		buf.material_override = buf_mat
+	_fx = load("res://core/world_fx.gd").new()
+	add_child(_fx)
+	_fx.setup(self, w, session, _env_nodes, _look_mats)
+	var he := OS.get_environment("OW_LOOK_HOUR").strip_edges()
+	if he != "":
+		session.clock_s = fposmod(float(he), 24.0) * 3600.0
+
+
+func _stop_fx() -> void:
+	if _fx != null:
+		_fx.queue_free()
+		_fx = null
 
 
 # ---------------------------------------------------------------- menu + drive --
@@ -234,6 +146,8 @@ func _open_menu() -> void:
 func _on_options_changed() -> void:
 	# Apply the changed settings right away (menu and driving session).
 	TrainEnv.apply_quality(_env_nodes, str(store.settings.get("quality", "Medium")))
+	if _fx != null:
+		_fx.set_quality(str(store.settings.get("quality", "Medium")))
 	if session != null:
 		session.store = store
 		session.input_enabled = true
@@ -284,6 +198,7 @@ func _on_resume_requested() -> void:
 
 
 func _stop_drive() -> void:
+	_stop_fx()
 	if session != null:
 		session.queue_free()
 		session = null
@@ -360,6 +275,7 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 	# Remember the last route area for the open world map, and write the save.
 	store.save_last_area(point)
 	_save_session_now()
+	_attach_look(world)
 	print("[game] drive: %s on %s; path %.0f m; real world=%s; camera=%s" % [str(session.info["name"]), str(point.get("name", "")), path.length, str(world != null), session.camera_mode])
 
 
@@ -1111,13 +1027,18 @@ func _run_look(dir: String) -> void:
 	await _frames(2)
 	if only == "" or only == "menu":
 		await _look_shot(dir, pfx + "01_menu.png", "menu", perf_n, false)
+	print("[look] emit start")
 	menu.start_requested.emit(1, "scenario_stirling")
+	print("[look] wait frames")
 	await _frames(2)
+	print("[look] frames done")
 	if session == null or world == null or path == null:
 		print("[look] FAILED: no driving session for scenario_stirling")
 		get_tree().quit(1)
 		return
+	print("[look] freeze")
 	_freeze()
+	print("[look] info")
 	var hour_env := OS.get_environment("OW_LOOK_HOUR").strip_edges()
 	if hour_env != "":
 		session.clock_s = fposmod(float(hour_env), 24.0) * 3600.0
@@ -1134,6 +1055,17 @@ func _run_look(dir: String) -> void:
 		st_path_s = _path_s_near(stw.x, stw.z)
 	var plat_s_w: float = st_path_s + first_s
 	print("[look] half=%.1f station_s=%.1f" % [float(world.ground_height(stw.x, stw.z)) if not st.is_empty() else 0.0, st_path_s])
+	if only == "quick":
+		session.set_camera_mode("chase")
+		print("[look] quick refresh")
+		session.refresh_view()
+		print("[look] quick frames")
+		await _frames(2)
+		print("[look] quick save")
+		await _save(dir, pfx + "00_quick.png")
+		print("[look] quick done")
+		get_tree().quit(0)
+		return
 	if only == "":
 		# 1. Outside side view at the station (train stopped at the platform).
 		session.set_camera_mode("side")
