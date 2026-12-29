@@ -11,6 +11,8 @@ var _progress := 0.0
 var _angle := 0.0
 var _tiles_done := 0
 var _tiles_total := 0
+var _steps_done := 0
+var _steps_total := 0
 
 
 func _ready() -> void:
@@ -31,6 +33,8 @@ func show_loading(title: String) -> void:
 	_progress = 0.0
 	_tiles_done = 0
 	_tiles_total = 0
+	_steps_done = 0
+	_steps_total = 0
 	_angle = 0.0
 	visible = true
 	set_process(true)
@@ -43,6 +47,8 @@ func update_progress(info: Dictionary) -> void:
 	_progress = clampf(float(info.get("progress", 0.0)), 0.0, 1.0)
 	_tiles_done = int(info.get("tiles_done", 0))
 	_tiles_total = int(info.get("tiles_total", 0))
+	_steps_done = int(info.get("steps_done", _tiles_done))
+	_steps_total = int(info.get("steps_total", _tiles_total))
 	_panel.queue_redraw()
 
 
@@ -52,8 +58,8 @@ func hide_loading() -> void:
 
 
 func status_text() -> String:
-	if _stage == "Loading tiles" and _tiles_total > 0:
-		return "Loading tiles (%d / %d)" % [_tiles_done, _tiles_total]
+	if _steps_total > 0:
+		return "%s (%d / %d)" % [_stage, _steps_done, _steps_total]
 	if _detail != "" and _detail != _stage:
 		return "%s  -  %s" % [_stage, _detail]
 	return _stage

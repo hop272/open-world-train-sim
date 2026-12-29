@@ -96,6 +96,7 @@ var _root: Control
 var _regular: Font = null
 var _bold: Font = null
 var _mode := "menu"  # "menu", "help", "report"
+var _help_overlay := false
 var _notice := ""
 var _hover := ""
 var _report_scroll := 0
@@ -164,6 +165,7 @@ func close() -> void:
 	visible = false
 	_root.visible = false
 	_mode = "menu"
+	_help_overlay = false
 	_hover = ""
 	set_process(false)
 
@@ -199,6 +201,23 @@ func open_help() -> void:
 	_queue()
 
 
+func open_help_overlay() -> void:
+	_help_overlay = true
+	_mode = "help"
+	_hover = ""
+	_notice = ""
+	visible = true
+	_root.visible = true
+	set_process(true)
+	_queue()
+
+
+func close_help_overlay() -> void:
+	if _help_overlay:
+		_help_overlay = false
+		close()
+
+
 func open_report() -> void:
 	_mode = "report"
 	_report_scroll = 0
@@ -218,7 +237,10 @@ func handle_key(k: InputEventKey) -> bool:
 	var key: int = k.keycode
 	if _mode == "help":
 		if key == KEY_ESCAPE or key == KEY_F1 or key == KEY_ENTER or key == KEY_KP_ENTER or key == KEY_BACKSPACE:
-			back_to_menu()
+			if _help_overlay:
+				close_help_overlay()
+			else:
+				back_to_menu()
 			return true
 		return false
 	if _mode == "report":
@@ -422,7 +444,10 @@ func _on_gui_input(event: InputEvent) -> void:
 			var bid := id2.substr(4)
 			if bid == "close":
 				if _mode == "help" or _mode == "report":
-					back_to_menu()
+					if _help_overlay:
+						close_help_overlay()
+					else:
+						back_to_menu()
 			elif bid == "up":
 				_report_scroll = maxi(0, _report_scroll - 1)
 				_queue()
@@ -525,7 +550,7 @@ func _draw_help(fr: Font, fb: Font) -> void:
 	_root.draw_multiline_string(fr, Vector2(_panel.position.x + pad, top + fr.get_ascent(11.0)), left.strip_edges(false, true), HORIZONTAL_ALIGNMENT_LEFT, col_w, 11, -1, WHITE)
 	_root.draw_multiline_string(fr, Vector2(_panel.position.x + pad * 2.0 + col_w, top + fr.get_ascent(11.0)), right.strip_edges(false, true), HORIZONTAL_ALIGNMENT_LEFT, col_w, 11, -1, WHITE)
 	_root.draw_line(Vector2(_panel.position.x, _panel.end.y - 46.0), Vector2(_panel.end.x, _panel.end.y - 46.0), LINE, 1.0)
-	_text(fr, _panel.position.x + 8.0, _panel.end.y - 40.0, "Esc or F1: back to the Pause Menu", 11.0, DIM, _panel.size.x - 16.0, HORIZONTAL_ALIGNMENT_CENTER)
+	_text(fr, _panel.position.x + 8.0, _panel.end.y - 40.0, ("Esc or F1: close" if _help_overlay else "Esc or F1: back to the Pause Menu"), 11.0, DIM, _panel.size.x - 16.0, HORIZONTAL_ALIGNMENT_CENTER)
 	for b in _button_rects:
 		var r: Rect2 = b["rect"]
 		_draw_button(fr, r, "Close", _hover == "btn:" + str(b["id"]))

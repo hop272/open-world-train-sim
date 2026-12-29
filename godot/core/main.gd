@@ -82,6 +82,10 @@ func _ready() -> void:
 	if long_dir != "":
 		await _run_long_route_proof(long_dir)
 		return
+	var map_first_dir := OS.get_environment("OW_MAP_FIRST_PROOF").strip_edges()
+	if map_first_dir != "":
+		await _run_map_first_proof(map_first_dir)
+		return
 	var map_dir := OS.get_environment("OW_MAP_SHOTS")
 	if map_dir != "":
 		await _run_map_proof(map_dir)
@@ -135,6 +139,17 @@ func _process(delta: float) -> void:
 		if session.conditions == null:
 			session.conditions = conditions
 		conditions.update(minf(delta, 0.5), store)
+	# Close the options overlay from the map and return to the map.
+	if menu != null and menu.options_only and menu.visible and not menu._options_open:
+		menu.visible = false
+		menu.options_only = false
+		if map_screen != null:
+			map_screen.visible = true
+			map_screen.input_blocked = false
+			map_screen.queue_redraw()
+		print("[game] options closed")
+	if _pause_menu != null and not _pause_menu.visible and map_screen != null and map_screen.input_blocked and (menu == null or not menu.visible):
+		map_screen.input_blocked = false
 	# Autosave every 10 s while driving (not while paused).
 	if session != null and _menu_layer != null and not _menu_layer.visible and not _paused:
 		_autosave_t += delta
@@ -201,10 +216,14 @@ func _open_menu() -> void:
 		map_screen.visible = false
 		map_screen.back_requested.connect(_on_map_back)
 		map_screen.start_requested.connect(_on_map_start_requested)
+		map_screen.options_requested.connect(_on_map_options_requested)
+		map_screen.key_commands_requested.connect(_on_map_key_commands_requested)
+		map_screen.quit_requested.connect(_on_map_quit_requested)
 	if map_screen != null:
-		map_screen.visible = false
+		map_screen.visible = true
+		map_screen.on_shown()
 	if menu != null:
-		menu.visible = true
+		menu.visible = false
 	_menu_layer.visible = true
 
 
@@ -217,14 +236,40 @@ func _on_open_world() -> void:
 	map_screen.on_shown()
 
 
-func _on_map_back() -> void:
+func _on_map_options_requested() -> void:
+	if menu == null:
+		return
+	menu.options_only = true
+	menu.open_options()
+	menu.visible = true
 	if map_screen != null:
 		map_screen.visible = false
-	if menu != null:
-		menu.visible = true
-		menu.queue_redraw()
-	if _menu_layer != null:
-		_menu_layer.visible = true
+		map_screen.input_blocked = true
+		if map_screen._search_edit != null:
+			map_screen._search_edit.release_focus()
+	print("[game] options opened from map")
+
+
+func _on_map_key_commands_requested() -> void:
+	_ensure_pause_menu()
+	_pause_menu.open_help_overlay()
+	if map_screen != null:
+		map_screen.input_blocked = true
+		if map_screen._search_edit != null:
+			map_screen._search_edit.release_focus()
+	print("[game] key commands opened from map")
+
+
+func _on_map_quit_requested() -> void:
+	print("[game] quit from map")
+	get_tree().quit(0)
+
+
+func _on_map_back() -> void:
+	# The map is the start screen. There is no launcher behind it.
+	if map_screen != null:
+		map_screen.visible = true
+		map_screen.queue_redraw()
 
 
 func _on_map_start_requested(point: Dictionary, train_index: int) -> void:
@@ -593,9 +638,71 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 	_load_note = ""
 	_loading_captured = OS.get_environment("OW_MAP_SHOTS") == ""
 	_show_loading(str(point.get("name", "")))
+	var route_title := str(point.get("name", "Open World route"))
+	var proof_on := OS.get_environment("OW_MAP_FIRST_PROOF").strip_edges() != ""
+	var note := ""
+	# Missing area data: download on the loading screen, with real file counts.
+	if map_screen != null and map_screen.has_method("cached_area_for_point"):
+		var cached: Dictionary = map_screen.cached_area_for_point(point)
+		if not cached.is_empty():
+			point["area"] = str(cached.get("area", ""))
+			print("[game] data cached for %s: area=%s" % [route_title, str(point["area"])])
+			if proof_on:
+				print("[OW_MAP_FIRST_PROOF] cached=true area=%s title='%s'" % [str(point["area"]), route_title])
+		elif map_screen.has_method("start_route_download_for_point"):
+			print("[game] downloading data for %s on the loading screen" % route_title)
+			if proof_on:
+				print("[OW_MAP_FIRST_PROOF] cached=false title='%s'" % route_title)
+			if _loading_layer != null:
+				_loading_layer.update_progress({"stage": "Downloading data for this route", "detail": "", "progress": 0.0, "steps_done": 0, "steps_total": 0})
+			var started: bool = map_screen.start_route_download_for_point(point)
+			if not started:
+				note = "Could not start the data download for this route."
+				_hide_loading()
+				if map_screen != null:
+					map_screen.on_drive_finished(false, note)
+				_restore_menu_after_fail(from_map)
+				_load_state = "failed"
+				_load_note = note
+				return {"ok": false, "note": note}
+			var last_dl_line := ""
+			var dl_ok := false
+			while true:
+				var ds: Dictionary = map_screen.download_state()
+				var dstg := str(ds.get("stage", ""))
+				var ddn := int(ds.get("done_count", 0))
+				var dtt := int(ds.get("total", 0))
+				if _loading_layer != null:
+					_loading_layer.update_progress({"stage": dstg, "detail": "", "progress": float(ds.get("progress", 0.0)), "steps_done": ddn, "steps_total": dtt})
+				var dline := "%s (%d / %d)" % [dstg, ddn, dtt] if dtt > 0 else dstg
+				if dline != last_dl_line:
+					last_dl_line = dline
+					print("[game] downloading: %s" % dline)
+					if proof_on:
+						print("[OW_MAP_FIRST_PROOF] loading title='%s' status='%s' done=%d total=%d progress=%.2f visible=%s" % [route_title, dline, ddn, dtt, float(ds.get("progress", 0.0)), str(_loading_layer != null and _loading_layer.visible)])
+				if bool(ds.get("done", false)):
+					dl_ok = bool(ds.get("ok", false))
+					if dl_ok:
+						var got: Dictionary = ds.get("point", {})
+						if not got.is_empty():
+							point = got
+						point["area"] = str(point.get("area", ""))
+					else:
+						note = str(ds.get("note", "Could not download the data for this route."))
+					break
+				await get_tree().process_frame
+			if not dl_ok:
+				_hide_loading()
+				if map_screen != null:
+					map_screen.on_drive_finished(false, note)
+				_restore_menu_after_fail(from_map)
+				_load_state = "failed"
+				_load_note = note
+				print("[game] could not download %s: %s" % [route_title, note])
+				return {"ok": false, "note": note}
 	var res: Dictionary = TrackSource.start_build_async(self, point)
 	var world_async = res.get("world", null)
-	var note := str(res.get("note", ""))
+	note = str(res.get("note", ""))
 	if world_async == null:
 		_hide_loading()
 		_restore_menu_after_fail(from_map)
@@ -608,7 +715,10 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 	while true:
 		var pr: Dictionary = world_async.build_progress()
 		if _loading_layer != null:
-			_loading_layer.update_progress(pr)
+			var lpr: Dictionary = pr.duplicate()
+			lpr["steps_done"] = int(pr.get("tiles_done", 0))
+			lpr["steps_total"] = int(pr.get("tiles_total", 0))
+			_loading_layer.update_progress(lpr)
 		var stg := str(pr.get("stage", ""))
 		var dline := str(pr.get("detail", ""))
 		var ltd := int(pr.get("tiles_done", 0))
@@ -922,6 +1032,12 @@ func _unhandled_input(event: InputEvent) -> void:
 	var k: InputEventKey = event
 	if not k.pressed or k.echo:
 		return
+	# Map overlays: close Options and Key Commands with Esc/F1/F2.
+	if _pause_menu != null and _pause_menu._help_overlay and _pause_menu.visible:
+		if k.keycode == KEY_ESCAPE or k.keycode == KEY_F1 or k.keycode == KEY_ENTER or k.keycode == KEY_KP_ENTER:
+			_pause_menu.close_help_overlay()
+			get_viewport().set_input_as_handled()
+			return
 	if session == null:
 		return
 	if _paused:
@@ -1752,27 +1868,16 @@ func _wait_map_preview(m, max_s: float) -> String:
 func _run_map_proof(dir: String) -> void:
 	DirAccess.make_dir_recursive_absolute(dir)
 	_ensure_env()
+	# The game starts on the map; there is no launcher menu.
 	_open_menu()
-	await _frames(3)
-	menu.select_train(1)
-	menu.select_point(0)
-	await _frames(3)
-	await _save(dir, "49_start_menu.png")
-	print("[proof] menu: train=%d '%s' point='%s' points=%s" % [int(menu.get_selected_train()), str(menu._trains[menu.get_selected_train()].get("name", "")), str(menu.get_selected_point().get("name", "")), str(TrackSource.all_points().map(func(p): return p["id"]))])
-	# 1. Open the map with a real mouse click on Open World Mode.
-	var ow_pos := Vector2(-1.0, -1.0)
-	for b in menu._buttons:
-		if str(b["id"]) == "owmode":
-			var orr: Rect2 = b["rect"]
-			ow_pos = orr.position + orr.size * 0.5
-	print("[proof] Open World Mode click at %s" % str(ow_pos))
-	await _click_at(ow_pos)
 	await _frames(6)
+	await _save(dir, "49_start_menu.png")
 	var m = map_screen
 	if m == null or not m.visible:
-		print("[proof] FAILED: Open World Mode did not open the map screen")
+		print("[proof] FAILED: the game did not start on the map screen")
 		get_tree().quit(1)
 		return
+	print("[proof] map screen active at start: active_screen=map launcher_visible=%s" % str(menu != null and menu.visible))
 	# Wait for the live rail tile fetch and the first map paint.
 	var t0 := Time.get_ticks_msec()
 	while Time.get_ticks_msec() - t0 < 180000:
@@ -1948,8 +2053,9 @@ func _long_search_pick(m, query: String) -> Dictionary:
 func _run_long_route_proof(dir: String) -> void:
 	DirAccess.make_dir_recursive_absolute(dir)
 	_ensure_env()
+	# The game starts on the map; there is no launcher menu.
 	_open_menu()
-	await _frames(3)
+	await _frames(6)
 	var route_env := OS.get_environment("OW_PROOF_ROUTE").strip_edges()
 	var start_q := "Inverness"
 	var end_q := "Nairn"
@@ -1964,17 +2070,10 @@ func _run_long_route_proof(dir: String) -> void:
 		speedup = maxf(0.5, float(se))
 	print("[long] route start='%s' end='%s' cache='%s' speedup=%.1f" % [start_q, end_q, OS.get_environment("OW_CACHE"), speedup])
 	var t_click := Time.get_ticks_msec()
-	# 1. Open the Open World map with a real click on the menu button.
-	var ow_pos := Vector2(-1.0, -1.0)
-	for b in menu._buttons:
-		if str(b["id"]) == "owmode":
-			var orr: Rect2 = b["rect"]
-			ow_pos = orr.position + orr.size * 0.5
-	await _click_at(ow_pos)
-	await _frames(6)
+	# 1. The game starts on the Open World map; there is no launcher menu.
 	var m = map_screen
 	if m == null or not m.visible:
-		print("[long] FAILED: Open World Mode did not open the map screen")
+		print("[long] FAILED: the game did not start on the map screen")
 		get_tree().quit(1)
 		return
 	# Wait for the live rail tiles and the first map paint.
@@ -3597,3 +3696,163 @@ func _run_look(dir: String) -> void:
 
 	print("[look] done")
 	get_tree().quit(0)
+
+
+# Map-first start and in-game download proof (OW_MAP_FIRST_PROOF=<dir>).
+# Phase "cold" uses an empty data cache: map first, no launcher, Options and
+# Key Commands work, PARTIAL search, START DRIVING downloads on the loading
+# screen with a real growing file count, then builds and drives.
+# Phase "warm" uses the same cache: rail cache import is fast, partial search
+# is served from the station cache, and ring loading order is logged.
+func _run_map_first_proof(dir: String) -> void:
+	DirAccess.make_dir_recursive_absolute(dir)
+	_ensure_env()
+	_open_menu()
+	await _frames(6)
+	var phase := OS.get_environment("OW_PROOF_PHASE").strip_edges()
+	if phase == "":
+		phase = "cold"
+	var m = map_screen
+	var active_screen := "map" if (m != null and m.visible and (menu == null or not menu.visible)) else "other"
+	print("[OW_MAP_FIRST_PROOF] phase=%s active_screen=%s map_visible=%s launcher_visible=%s menu_hidden=%s" % [phase, active_screen, str(m != null and m.visible), str(menu != null and menu.visible), str(menu == null or not menu.visible)])
+	if m == null or not m.visible or (menu != null and menu.visible):
+		print("[OW_MAP_FIRST_PROOF] FAIL: startup screen is not the map (launcher visible=%s)" % str(menu != null and menu.visible))
+		get_tree().quit(1)
+		return
+	await _wait_map_idle(m, 20.0)
+	await _frames(2)
+	await _save(dir, "map_first_start.png")
+	# Buttons: Options, Key Commands and Quit are on the map.
+	var opt_pos := _map_btn_center(m, "options")
+	var keys_pos := _map_btn_center(m, "key_commands")
+	var quit_pos := _map_btn_center(m, "quit")
+	print("[OW_MAP_FIRST_PROOF] map_buttons options=%s key_commands=%s quit=%s" % [str(opt_pos.x > 0.0), str(keys_pos.x > 0.0), str(quit_pos.x > 0.0)])
+	var buttons_ok := opt_pos.x > 0.0 and keys_pos.x > 0.0 and quit_pos.x > 0.0
+	# Options opens from the map, with no launcher behind it.
+	await _click_at(opt_pos)
+	await _frames(4)
+	var opt_ok: bool = menu != null and menu.visible and menu.options_only and menu._options_open
+	print("[OW_MAP_FIRST_PROOF] options_open visible=%s options_only=%s options_open=%s launcher_drawn=%s" % [str(menu != null and menu.visible), str(menu != null and menu.options_only), str(menu != null and menu._options_open), str(menu != null and menu.visible and not menu.options_only)])
+	await _save(dir, "map_first_options.png")
+	await _press_key(KEY_ESCAPE)
+	await _frames(4)
+	var opt_closed: bool = m.visible and (menu == null or not menu.visible)
+	print("[OW_MAP_FIRST_PROOF] options_close map_visible=%s options_visible=%s ok=%s" % [str(m.visible), str(menu != null and menu.visible), str(opt_closed)])
+	# Key Commands opens from the map and closes with Esc.
+	await _click_at(keys_pos)
+	await _frames(4)
+	var keys_ok: bool = _pause_menu != null and _pause_menu.visible and _pause_menu._mode == "help"
+	print("[OW_MAP_FIRST_PROOF] key_commands_open visible=%s mode=%s has_text=%s" % [str(_pause_menu != null and _pause_menu.visible), str(_pause_menu._mode) if _pause_menu != null else "", str(_pause_menu != null and _pause_menu.CONTROLS_TEXT.length() > 100)])
+	await _save(dir, "map_first_key_commands.png")
+	await _press_key(KEY_ESCAPE)
+	await _frames(4)
+	var keys_closed: bool = _pause_menu == null or not _pause_menu.visible
+	print("[OW_MAP_FIRST_PROOF] key_commands_close visible=%s ok=%s" % [str(_pause_menu != null and _pause_menu.visible), str(keys_closed)])
+	print("[OW_MAP_FIRST_PROOF] map_open cache_source=%s cache_load_ms=%d map_open_ms=%d ways=%d stations=%d boxes=%d tiles_marked=%d" % [m._cache_source, int(m._cache_load_ms), int(m._map_open_ms), int(m._ow.rail_counts().get("ways", 0)), int(m._ow.rail_counts().get("stations", 0)), int(m._ow.rail_counts().get("boxes", 0)), m._loaded_tiles.size()])
+	if phase == "warm":
+		# Cached rail and stations: no tile rebuild needed.
+		var cache_ok: bool = m._cache_source == "disk" and int(m._ow.rail_counts().get("ways", 0)) > 0 and int(m._ow.rail_counts().get("stations", 0)) > 0
+		var rcpath: String = m._rail_cache_path()
+		var rcsize := FileAccess.get_file_as_bytes(rcpath).size() if FileAccess.file_exists(rcpath) else 0
+		print("[OW_MAP_FIRST_PROOF] cache_reuse ok=%s file=%s bytes=%d stations_indexed=%d load_ms=%d" % [str(cache_ok), rcpath, rcsize, m._stations.size(), int(m._cache_load_ms)])
+		# Partial station name search, not only from the start of the name.
+		var field_c: Vector2 = m._search_edit.position + m._search_edit.size * 0.5
+		await _click_at(field_c)
+		await _frames(2)
+		await _type_keys("irling")
+		await _frames(2)
+		await _press_enter()
+		var t_s := Time.get_ticks_msec()
+		while m._search_results.is_empty() and m._search_error == "" and Time.get_ticks_msec() - t_s < 10000:
+			await get_tree().process_frame
+		await _frames(2)
+		var names: Array = m._search_results.map(func(r): return str(r.get("name", "")))
+		var partial_ok := false
+		for nm in names:
+			if str(nm).to_lower().find("stirling") >= 0:
+				partial_ok = true
+		print("[OW_MAP_FIRST_PROOF] partial_search query='irling' results=%d names=%s matched_stirling=%s error='%s'" % [names.size(), str(names), str(partial_ok), str(m._search_error)])
+		await _save(dir, "map_first_partial_search.png")
+		# Ring loading order: zoom out to a view that spans several tiles.
+		m._focus_on(56.0, -3.5, 11.0)
+		await get_tree().process_frame
+		var t_r := Time.get_ticks_msec()
+		while not m._rail_loading and Time.get_ticks_msec() - t_r < 3000:
+			await get_tree().process_frame
+		await _frames(3)
+		var rings: Array = m._ring_log_order.duplicate()
+		var ring_ok := rings.size() >= 2
+		for i in range(1, rings.size()):
+			if int(rings[i]) < int(rings[i - 1]):
+				ring_ok = false
+		var ring_set := {}
+		for r in rings:
+			ring_set[int(r)] = true
+		if ring_set.size() < 2:
+			ring_ok = false
+		print("[OW_MAP_FIRST_PROOF] ring_order rings=%s distinct=%d nondecreasing=%s marker_visible=%s" % [str(rings), ring_set.size(), str(ring_ok), str(m._rail_loading)])
+		await _frames(2)
+		await _save(dir, "map_first_ring_marker.png")
+		var ok := buttons_ok and opt_ok and opt_closed and keys_ok and keys_closed and cache_ok and partial_ok and ring_ok
+		print("[OW_MAP_FIRST_PROOF] warm check buttons=%s options=%s/%s keys=%s/%s cache=%s search=%s ring=%s -> %s" % [str(buttons_ok), str(opt_ok), str(opt_closed), str(keys_ok), str(keys_closed), str(cache_ok), str(partial_ok), str(ring_ok), "PASS" if ok else "FAIL"])
+		get_tree().quit(0 if ok else 1)
+		return
+	# ---- cold phase: empty cache, real download on the loading screen ----
+	# Pick the default route shortcut (Stirling - Dunblane), wait for preview.
+	await _click_at(_map_btn_center(m, "shortcut", 0))
+	var pstate: String = await _wait_map_preview(m, 180000.0)
+	await _wait_map_idle(m, 20.0)
+	await _save(dir, "map_first_cold_route.png")
+	var map_len := float(m._plan.get("length_m", 0.0))
+	print("[OW_MAP_FIRST_PROOF] cold_route state=%s len=%.0f can_start=%s status='%s'" % [pstate, map_len, str(m._can_start()), str(m._status)])
+	if pstate != "ready" or map_len < 100.0:
+		print("[OW_MAP_FIRST_PROOF] FAIL: cold route preview not ready (state=%s error='%s')" % [pstate, str(m._preview_error)])
+		get_tree().quit(1)
+		return
+	var t_click := Time.get_ticks_msec()
+	await _click_at(_map_btn_center(m, "start_driving"))
+	var t_l := Time.get_ticks_msec()
+	while (_loading_layer == null or not _loading_layer.visible) and Time.get_ticks_msec() - t_l < 8000:
+		await get_tree().process_frame
+	await _frames(2)
+	var loading_seen: bool = _loading_layer != null and _loading_layer.visible
+	var title_seen := str(_loading_layer._title) if loading_seen else ""
+	print("[OW_MAP_FIRST_PROOF] start_click loading_visible=%s title='%s' status='%s'" % [str(loading_seen), title_seen, _loading_layer.status_text() if loading_seen else ""])
+	await _save(dir, "map_first_loading_start.png")
+	var counts: Array = []
+	var stages: Array = []
+	var last_seen := ""
+	var loading_captured_dl := false
+	var t_wait := Time.get_ticks_msec()
+	while (session == null or world == null or path == null) and _load_state != "failed" and Time.get_ticks_msec() - t_wait < 1200000:
+		await get_tree().process_frame
+		if _loading_layer != null and _loading_layer.visible:
+			var stg := str(_loading_layer._stage)
+			var dd := int(_loading_layer._steps_done)
+			var tt := int(_loading_layer._steps_total)
+			var line := "%s (%d / %d)" % [stg, dd, tt] if tt > 0 else stg
+			if line != last_seen:
+				last_seen = line
+				if not stages.has(stg):
+					stages.append(stg)
+				if tt > 0 and stg.find("Downloading") >= 0:
+					if not counts.has(dd):
+						counts.append(dd)
+					print("[OW_MAP_FIRST_PROOF] loading_progress status='%s' done=%d total=%d progress=%.2f t=%.1f s" % [line, dd, tt, float(_loading_layer._progress), (Time.get_ticks_msec() - t_click) / 1000.0])
+					if not loading_captured_dl and dd > 0:
+						loading_captured_dl = true
+						await _save(dir, "map_first_loading_progress.png")
+	if session == null or world == null or path == null:
+		print("[OW_MAP_FIRST_PROOF] FAIL: cold START DRIVING did not finish (state=%s note='%s' status='%s' stages=%s counts=%s)" % [str(_load_state), str(_load_note), str(m._status), str(stages), str(counts)])
+		get_tree().quit(1)
+		return
+	var grown := counts.size() >= 2
+	print("[OW_MAP_FIRST_PROOF] cold_drive title='%s' loading_seen=%s download_stages=%s counts=%s grown=%s t_to_drive=%.1f s area='%s' path_m=%.0f" % [title_seen, str(loading_seen), str(stages), str(counts), str(grown), (Time.get_ticks_msec() - t_click) / 1000.0, str(_active_point.get("area", "")), path.length])
+	await _save(dir, "map_first_driving_after_cold.png")
+	var rcpath: String = m._rail_cache_path()
+	var rcsize := FileAccess.get_file_as_bytes(rcpath).size() if FileAccess.file_exists(rcpath) else 0
+	var cache_written := rcsize > 100 and FileAccess.file_exists(m._station_index_path())
+	print("[OW_MAP_FIRST_PROOF] cache_written rail_file=%s bytes=%d station_index=%s stations_indexed=%d" % [rcpath, rcsize, str(FileAccess.file_exists(m._station_index_path())), m._stations.size()])
+	var ok := buttons_ok and opt_ok and opt_closed and keys_ok and keys_closed and loading_seen and title_seen != "" and grown and cache_written
+	print("[OW_MAP_FIRST_PROOF] cold check buttons=%s options=%s/%s keys=%s/%s loading=%s title=%s grown=%s cache=%s -> %s" % [str(buttons_ok), str(opt_ok), str(opt_closed), str(keys_ok), str(keys_closed), str(loading_seen), str(title_seen != ""), str(grown), str(cache_written), "PASS" if ok else "FAIL"])
+	get_tree().quit(0 if ok else 1)

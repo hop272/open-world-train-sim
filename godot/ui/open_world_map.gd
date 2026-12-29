@@ -7,6 +7,9 @@ extends Control
 
 signal back_requested
 signal start_requested(point: Dictionary, train_index: int)
+signal options_requested
+signal key_commands_requested
+signal quit_requested
 
 const FONT_REGULAR := "res://ui/fonts/LiberationSans-Regular.ttf"
 const FONT_BOLD := "res://ui/fonts/LiberationSans-Bold.ttf"
@@ -83,6 +86,8 @@ var _search_results: Array = []
 var _search_error := ""
 var _search_note := ""
 var _search_marker = null
+var _search_variant := ""
+var _search_variant_tried := false
 
 var _preview_state := "idle"
 var _plan := {}
@@ -149,13 +154,31 @@ var _corridor_area := ""
 var _corridor_chunks: Array = []
 var _corridor_chunk_i := 0
 var _corridor_part_paths: Array = []
+var _dl := {"active": false, "done": false, "ok": false, "note": "", "stage": "", "done_count": 0, "total": 0, "progress": 0.0, "point": {}}
+var _dl_done := 0
+var _dl_total := 0
+var _cache_source := "none"
+var _cache_load_ms := 0
+var _map_open_ms := 0
+var _created_ms := 0
+var _first_rail_ms := -1
+var _stations := {}
+var _stations_written := 0
+var _ring_logged_key := ""
+var _ring_last := -1
+var _ring_left := 0
+var _ring_log_order: Array = []
+var _proof_log := false
+var input_blocked := false
 
 
 func _ready() -> void:
+	_created_ms = Time.get_ticks_msec()
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	_regular = _load_font(FONT_REGULAR)
 	_bold = _load_font(FONT_BOLD)
+	_proof_log = OS.get_environment("OW_MAP_FIRST_PROOF").strip_edges() != ""
 	_pins = [DEFAULT_PIN.duplicate(true)]
 	if ClassDB.class_exists("OWMap"):
 		_ow = ClassDB.instantiate("OWMap")
@@ -268,6 +291,9 @@ func setup(core_obj, store_obj = null) -> void:
 	_selected_train = clampi(_selected_train, 0, maxi(0, _trains.size() - 1))
 	if not _view_ready:
 		_view_ready = true
+		var t_open := Time.get_ticks_msec()
+		_load_rail_cache()
+		_load_station_index()
 		var got := false
 		if _store != null:
 			var path: String = _store.last_area_path()
@@ -285,6 +311,7 @@ func setup(core_obj, store_obj = null) -> void:
 		if not got:
 			_fit_lonlat(56.1195, -3.9368, 56.1882, -3.9645)
 		_load_cached_tiles_for_view()
+		_map_open_ms = Time.get_ticks_msec() - t_open
 		_paint_wanted = true
 	queue_redraw()
 
@@ -294,6 +321,9 @@ func on_shown() -> void:
 	_load_cached_tiles_for_view()
 	_paint_wanted = true
 	_check_preview()
+	if _proof_log:
+		var rc: Dictionary = _ow.rail_counts() if _ow != null else {}
+		print("[OW_MAP_PROOF] map_open cache_source=%s cache_load_ms=%d map_open_ms=%d ways=%d stations=%d boxes=%d tiles_marked=%d" % [_cache_source, _cache_load_ms, _map_open_ms, int(rc.get("ways", 0)), int(rc.get("stations", 0)), int(rc.get("boxes", 0)), _loaded_tiles.size()])
 	if _search_edit != null:
 		_search_edit.grab_focus()
 	queue_redraw()
@@ -454,11 +484,34 @@ func _view_tiles() -> Array:
 	return out
 
 
+func _view_tiles_ordered() -> Array:
+	var tiles := _view_tiles()
+	if tiles.is_empty():
+		return []
+	var c_ll := _lonlat_at_norm(0.5, 0.5)
+	var ctile := _tile_at(c_ll.x, c_ll.y)
+	var cc := _lonlat_to_merc(float(ctile["west"]) + TILE_DEG * 0.5, float(ctile["south"]) + TILE_DEG * 0.5)
+	var vc := _lonlat_to_merc(c_ll.y, c_ll.x)
+	var out: Array = []
+	for t in tiles:
+		var tc := _lonlat_to_merc(float(t["west"]) + TILE_DEG * 0.5, float(t["south"]) + TILE_DEG * 0.5)
+		var rx: int = int(round((float(t["west"]) - float(ctile["west"])) / TILE_DEG))
+		var ry: int = int(round((float(t["south"]) - float(ctile["south"])) / TILE_DEG))
+		var ring: int = maxi(absi(rx), absi(ry))
+		var d := Vector2(tc.x - vc.x, (tc.y - vc.y) * MAP_H / MAP_W).length()
+		out.append({"tile": t, "ring": ring, "dist": d, "key": _tile_key(t)})
+	out.sort_custom(func(a, b):
+		if int(a["ring"]) != int(b["ring"]):
+			return int(a["ring"]) < int(b["ring"])
+		return float(a["dist"]) < float(b["dist"]))
+	return out
+
+
 func _load_cached_tiles_for_view() -> void:
 	if _ow == null:
 		return
-	for t in _view_tiles():
-		_load_tile_from_cache(t)
+	for o in _view_tiles_ordered():
+		_load_tile_from_cache(o["tile"])
 
 
 func _load_tile_from_cache(t: Dictionary) -> bool:
@@ -479,6 +532,8 @@ func _load_tile_from_cache(t: Dictionary) -> bool:
 			if n >= 0:
 				_loaded_tiles[key] = true
 				_rail_error = ""
+				_refresh_station_index(false)
+				_save_rail_cache()
 				_request_paint()
 				return true
 	return false
@@ -507,6 +562,159 @@ func _write_tile_cache(t: Dictionary, text: String) -> void:
 	_write_file_text(dir.path_join("rail2:" + key + ".json"), text)
 
 
+func _write_file_bytes(path: String, bytes: PackedByteArray) -> bool:
+	var dir := path.get_base_dir()
+	var err := DirAccess.make_dir_recursive_absolute(dir)
+	if err != OK and not DirAccess.dir_exists_absolute(dir):
+		return false
+	var tmp := path + ".part"
+	var f := FileAccess.open(tmp, FileAccess.WRITE)
+	if f == null:
+		return false
+	f.store_buffer(bytes)
+	f.close()
+	return DirAccess.rename_absolute(tmp, path) == OK
+
+
+func _rail_cache_path() -> String:
+	return str(_cache_roots()[0]).path_join("rail_cache.owmc")
+
+
+func _station_index_path() -> String:
+	return str(_cache_roots()[0]).path_join("station_index.json")
+
+
+func _load_rail_cache() -> bool:
+	if _ow == null:
+		return false
+	var t0 := Time.get_ticks_msec()
+	for root in _cache_roots():
+		var path: String = str(root).path_join("rail_cache.owmc")
+		if not FileAccess.file_exists(path):
+			continue
+		var bytes := FileAccess.get_file_as_bytes(path)
+		if bytes.size() < 9:
+			continue
+		var n: int = _ow.import_rail_cache(bytes)
+		if n < 0:
+			continue
+		for bx in _ow.rail_boxes():
+			_loaded_tiles[_tile_key(bx)] = true
+		_cache_source = "disk"
+		_cache_load_ms = Time.get_ticks_msec() - t0
+		_refresh_station_index(true)
+		if _proof_log:
+			print("[OW_MAP_PROOF] rail_cache_read path=%s bytes=%d ways=%d boxes=%d load_ms=%d" % [path, bytes.size(), n, _loaded_tiles.size(), _cache_load_ms])
+		return true
+	_cache_source = "none"
+	_cache_load_ms = Time.get_ticks_msec() - t0
+	return false
+
+
+func _save_rail_cache() -> void:
+	if _ow == null:
+		return
+	var bytes: PackedByteArray = _ow.export_rail_cache()
+	if bytes.size() < 9:
+		return
+	var path := _rail_cache_path()
+	var ok := _write_file_bytes(path, bytes)
+	if _proof_log:
+		print("[OW_MAP_PROOF] rail_cache_write path=%s bytes=%d ok=%s" % [path, bytes.size(), str(ok)])
+
+
+func _load_station_index() -> void:
+	for root in _cache_roots():
+		var path: String = str(root).path_join("station_index.json")
+		if not FileAccess.file_exists(path):
+			continue
+		var txt := FileAccess.get_file_as_string(path)
+		var parsed = JSON.parse_string(txt)
+		if parsed is Array:
+			for item in parsed:
+				if typeof(item) == TYPE_DICTIONARY and str(item.get("name", "")) != "":
+					_stations[_station_key(item)] = item
+			break
+
+
+func _station_key(st: Dictionary) -> String:
+	return "%s|%.4f|%.4f" % [str(st.get("name", "")).strip_edges(), float(st.get("lat", 0.0)), float(st.get("lon", 0.0))]
+
+
+func _refresh_station_index(write_now: bool = false) -> void:
+	if _ow == null:
+		return
+	var added := 0
+	for st in _ow.station_list():
+		var key := _station_key(st)
+		if not _stations.has(key):
+			_stations[key] = {"name": st.get("name", ""), "kind": st.get("kind", "station"), "lat": float(st.get("lat", 0.0)), "lon": float(st.get("lon", 0.0))}
+			added += 1
+	if added > 0 or write_now:
+		var arr: Array = _stations.values()
+		_write_file_text(_station_index_path(), JSON.stringify(arr))
+		_stations_written += added
+	if _proof_log:
+		print("[OW_MAP_PROOF] station_index added=%d total=%d" % [added, _stations.size()])
+
+
+func _norm_name(s: String) -> String:
+	var out := ""
+	for i in range(s.length()):
+		var c := s.unicode_at(i)
+		if (c >= 48 and c <= 57) or (c >= 97 and c <= 122):
+			out += char(c)
+		elif c >= 65 and c <= 90:
+			out += char(c + 32)
+	return out
+
+
+# Match any part of a station name, ignoring case, spaces and punctuation.
+# Scans the station index saved on disk, so it covers every area the map has
+# loaded before, not only the current view.
+func _local_station_search(q: String) -> Array:
+	var needle := _norm_name(q)
+	if needle == "":
+		return []
+	var hits: Array = []
+	for st in _stations.values():
+		var nm := str(st.get("name", ""))
+		var nn := _norm_name(nm)
+		var pos := nn.find(needle)
+		if pos < 0:
+			continue
+		var rank := 0 if pos == 0 else 1
+		hits.append({"rank": rank, "len": nm.length(), "st": st})
+	hits.sort_custom(func(a, b):
+		if int(a["rank"]) != int(b["rank"]):
+			return int(a["rank"]) < int(b["rank"])
+		if int(a["len"]) != int(b["len"]):
+			return int(a["len"]) < int(b["len"])
+		return str(a["st"].get("name", "")) < str(b["st"].get("name", "")))
+	var out: Array = []
+	for h in hits:
+		if out.size() >= 30:
+			break
+		var st: Dictionary = h["st"]
+		out.append({"name": str(st.get("name", "")), "display_name": "", "kind": str(st.get("kind", "station")), "lat": float(st.get("lat", 0.0)), "lon": float(st.get("lon", 0.0)), "distance_m": 0.0})
+	return out
+
+
+func _apostrophe_variant(q: String) -> String:
+	if q.find("'") >= 0 or q.find(" ") < 0:
+		return ""
+	var parts := q.split(" ", false)
+	var changed := false
+	for i in range(parts.size()):
+		var w := parts[i]
+		if w.length() > 3 and w.to_lower().ends_with("s"):
+			parts[i] = w.substr(0, w.length() - 1) + "'" + w.substr(w.length() - 1)
+			changed = true
+	if not changed:
+		return ""
+	return " ".join(parts)
+
+
 # ------------------------------------------------------------ search --------
 func _on_search_text_changed(text: String) -> void:
 	_search_query = text
@@ -526,9 +734,17 @@ func _do_search() -> void:
 	_search_results.clear()
 	_search_note = ""
 	_search_error = ""
+	_search_variant = _apostrophe_variant(q)
+	_search_variant_tried = false
 	if q == "":
 		_search_error = "Type a railway station name first."
 		queue_redraw()
+		return
+	var local := _local_station_search(q)
+	if not local.is_empty():
+		_search_note = "Found %d station(s) in the local map cache." % local.size()
+		_apply_search_results(local)
+		_search_note = "Found %d station(s) in the local map cache." % local.size()
 		return
 	var key := _search_key(q)
 	for root in _cache_roots():
@@ -587,9 +803,18 @@ func _on_search_done(result: int, code: int, _headers: PackedStringArray, body: 
 		if not bool(res.get("ok", false)):
 			_search_error = str(res.get("error", "bad search JSON"))
 		else:
+			var results: Array = res.get("results", [])
+			if results.is_empty() and _search_variant != "" and not _search_variant_tried:
+				_search_variant_tried = true
+				_search_loading = true
+				_http_search.cancel_request()
+				var verr := _http_search.request(_ow.nominatim_url(_search_variant), ["User-Agent: " + USER_AGENT, "Accept: application/json"], HTTPClient.METHOD_GET)
+				if verr == OK:
+					queue_redraw()
+					return
 			var root: String = _cache_roots()[0]
 			_write_file_text(root.path_join("search").path_join(_search_key(_search_query) + ".json"), txt)
-			_apply_search_results(res.get("results", []))
+			_apply_search_results(results)
 	queue_redraw()
 
 
@@ -872,7 +1097,7 @@ func _on_plan_result(pl: Dictionary) -> void:
 
 
 # ------------------------------------------------------------ tiles --------
-func _enqueue_tile_fetch(t: Dictionary, purpose: String) -> void:
+func _enqueue_tile_fetch(t: Dictionary, purpose: String, ring: int = -1) -> void:
 	var key := _tile_key(t)
 	if _fetching_tiles.has(key):
 		return
@@ -880,9 +1105,15 @@ func _enqueue_tile_fetch(t: Dictionary, purpose: String) -> void:
 		if str(job["key"]) == key:
 			return
 	_fetching_tiles[key] = true
-	_tile_queue.append({"tile": t, "purpose": purpose, "key": key})
+	_tile_queue.append({"tile": t, "purpose": purpose, "key": key, "ring": ring})
 	if purpose == "preview":
 		_preview_waiting_tiles[key] = true
+	elif purpose == "map":
+		_ring_last = ring if _ring_last < 0 else maxi(_ring_last, ring)
+		_ring_log_order.append(ring)
+		_ring_left = _tile_queue.size()
+		if _proof_log:
+			print("[OW_MAP_PROOF] ring_enqueue ring=%d key=%s purpose=map queue=%d" % [ring, key, _tile_queue.size()])
 
 
 func _process_tile_queue() -> void:
@@ -891,6 +1122,10 @@ func _process_tile_queue() -> void:
 	_tile_current = _tile_queue.pop_front()
 	_tile_current_active = true
 	_tile_mirror = 0
+	if str(_tile_current.get("purpose", "")) == "map":
+		queue_redraw()
+	if _proof_log and str(_tile_current.get("purpose", "")) == "map":
+		print("[OW_MAP_PROOF] ring_fetch ring=%d key=%s t_ms=%d" % [int(_tile_current.get("ring", -1)), str(_tile_current["key"]), Time.get_ticks_msec()])
 	_start_tile_request()
 
 
@@ -934,6 +1169,8 @@ func _on_tile_done(result: int, code: int, _headers: PackedStringArray, body: Pa
 				ok = true
 	if ok:
 		_write_tile_cache(_tile_current["tile"], txt)
+		_refresh_station_index(false)
+		_save_rail_cache()
 		_tile_finish(true, "")
 	else:
 		_tile_mirror += 1
@@ -950,6 +1187,9 @@ func _tile_finish(ok: bool, err: String) -> void:
 	var key := str(job.get("key", ""))
 	_fetching_tiles.erase(key)
 	var purpose := str(job.get("purpose", "map"))
+	if _proof_log and purpose == "map":
+		_ring_left = maxi(0, _tile_queue.size())
+		print("[OW_MAP_PROOF] ring_done ring=%d key=%s ok=%s queue=%d t_ms=%d" % [int(job.get("ring", -1)), key, str(ok), _tile_queue.size(), Time.get_ticks_msec()])
 	if ok:
 		_loaded_tiles[key] = true
 		_rail_error = ""
@@ -1046,14 +1286,9 @@ func _on_start_driving() -> void:
 		_status = ""
 		_start_busy = true
 		var point := _make_drive_point()
-		var pts: PackedFloat64Array = _plan["points"]
-		var cached := _find_cached_area(pts)
-		if not cached.is_empty():
-			point["area"] = str(cached["area"])
-			_start_busy = false
-			emit_signal("start_requested", point, _selected_train)
-			return
-		_start_corridor_fetch(point, pts)
+		# The main game shows the loading screen at once, downloads missing
+		# data there and then builds the world.
+		emit_signal("start_requested", point, _selected_train)
 		return
 	if _preview_state == "failed" or _start.is_empty() or _end.is_empty():
 		_status = "Set a start and an end on a connected standard gauge line first."
@@ -1062,6 +1297,36 @@ func _on_start_driving() -> void:
 	elif _preview_state == "ready" and not _plan.is_empty() and not bool(_plan.get("can_drive", false)):
 		_status = "The start point is %.0f m and the end point is %.0f m from the nearest track. The limit to start driving is %.0f m." % [float(_plan["start_snap_m"]), float(_plan["end_snap_m"]), 250.0]
 	queue_redraw()
+
+
+func _point_route_pts(point: Dictionary) -> PackedFloat64Array:
+	var opts: Dictionary = point.get("opts", {})
+	var lats = opts.get("route_lat", [])
+	var lons = opts.get("route_lon", [])
+	var out := PackedFloat64Array()
+	var n: int = mini(lats.size(), lons.size())
+	for i in range(n):
+		out.append(float(lats[i]))
+		out.append(float(lons[i]))
+	return out
+
+
+func cached_area_for_point(point: Dictionary) -> Dictionary:
+	if _ow == null:
+		return {}
+	return _find_cached_area(_point_route_pts(point))
+
+
+func start_route_download_for_point(point: Dictionary) -> bool:
+	if _corridor_busy or _ow == null:
+		return false
+	var pts := _point_route_pts(point)
+	_start_corridor_fetch(point.duplicate(true), pts)
+	return _corridor_busy
+
+
+func download_state() -> Dictionary:
+	return _dl.duplicate()
 
 
 func _find_cached_area(pts: PackedFloat64Array) -> Dictionary:
@@ -1187,8 +1452,16 @@ func _corridor_cleanup_parts() -> void:
 	_corridor_part_paths.clear()
 
 
+func _dl_update(stage: String, done: int, total: int) -> void:
+	_dl["stage"] = stage
+	_dl["done_count"] = done
+	_dl["total"] = total
+	_dl["progress"] = clampf(float(done) / float(maxi(1, total)), 0.0, 1.0)
+
+
 func _start_corridor_fetch(point: Dictionary, pts: PackedFloat64Array) -> void:
 	_corridor_busy = true
+	_dl = {"active": true, "done": false, "ok": false, "note": "", "stage": "Downloading data for this route", "done_count": 0, "total": 0, "progress": 0.0, "point": {}}
 	_corridor_plan = point
 	_corridor_point = point.duplicate(true)
 	var minlat := 90.0
@@ -1214,6 +1487,17 @@ func _start_corridor_fetch(point: Dictionary, pts: PackedFloat64Array) -> void:
 	_corridor_part_paths.clear()
 	_corridor_mirror = 0
 	_corridor_step = "osm"
+	# Real number of files to download for this route: Overpass map chunks
+	# plus Copernicus elevation tiles.
+	var dem_n := 0
+	for la in range(int(floor(float(_corridor_bbox["south"]))), int(floor(float(_corridor_bbox["north"]))) + 1):
+		for lo in range(int(floor(float(_corridor_bbox["west"]))), int(floor(float(_corridor_bbox["east"]))) + 1):
+			dem_n += 1
+	_dl_total = _corridor_chunks.size() + dem_n
+	_dl_done = 0
+	_dl_update("Downloading map data", 0, _dl_total)
+	if _proof_log:
+		print("[OW_MAP_PROOF] download_start area=%s chunks=%d dem_tiles=%d total=%d" % [_corridor_area, _corridor_chunks.size(), dem_n, _dl_total])
 	queue_redraw()
 	_corridor_osm_request()
 
@@ -1225,6 +1509,9 @@ func _corridor_osm_request() -> void:
 		return
 	var bb: Dictionary = _corridor_chunks[_corridor_chunk_i]
 	_status = "Getting OpenStreetMap data for this route… (%d of %d)" % [_corridor_chunk_i + 1, _corridor_chunks.size()]
+	_dl_update("Downloading map data", _dl_done, _dl_total)
+	if _proof_log:
+		print("[OW_MAP_PROOF] download_step stage=map done=%d total=%d item=%d/%d" % [_dl_done, _dl_total, _corridor_chunk_i + 1, _corridor_chunks.size()])
 	queue_redraw()
 	var q: String = _ow.corridor_query(float(bb["south"]), float(bb["west"]), float(bb["north"]), float(bb["east"]))
 	var body: String = "data=" + str(_ow.url_encode(q))
@@ -1266,6 +1553,10 @@ func _on_corridor_done(result: int, code: int, _headers: PackedStringArray, body
 		_corridor_part_paths.append(path)
 		_corridor_chunk_i += 1
 		_corridor_mirror = 0
+		_dl_done += 1
+		_dl_update("Downloading map data", _dl_done, _dl_total)
+		if _proof_log:
+			print("[OW_MAP_PROOF] download_step stage=map done=%d total=%d saved_chunk=%d" % [_dl_done, _dl_total, _corridor_chunk_i])
 		if _corridor_chunk_i < _corridor_chunks.size():
 			_corridor_osm_request()
 		else:
@@ -1284,6 +1575,7 @@ func _on_corridor_done(result: int, code: int, _headers: PackedStringArray, body
 func _corridor_merge_and_dem() -> void:
 	_corridor_step = "merge"
 	_status = "Joining OpenStreetMap data for this route…"
+	_dl_update("Joining map data", _dl_done, _dl_total)
 	queue_redraw()
 	await get_tree().process_frame
 	var path := _corridor_cache_dir().path_join("osm_" + _corridor_area + ".json")
@@ -1321,9 +1613,16 @@ func _corridor_dem_next() -> void:
 			var b: Dictionary = _ow.owdem_bounds(path)
 			if bool(b.get("ok", false)):
 				_corridor_dem_i += 1
+				_dl_done += 1
+				_dl_update("Downloading elevation data", _dl_done, _dl_total)
+				if _proof_log:
+					print("[OW_MAP_PROOF] download_step stage=dem done=%d total=%d cached=%s" % [_dl_done, _dl_total, name])
 				continue
 		var url := "https://copernicus-dem-30m.s3.amazonaws.com/%s/%s.tif" % [name, name]
 		_status = "Getting elevation data (%d of %d)…" % [_corridor_dem_i + 1, _corridor_dem_list.size()]
+		_dl_update("Downloading elevation data", _dl_done, _dl_total)
+		if _proof_log:
+			print("[OW_MAP_PROOF] download_step stage=dem done=%d total=%d item=%d/%d" % [_dl_done, _dl_total, _corridor_dem_i + 1, _corridor_dem_list.size()])
 		queue_redraw()
 		_corridor_dem_name = name
 		_corridor_dem_path = path
@@ -1346,6 +1645,10 @@ func _on_dem_done(result: int, code: int, _headers: PackedStringArray, body: Pac
 		_corridor_abort("Could not decode elevation data: " + str(_ow.last_error()))
 		return
 	_corridor_dem_i += 1
+	_dl_done += 1
+	_dl_update("Downloading elevation data", _dl_done, _dl_total)
+	if _proof_log:
+		print("[OW_MAP_PROOF] download_step stage=dem done=%d total=%d saved=%s" % [_dl_done, _dl_total, _corridor_dem_name])
 	_corridor_dem_next()
 
 
@@ -1353,13 +1656,13 @@ func _corridor_finish() -> void:
 	_corridor_busy = false
 	_corridor_step = ""
 	_status = "Building the world around the start…"
-	queue_redraw()
-	# Paint the loading state before the world core prepares the route.
-	await get_tree().process_frame
-	await get_tree().process_frame
-	_status = ""
-	_start_busy = false
-	emit_signal("start_requested", _corridor_point, _selected_train)
+	_dl_update("Download complete", _dl_done, maxi(_dl_total, _dl_done))
+	_dl["active"] = false
+	_dl["done"] = true
+	_dl["ok"] = true
+	_dl["point"] = _corridor_point
+	if _proof_log:
+		print("[OW_MAP_PROOF] download_done ok=true done=%d total=%d stage=%s" % [_dl_done, _dl_total, str(_dl.get("stage", ""))])
 	queue_redraw()
 
 
@@ -1369,6 +1672,12 @@ func _corridor_abort(msg: String) -> void:
 	_corridor_step = ""
 	_start_busy = false
 	_status = msg
+	_dl["active"] = false
+	_dl["done"] = true
+	_dl["ok"] = false
+	_dl["note"] = msg
+	if _proof_log:
+		print("[OW_MAP_PROOF] download_done ok=false note=%s done=%d total=%d" % [msg, _dl_done, _dl_total])
 	queue_redraw()
 
 
@@ -1385,6 +1694,10 @@ func _process(_delta: float) -> void:
 			var img := Image.create_from_data(int(pr["width"]), int(pr["height"]), false, Image.FORMAT_RGBA8, pr["data"])
 			_map_tex = ImageTexture.create_from_image(img)
 			queue_redraw()
+			if _first_rail_ms < 0 and _ow != null and int(_ow.rail_counts().get("ways", 0)) > 0:
+				_first_rail_ms = Time.get_ticks_msec() - _created_ms
+				if _proof_log:
+					print("[OW_MAP_PROOF] map_ready cache_source=%s map_ready_ms=%d ways=%d stations=%d boxes=%d" % [_cache_source, _first_rail_ms, int(_ow.rail_counts().get("ways", 0)), int(_ow.rail_counts().get("stations", 0)), int(_ow.rail_counts().get("boxes", 0))])
 	if _paint_wanted and not _paint_busy and visible:
 		_submit_paint()
 	# Finished route plans.
@@ -1395,18 +1708,34 @@ func _process(_delta: float) -> void:
 			_on_plan_result(pl)
 	_check_preview()
 	_process_tile_queue()
-	# Map rail tiles for the visible area when the view is stable.
+	# Map rail tiles for the visible area, loaded in rings outward from the
+	# view centre when the view (pan, zoom or search) is stable.
 	if visible and _zoom >= 9.0 and not _corridor_busy and now - _last_view_change_ms > 250 and now >= _map_tile_retry_ms:
-		var tiles := _view_tiles()
+		var ordered := _view_tiles_ordered()
 		var missing: Array = []
-		for t in tiles:
-			if not _loaded_tiles.has(_tile_key(t)):
-				_load_tile_from_cache(t)
-			if not _loaded_tiles.has(_tile_key(t)):
-				missing.append(t)
-		if not missing.is_empty() and _zoom >= 8.5 and not _rail_loading:
-			_rail_loading = true
-			_enqueue_tile_fetch(missing[0], "map")
+		for o in ordered:
+			var tt: Dictionary = o["tile"]
+			if not _loaded_tiles.has(_tile_key(tt)):
+				_load_tile_from_cache(tt)
+			if not _loaded_tiles.has(_tile_key(tt)):
+				missing.append(o)
+		if not missing.is_empty() and _zoom >= 8.5:
+			var plan_key := "%.3f|%.3f|%.2f|%s" % [_cx, _cy, _zoom, ",".join(missing.map(func(o): return "%d:%s" % [int(o["ring"]), str(o["key"])]))]
+			if plan_key != _ring_logged_key:
+				_ring_logged_key = plan_key
+				if _proof_log:
+					print("[OW_MAP_PROOF] ring_plan center=%.4f,%.4f zoom=%.2f tiles=%s" % [_cx, _cy, _zoom, ",".join(missing.map(func(o): return "ring%d:%s" % [int(o["ring"]), str(o["key"])]))])
+				_rail_loading = true
+				_ring_last = -1
+				if _proof_log:
+					_ring_log_order.clear()
+				for o in missing:
+					_enqueue_tile_fetch(o["tile"], "map", int(o["ring"]))
+				queue_redraw()
+		elif _tile_queue.is_empty() and not _tile_current_active:
+			_rail_loading = false
+			_ring_left = 0
+			_ring_last = -1
 	if _preview_state == "loading" and now - _last_tick_redraw_ms > 200:
 		_last_tick_redraw_ms = now
 		queue_redraw()
@@ -1518,6 +1847,8 @@ func _warning_text() -> Array:
 	elif _preview_state == "ready" and not _plan.is_empty():
 		for w in _plan.get("warnings", []):
 			parts.append(str(w))
+	if _status != "":
+		parts.append(_status)
 	if _rail_error != "":
 		parts.append("Map data: " + _rail_error)
 	if _rail_loading and _rail_error == "":
@@ -1588,8 +1919,12 @@ func _layout() -> void:
 	var title_w := _text_w(fb, title, 16.0)
 	_cmds.append({"t": "text", "pos": Vector2(12.0, (top_h + fb.get_ascent(16.0) - fb.get_descent(16.0)) * 0.5), "text": title, "size": 16.0, "col": TEXT, "bold": true, "width": -1.0, "wrap": false})
 	_cmds.append({"t": "text", "pos": Vector2(12.0 + title_w + 16.0, (top_h + fr.get_ascent(11.0) - fr.get_descent(11.0)) * 0.5), "text": SUBTITLE, "size": 11.0, "col": TEXT_DIM, "bold": false, "width": -1.0, "wrap": false})
-	var back_rect := Rect2(W - 12.0 - 118.0, (top_h - 26.0) * 0.5, 118.0, 26.0)
-	_add_button(back_rect, "Back to Menu", "back", null, false, BTN, 12.0, false)
+	var quit_rect := Rect2(W - 12.0 - 64.0, (top_h - 26.0) * 0.5, 64.0, 26.0)
+	var keys_rect := Rect2(quit_rect.position.x - 8.0 - 112.0, (top_h - 26.0) * 0.5, 112.0, 26.0)
+	var opt_rect := Rect2(keys_rect.position.x - 8.0 - 80.0, (top_h - 26.0) * 0.5, 80.0, 26.0)
+	_add_button(opt_rect, "Options", "options", null, false, BTN, 12.0, false)
+	_add_button(keys_rect, "Key Commands", "key_commands", null, false, BTN, 12.0, false)
+	_add_button(quit_rect, "Quit", "quit", null, false, BTN, 12.0, false)
 
 	# Map view.
 	if _map_tex != null:
@@ -1608,6 +1943,17 @@ func _layout() -> void:
 	var zy := _map_rect.position.y + 8.0
 	_add_button(Rect2(zx, zy, 30.0, 28.0), "+", "zoom_in", null, false, BTN, 16.0, true)
 	_add_button(Rect2(zx, zy + 32.0, 30.0, 28.0), "–", "zoom_out", null, false, BTN, 16.0, true)
+	# Small unobtrusive marker while a rail ring is still loading.
+	if _rail_loading and not _corridor_busy:
+		var ring_i := _ring_last
+		var left := maxi(_ring_left, _tile_queue.size() + (1 if _tile_current_active else 0))
+		var mark := "Loading nearby rail..."
+		if ring_i >= 0:
+			mark = "Loading nearby rail  ·  ring %d  ·  %d left" % [ring_i, left]
+		var mw := _text_w(fr, mark, 10.0) + 14.0
+		var mr := Rect2(_map_rect.position.x + 8.0, _map_rect.position.y + 8.0, mw, 22.0)
+		_cmds.append({"t": "rect", "rect": mr, "bg": HINT_BG, "border": Color(0, 0, 0, 0)})
+		_cmds.append({"t": "text", "pos": Vector2(mr.position.x + 7.0, mr.position.y + 3.0 + fr.get_ascent(10.0)), "text": mark, "size": 10.0, "col": HINT_TEXT, "bold": false, "width": -1.0, "wrap": false})
 
 	# Right panel.
 	_cmds.append({"t": "rect", "rect": _panel_rect, "bg": PANEL, "border": Color(0, 0, 0, 0)})
@@ -1701,8 +2047,8 @@ func _layout() -> void:
 	var ready := _can_start()
 	_add_button(Rect2(x, y, pw, 34.0), "START DRIVING", "start_driving", null, ready, BTN_START if ready else BTN_OFF, 14.5, true)
 	y += 34.0 + 4.0
-	y += _add_text(x, y, pw, _start_hint(), 10.5, TEXT_DIM) + 4.0
-	y += _add_text(x, y, pw, _status, 11.0, TEXT_ERROR) + 4.0
+	# No text line under the START DRIVING button. Status and errors are shown
+	# in the warning area above, and downloads run on the loading screen.
 
 	# Credits at the bottom of the panel.
 	var cred := _credits_text()
@@ -1814,7 +2160,7 @@ func _gui_input(event: InputEvent) -> void:
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
-	if not visible or not (event is InputEventKey):
+	if not visible or input_blocked or not (event is InputEventKey):
 		return
 	var k: InputEventKey = event
 	if not k.pressed or k.echo:
@@ -1840,6 +2186,12 @@ func _on_action(action: String, arg) -> void:
 	match action:
 		"back":
 			_on_back()
+		"options":
+			options_requested.emit()
+		"key_commands":
+			key_commands_requested.emit()
+		"quit":
+			quit_requested.emit()
 		"set_start":
 			_pick = "" if _pick == "start" else "start"
 			queue_redraw()

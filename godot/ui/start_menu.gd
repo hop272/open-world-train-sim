@@ -83,6 +83,7 @@ var _status := ""
 var _help_open := false
 var _store = null
 var _options_open := false
+var options_only := false
 var _opt_row := 0
 var _opt_hover := ""
 var _opt_rect := Rect2()
@@ -1325,6 +1326,9 @@ func _draw() -> void:
 		draw_multiline_string(fr, Vector2(hr.position.x + 14.0, hr.position.y + 38.0 + fr.get_ascent(12.0)), help, HORIZONTAL_ALIGNMENT_LEFT, hw - 28.0, 12.0, -1, TEXT_MAIN)
 
 	# ---- Options dialog (F2 / Options...) ----
+	if options_only:
+		# Options from the map: cover the launcher so only the options panel shows.
+		draw_rect(Rect2(0, 0, _w, _h), Color(0.02, 0.03, 0.05, 1.0), true)
 	if _options_open:
 		draw_rect(Rect2(0, 0, _w, _h), Color(0, 0, 0, 0.32), true)
 		var g := _opt_geom()

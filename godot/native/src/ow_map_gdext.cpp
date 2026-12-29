@@ -11,6 +11,7 @@
 #include <godot_cpp/variant/string.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
@@ -23,6 +24,32 @@
 using namespace godot;
 
 namespace {
+
+void put_u32(std::vector<uint8_t> &b, uint32_t v) {
+    for (int i = 0; i < 4; ++i) b.push_back((uint8_t)((v >> (8 * i)) & 0xff));
+}
+void put_u64(std::vector<uint8_t> &b, uint64_t v) {
+    for (int i = 0; i < 8; ++i) b.push_back((uint8_t)((v >> (8 * i)) & 0xff));
+}
+void put_double(std::vector<uint8_t> &b, double v) {
+    uint64_t u;
+    std::memcpy(&u, &v, 8);
+    put_u64(b, u);
+}
+void put_str(std::vector<uint8_t> &b, const std::string &s) {
+    put_u32(b, (uint32_t)s.size());
+    b.insert(b.end(), s.begin(), s.end());
+}
+struct Reader {
+    const uint8_t *p;
+    size_t n, i = 0;
+    bool ok = true;
+    bool need(size_t k) { if (i + k > n) { ok = false; return false; } return true; }
+    uint32_t u32() { if (!need(4)) return 0; uint32_t v = 0; for (int k = 0; k < 4; ++k) v |= (uint32_t)p[i + k] << (8 * k); i += 4; return v; }
+    uint64_t u64() { if (!need(8)) return 0; uint64_t v = 0; for (int k = 0; k < 8; ++k) v |= (uint64_t)p[i + k] << (8 * k); i += 8; return v; }
+    double dbl() { uint64_t u = u64(); double v; std::memcpy(&v, &u, 8); return v; }
+    std::string str() { uint32_t k = u32(); if (!need(k)) return ""; std::string s((const char *)p + i, k); i += k; return s; }
+};
 
 struct PaintJob {
     owm::PaintInput in;
@@ -95,6 +122,156 @@ public:
         }
         set_error("");
         return n;
+    }
+
+    PackedByteArray export_rail_cache() const {
+        std::lock_guard<std::mutex> lk(data_mu_);
+        std::vector<uint8_t> b;
+        const char magic[5] = {'O','W','M','C','2'};
+        b.insert(b.end(), magic, magic + 5);
+        put_u32(b, (uint32_t)rail_.ways.size());
+        put_u32(b, (uint32_t)rail_.stations.size());
+        put_u32(b, (uint32_t)rail_.places.size());
+        put_u32(b, (uint32_t)rail_.boxes.size());
+        for (const owm::RailWay &w : rail_.ways) {
+            const owm::RailTags &t = w.tags;
+            put_str(b, t.railway); put_str(b, t.name);
+            put_u32(b, (t.has_gauge ? 1u : 0u) | (t.gauge_odd ? 2u : 0u) | (t.has_tracks ? 4u : 0u) | (t.has_maxspeed ? 8u : 0u) | (t.bridge ? 16u : 0u) | (t.tunnel ? 32u : 0u));
+            put_double(b, t.gauge_mm); put_double(b, t.maxspeed_kmh);
+            put_u32(b, (uint32_t)t.tracks); put_u32(b, (uint32_t)t.layer); put_u64(b, (uint64_t)t.way_id);
+            put_str(b, t.electrified); put_str(b, t.usage); put_str(b, t.service);
+            put_u32(b, (uint32_t)w.points.size());
+            for (const owm::LatLon &p : w.points) { put_double(b, p.lat); put_double(b, p.lon); }
+        }
+        for (const owm::Station &st : rail_.stations) {
+            put_str(b, st.name); put_str(b, st.kind); put_double(b, st.pos.lat); put_double(b, st.pos.lon);
+        }
+        for (const owm::Place &pl : rail_.places) {
+            put_str(b, pl.name); put_double(b, pl.pos.lat); put_double(b, pl.pos.lon); put_u32(b, (uint32_t)pl.rank);
+        }
+        for (const owm::Bbox &bx : rail_.boxes) {
+            put_double(b, bx.south); put_double(b, bx.west); put_double(b, bx.north); put_double(b, bx.east);
+        }
+        PackedByteArray out;
+        out.resize((int64_t)b.size());
+        if (!b.empty()) std::memcpy(out.ptrw(), b.data(), b.size());
+        return out;
+    }
+
+    int import_rail_cache(const PackedByteArray &bytes) {
+        const uint8_t *d = (const uint8_t *)bytes.ptr();
+        size_t n = (size_t)bytes.size();
+        if (n < 5 || std::memcmp(d, "OWMC2", 5) != 0) { set_error("bad map cache magic"); return -1; }
+        Reader r{d, n, 5, true};
+        uint32_t nw = r.u32(), ns = r.u32(), np = r.u32(), nb = r.u32();
+        if (!r.ok || nw > 5000000u || ns > 5000000u || np > 5000000u || nb > 5000000u) { set_error("bad map cache header"); return -1; }
+        owm::RailData data;
+        data.ways.reserve(nw); data.stations.reserve(ns); data.places.reserve(np); data.boxes.reserve(nb);
+        for (uint32_t k = 0; k < nw && r.ok; ++k) {
+            owm::RailWay w;
+            owm::RailTags &t = w.tags;
+            t.railway = r.str(); t.name = r.str();
+            uint32_t fl = r.u32();
+            t.has_gauge = (fl & 1u) != 0; t.gauge_odd = (fl & 2u) != 0; t.has_tracks = (fl & 4u) != 0;
+            t.has_maxspeed = (fl & 8u) != 0; t.bridge = (fl & 16u) != 0; t.tunnel = (fl & 32u) != 0;
+            t.gauge_mm = r.dbl(); t.maxspeed_kmh = r.dbl();
+            t.tracks = (int)r.u32(); t.layer = (int)r.u32(); t.way_id = (long long)r.u64();
+            t.electrified = r.str(); t.usage = r.str(); t.service = r.str();
+            uint32_t np2 = r.u32();
+            if (!r.ok || np2 > 100000u) { r.ok = false; break; }
+            w.points.resize(np2);
+            for (uint32_t j = 0; j < np2 && r.ok; ++j) { w.points[j].lat = r.dbl(); w.points[j].lon = r.dbl(); }
+            data.ways.push_back(std::move(w));
+        }
+        for (uint32_t k = 0; k < ns && r.ok; ++k) {
+            owm::Station st; st.name = r.str(); st.kind = r.str(); st.pos.lat = r.dbl(); st.pos.lon = r.dbl();
+            data.stations.push_back(std::move(st));
+        }
+        for (uint32_t k = 0; k < np && r.ok; ++k) {
+            owm::Place pl; pl.name = r.str(); pl.pos.lat = r.dbl(); pl.pos.lon = r.dbl(); pl.rank = (int)r.u32();
+            data.places.push_back(std::move(pl));
+        }
+        for (uint32_t k = 0; k < nb && r.ok; ++k) {
+            owm::Bbox bx; bx.south = r.dbl(); bx.west = r.dbl(); bx.north = r.dbl(); bx.east = r.dbl();
+            data.boxes.push_back(bx);
+        }
+        if (!r.ok) { set_error("truncated map cache"); return -1; }
+        int ways = (int)data.ways.size();
+        {
+            std::lock_guard<std::mutex> lk(data_mu_);
+            rail_ = std::move(data);
+            index_.built = false;
+        }
+        set_error("");
+        return ways;
+    }
+
+    Array rail_boxes() const {
+        Array arr;
+        std::lock_guard<std::mutex> lk(data_mu_);
+        for (const owm::Bbox &bx : rail_.boxes) {
+            Dictionary d;
+            d["south"] = bx.south; d["west"] = bx.west; d["north"] = bx.north; d["east"] = bx.east;
+            arr.append(d);
+        }
+        return arr;
+    }
+
+    Array station_list() const {
+        Array arr;
+        std::lock_guard<std::mutex> lk(data_mu_);
+        for (const owm::Station &st : rail_.stations) {
+            Dictionary d;
+            d["name"] = String::utf8(st.name.c_str());
+            d["kind"] = String::utf8(st.kind.c_str());
+            d["lat"] = st.pos.lat; d["lon"] = st.pos.lon;
+            arr.append(d);
+        }
+        return arr;
+    }
+
+    Array search_stations(const String &query, int max_results) const {
+        std::string q;
+        {
+            CharString cs = query.utf8();
+            q.assign(cs.get_data(), (size_t)cs.length());
+        }
+        for (char &c : q) c = (char)std::tolower((unsigned char)c);
+        // Trim spaces.
+        size_t a = 0, b = q.size();
+        while (a < b && std::isspace((unsigned char)q[a])) ++a;
+        while (b > a && std::isspace((unsigned char)q[b - 1])) --b;
+        q = q.substr(a, b - a);
+        struct Hit { const owm::Station *s; int rank; double len; };
+        std::vector<Hit> hits;
+        {
+            std::lock_guard<std::mutex> lk(data_mu_);
+            for (const owm::Station &st : rail_.stations) {
+                if (st.name.empty()) continue;
+                std::string nm = st.name;
+                for (char &c : nm) c = (char)std::tolower((unsigned char)c);
+                size_t pos = q.empty() ? 0 : nm.find(q);
+                if (pos == std::string::npos) continue;
+                int rank = pos == 0 ? 0 : (nm.find(" " + q) != std::string::npos ? 1 : 2);
+                hits.push_back({&st, rank, (double)st.name.size()});
+            }
+        }
+        std::sort(hits.begin(), hits.end(), [](const Hit &x, const Hit &y) {
+            if (x.rank != y.rank) return x.rank < y.rank;
+            if (x.len != y.len) return x.len < y.len;
+            return x.s->name < y.s->name;
+        });
+        Array arr;
+        int limit = max_results <= 0 ? 25 : max_results;
+        for (int i = 0; i < (int)hits.size() && i < limit; ++i) {
+            Dictionary d;
+            d["name"] = String::utf8(hits[i].s->name.c_str());
+            d["kind"] = String::utf8(hits[i].s->kind.empty() ? "station" : hits[i].s->kind.c_str());
+            d["lat"] = hits[i].s->pos.lat; d["lon"] = hits[i].s->pos.lon;
+            d["rank"] = hits[i].rank;
+            arr.append(d);
+        }
+        return arr;
     }
 
     String last_error() const {
@@ -418,6 +595,11 @@ protected:
     static void _bind_methods() {
         ClassDB::bind_method(D_METHOD("load_basemap", "bytes"), &OWMap::load_basemap);
         ClassDB::bind_method(D_METHOD("add_rail_json", "text", "south", "west", "north", "east"), &OWMap::add_rail_json);
+        ClassDB::bind_method(D_METHOD("export_rail_cache"), &OWMap::export_rail_cache);
+        ClassDB::bind_method(D_METHOD("import_rail_cache", "bytes"), &OWMap::import_rail_cache);
+        ClassDB::bind_method(D_METHOD("rail_boxes"), &OWMap::rail_boxes);
+        ClassDB::bind_method(D_METHOD("station_list"), &OWMap::station_list);
+        ClassDB::bind_method(D_METHOD("search_stations", "query", "max_results"), &OWMap::search_stations, DEFVAL(25));
         ClassDB::bind_method(D_METHOD("clear_rail"), &OWMap::clear_rail);
         ClassDB::bind_method(D_METHOD("last_error"), &OWMap::last_error);
         ClassDB::bind_method(D_METHOD("rail_counts"), &OWMap::rail_counts);
