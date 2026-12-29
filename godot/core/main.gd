@@ -65,6 +65,10 @@ func _ready() -> void:
 	if look_dir != "":
 		await _run_look(look_dir)
 		return
+	var map_dir := OS.get_environment("OW_MAP_SHOTS")
+	if map_dir != "":
+		await _run_map_proof(map_dir)
+		return
 	var shots := OS.get_environment("OW_GAME_SHOTS")
 	if shots != "":
 		await _run_proof(shots)
@@ -445,6 +449,219 @@ func _path_s_near(x: float, z: float) -> float:
 			best = d2
 			bs = path.s_arr[i]
 	return bs
+
+
+# Open World Mode map proof (OW_MAP_SHOTS=<dir>): the start menu, the Open
+# World map opened with a real mouse click, a station searched with the real
+# search field, the Stirling - Dunblane shortcut with its route preview,
+# Set end with the searched station, START DRIVING and a cab frame after a
+# short drive. Prints the map route length against the built line length.
+func _click_at(pos: Vector2) -> void:
+	var mv := InputEventMouseMotion.new()
+	mv.position = pos
+	mv.global_position = pos
+	Input.parse_input_event(mv)
+	await _frames(1)
+	var dn := InputEventMouseButton.new()
+	dn.position = pos
+	dn.global_position = pos
+	dn.button_index = MOUSE_BUTTON_LEFT
+	dn.pressed = true
+	Input.parse_input_event(dn)
+	await _frames(1)
+	var up := InputEventMouseButton.new()
+	up.position = pos
+	up.global_position = pos
+	up.button_index = MOUSE_BUTTON_LEFT
+	up.pressed = false
+	Input.parse_input_event(up)
+	await _frames(1)
+
+
+func _type_keys(text: String) -> void:
+	for i in range(text.length()):
+		var u: int = text.unicode_at(i)
+		var ev := InputEventKey.new()
+		ev.keycode = 0
+		ev.physical_keycode = 0
+		ev.unicode = u
+		ev.pressed = true
+		Input.parse_input_event(ev)
+		await _frames(1)
+		var up := InputEventKey.new()
+		up.keycode = 0
+		up.physical_keycode = 0
+		up.unicode = u
+		up.pressed = false
+		Input.parse_input_event(up)
+
+
+func _press_enter() -> void:
+	var ev := InputEventKey.new()
+	ev.keycode = KEY_ENTER
+	ev.physical_keycode = KEY_ENTER
+	ev.unicode = 13
+	ev.pressed = true
+	Input.parse_input_event(ev)
+	await _frames(1)
+	var up := InputEventKey.new()
+	up.keycode = KEY_ENTER
+	up.physical_keycode = KEY_ENTER
+	up.pressed = false
+	Input.parse_input_event(up)
+
+
+func _map_btn_center(m, action: String, arg = null) -> Vector2:
+	for b in m._btns:
+		if str(b["action"]) == action and (arg == null or str(b.get("arg")) == str(arg)):
+			var r: Rect2 = b["rect"]
+			return r.position + r.size * 0.5
+	return Vector2(-1.0, -1.0)
+
+
+func _wait_map_idle(m, max_s: float) -> bool:
+	var t0 := Time.get_ticks_msec()
+	var quiet := 0
+	while Time.get_ticks_msec() - t0 < int(max_s * 1000.0):
+		await get_tree().process_frame
+		if m._map_tex != null and not m._paint_busy and not m._paint_wanted:
+			quiet += 1
+			if quiet >= 4:
+				return true
+		else:
+			quiet = 0
+	return false
+
+
+func _wait_map_preview(m, max_s: float) -> String:
+	var t0 := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - t0 < int(max_s * 1000.0):
+		await get_tree().process_frame
+		if m._preview_state == "ready" or m._preview_state == "failed":
+			return str(m._preview_state)
+	return str(m._preview_state)
+
+
+func _run_map_proof(dir: String) -> void:
+	DirAccess.make_dir_recursive_absolute(dir)
+	_ensure_env()
+	_open_menu()
+	await _frames(3)
+	menu.select_train(1)
+	menu.select_point(0)
+	await _frames(3)
+	await _save(dir, "49_start_menu.png")
+	print("[proof] menu: train=%d '%s' point='%s' points=%s" % [int(menu.get_selected_train()), str(menu._trains[menu.get_selected_train()].get("name", "")), str(menu.get_selected_point().get("name", "")), str(TrackSource.all_points().map(func(p): return p["id"]))])
+	# 1. Open the map with a real mouse click on Open World Mode.
+	var ow_pos := Vector2(-1.0, -1.0)
+	for b in menu._buttons:
+		if str(b["id"]) == "owmode":
+			var orr: Rect2 = b["rect"]
+			ow_pos = orr.position + orr.size * 0.5
+	print("[proof] Open World Mode click at %s" % str(ow_pos))
+	await _click_at(ow_pos)
+	await _frames(6)
+	var m = map_screen
+	if m == null or not m.visible:
+		print("[proof] FAILED: Open World Mode did not open the map screen")
+		get_tree().quit(1)
+		return
+	# Wait for the live rail tile fetch and the first map paint.
+	var t0 := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - t0 < 180000:
+		await get_tree().process_frame
+		if m._rail_error != "":
+			break
+		if m._loaded_tiles.size() > 0 and m._map_tex != null and not m._paint_busy and not m._paint_wanted and not m._rail_loading:
+			break
+	await _wait_map_idle(m, 15.0)
+	await _save(dir, "50_map_open.png")
+	var rc: Dictionary = m._ow.rail_counts()
+	print("[proof] map open: tiles=%d rail_ways=%d rail_stations=%d map_tex=%s rail_error='%s' zoom=%.2f" % [m._loaded_tiles.size(), int(rc.get("ways", 0)), int(rc.get("stations", 0)), str(m._map_tex != null), str(m._rail_error), float(m._zoom)])
+	if m._rail_error != "" or int(rc.get("ways", 0)) == 0:
+		print("[proof] FAILED: the Open World map has no real rail data (error='%s')" % str(m._rail_error))
+		get_tree().quit(1)
+		return
+	# 2. Search a station with real clicks and typed keys.
+	var field_c: Vector2 = m._search_edit.position + m._search_edit.size * 0.5
+	await _click_at(field_c)
+	await _frames(2)
+	await _type_keys("Bridge of Allan")
+	await _frames(2)
+	print("[proof] search typed: '%s' field='%s'" % [str(m._search_query), str(m._search_edit.text)])
+	await _press_enter()
+	t0 = Time.get_ticks_msec()
+	while m._search_loading or (m._search_results.is_empty() and m._search_error == ""):
+		if Time.get_ticks_msec() - t0 > 45000:
+			break
+		await get_tree().process_frame
+	await _frames(2)
+	print("[proof] search '%s': loading=%s results=%d error='%s' names=%s" % [str(m._search_query), str(m._search_loading), m._search_results.size(), str(m._search_error), str(m._search_results.map(func(r): return "%s [%s] (%.5f,%.5f)" % [str(r.get("name", "")), str(r.get("kind", "")), float(r.get("lat", 0.0)), float(r.get("lon", 0.0))]))])
+	await _wait_map_idle(m, 10.0)
+	await _save(dir, "51_map_search.png")
+	if m._search_results.is_empty():
+		print("[proof] FAILED: station search returned no results")
+		get_tree().quit(1)
+		return
+	# 3. Pick the HST 43159 in the map's train list.
+	var hst_idx := -1
+	for i in range(m._trains.size()):
+		if str(m._trains[i].get("name", "")).findn("InterCity 125") >= 0:
+			hst_idx = i
+	if hst_idx >= 0:
+		await _click_at(_map_btn_center(m, "train", hst_idx))
+		await _frames(2)
+	print("[proof] map train: idx=%d selected=%d '%s' trains=%s" % [hst_idx, int(m._selected_train), str(m._trains[int(m._selected_train)].get("name", "")) if m._selected_train < m._trains.size() else "?", str(m._trains.map(func(t): return str(t.get("name", ""))))])
+	# 4. Stirling - Dunblane shortcut: route and preview.
+	await _click_at(_map_btn_center(m, "shortcut", 0))
+	var pstate1: String = await _wait_map_preview(m, 60000.0)
+	await _wait_map_idle(m, 15.0)
+	await _save(dir, "52_map_shortcut.png")
+	var p1: Dictionary = m._plan
+	var map_shortcut_len: float = float(p1.get("length_m", 0.0))
+	print("[proof] map shortcut: state=%s start='%s' end='%s' len=%.0f m ways=%d tracks=%d stations=%s can_drive=%s maxspeed=%.0f electrified=%s points=%d error='%s'" % [pstate1, str(m._start.get("name", "")), str(m._end.get("name", "")), map_shortcut_len, int(p1.get("way_count", 0)), int(p1.get("tracks_max", 0)), str(p1.get("stations", [])), str(p1.get("can_drive", false)), float(p1.get("maxspeed_kmh", 0.0)), str(p1.get("electrified", false)), int(p1.get("points", PackedFloat64Array()).size() / 2), str(m._preview_error)])
+	# 5. Set end, then pick the searched station from the search results.
+	await _click_at(_map_btn_center(m, "set_end"))
+	await _frames(2)
+	var sr_pos := _map_btn_center(m, "search_result", 0)
+	print("[proof] set end: pick='%s' search_result click at %s (results=%d)" % [str(m._pick), str(sr_pos), m._search_results.size()])
+	await _click_at(sr_pos)
+	var pstate2: String = await _wait_map_preview(m, 60000.0)
+	await _wait_map_idle(m, 15.0)
+	await _save(dir, "53_map_set_end.png")
+	var p2: Dictionary = m._plan
+	var map_route_len: float = float(p2.get("length_m", 0.0))
+	print("[proof] map set end: state=%s start='%s' end='%s' len=%.0f m ways=%d stations=%s can_drive=%s snap_end=%.0f m error='%s'" % [pstate2, str(m._start.get("name", "")), str(m._end.get("name", "")), map_route_len, int(p2.get("way_count", 0)), str(p2.get("stations", [])), str(p2.get("can_drive", false)), float(p2.get("end_snap_m", 0.0)), str(m._preview_error)])
+	# 6. START DRIVING: the 3D world starts from the map route.
+	var sd_pos := _map_btn_center(m, "start_driving")
+	print("[proof] map START DRIVING click at %s can_start=%s status='%s'" % [str(sd_pos), str(m._can_start()), str(m._status)])
+	await _click_at(sd_pos)
+	await _frames(6)
+	if session == null or world == null or path == null:
+		print("[proof] FAILED: START DRIVING did not open a 3D driving session (status='%s' map_status='%s')" % [str(m._status), str(m._status)])
+		get_tree().quit(1)
+		return
+	var wst: Dictionary = world.stats()
+	var world_route_m: float = float(wst.get("routes_last_s", 0.0)) - float(wst.get("routes_first_s", 0.0))
+	print("[proof] map START DRIVING: train=%s number=%s point='%s' area='%s' map_shortcut_route=%.0f m map_route=%.0f m built_path=%.0f m world_route=%.0f m map_minus_built=%.0f m camera=%s" % [str(session.info["name"]), str(session.info["number"]), str(_active_point.get("name", "")), str(_active_point.get("area", "")), map_shortcut_len, map_route_len, path.length, world_route_m, map_route_len - path.length, session.camera_mode])
+	await _save(dir, "54_start_driving_world.png")
+	_freeze()
+	session.set_camera_mode("cab")
+	session.reset_look()
+	session.sim.set_reverser(0)
+	session.sim.set_brake(0)
+	session.sim.set_throttle(5)
+	session.refresh_view()
+	var s_start: float = session.sim.get_s_front()
+	var t_drive := 0.0
+	while t_drive < 25.0 and session.sim.get_s_front() < path.length - 40.0:
+		session.simulate(1.0)
+		t_drive += 1.0
+	session.refresh_view()
+	print("[proof] map START DRIVING drive: throttle 5 for %.0f s: speed %.1f km/h, s %.1f -> %.1f m, driven %.1f m of built path %.0f m; map route %.0f m" % [t_drive, session.sim.speed_kmh(), s_start, session.sim.get_s_front(), session.sim.get_s_front() - s_start, path.length, map_route_len])
+	await _save(dir, "55_map_cab_after_drive.png")
+	print("[proof] done")
+	get_tree().quit(0)
 
 
 func _run_proof(dir: String) -> void:
