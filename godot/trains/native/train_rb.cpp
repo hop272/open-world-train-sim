@@ -177,7 +177,9 @@ void Rb::decal_quad(int m, float width, float height, V3 pos, V3 facing) {
         p[3] = V3(-hw, -hh, 0);
     }
     for (int k = 0; k < 4; k++) p[k] = p[k] + pos;
-    quad_uv(m, p[0], p[1], p[2], p[3], nrm, nrm, nrm, nrm, 0, 0, 1, 0, 1, 1, 0, 1);
+    // U is flipped against the Rust quad so lettering and numbers read left to
+    // right when seen from outside (a real train never shows reversed text).
+    quad_uv(m, p[0], p[1], p[2], p[3], nrm, nrm, nrm, nrm, 1, 0, 0, 0, 0, 1, 1, 1);
 }
 
 // ------------------------------------------------------------------ colors --

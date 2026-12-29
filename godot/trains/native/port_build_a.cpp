@@ -302,9 +302,11 @@ void build_shunter(Rb& R, const VC& c, float l) {
     for (float side : {-1.0f, 1.0f}) {
         float x = side * 0.985f;
         for (float z : {-3.42f, -2.22f, -1.02f, 0.18f, 1.08f}) {
-            side_grille(R, c, side, 0.975f, 2.10f, z, 0.86f, 0.58f, 6);
-            R.cub(c.dark, V3(0.035f, 0.70f, 0.035f), V3(x + side * 0.004f, 2.12f, z + 0.56f));
-            for (float yy : {1.90f, 2.30f}) {
+            // The louvre row sits in the lower half of the bonnet side so the
+            // lettering reads cleanly on the panel above it.
+            side_grille(R, c, side, 0.975f, 2.02f, z, 0.86f, 0.46f, 6);
+            R.cub(c.dark, V3(0.035f, 0.50f, 0.035f), V3(x + side * 0.004f, 2.02f, z + 0.56f));
+            for (float yy : {1.86f, 2.18f}) {
                 R.cub(c.steel, V3(0.05f, 0.05f, 0.10f), V3(x + side * 0.020f, yy, z - 0.42f));
             }
         }
@@ -312,11 +314,11 @@ void build_shunter(Rb& R, const VC& c, float l) {
         R.cub(c.dark, V3(0.030f, 0.04f, 5.45f), V3(side * 0.80f, 2.76f, -1.15f));
         // Cream "British Railways" lettering on the bonnet side.
         if (c.side_lettering >= 0) {
-            R.decal_quad(c.side_lettering, 3.3f, 0.30f, V3(side * 1.006f, 2.45f, -1.55f),
+            R.decal_quad(c.side_lettering, 3.3f, 0.30f, V3(side * 1.006f, 2.60f, -1.55f),
                          V3(side, 0.0f, 0.0f));
         }
         if (c.side_subtitle >= 0) {
-            R.decal_quad(c.side_subtitle, 2.0f, 0.15f, V3(side * 1.006f, 2.25f, -0.15f),
+            R.decal_quad(c.side_subtitle, 2.0f, 0.15f, V3(side * 1.006f, 2.365f, -0.15f),
                          V3(side, 0.0f, 0.0f));
         }
     }

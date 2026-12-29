@@ -478,21 +478,23 @@ void build_wagon(Rb& R, const VC& c, float l) {
             R.cub(c.steel, V3(0.13f, 0.10f, 0.46f), V3(side * 1.20f, 1.10f, z));
             R.beam(c.steel, 0.028f, V3(side * 1.24f, 1.36f, z), V3(side * 1.05f, 0.86f, z));
         }
-        // White TOPS data panel and running number on the hopper side.
+        // White TOPS data panel and running number on the hopper side. The
+        // decals sit just in front of the side ribs (front face 1.3725) so the
+        // ribs do not cut the lettering.
         if (c.side_lettering >= 0) {
-            R.decal_quad(c.side_lettering, 1.60f, 0.62f, V3(side * 1.360f, 2.25f, -3.70f),
+            R.decal_quad(c.side_lettering, 1.60f, 0.62f, V3(side * 1.388f, 2.25f, -3.70f),
                          V3(side, 0.0f, 0.0f));
         }
         if (c.data_panel >= 0) {
-            R.decal_quad(c.data_panel, 1.35f, 0.82f, V3(side * 1.360f, 2.18f, 2.55f),
+            R.decal_quad(c.data_panel, 1.35f, 0.82f, V3(side * 1.388f, 2.18f, 2.55f),
                          V3(side, 0.0f, 0.0f));
         }
         if (c.data_strip >= 0) {
-            R.decal_quad(c.data_strip, 1.70f, 0.22f, V3(side * 1.360f, 1.44f, 0.9f),
+            R.decal_quad(c.data_strip, 1.70f, 0.22f, V3(side * 1.388f, 1.44f, 0.9f),
                          V3(side, 0.0f, 0.0f));
         }
         if (c.side_number >= 0) {
-            R.decal_quad(c.side_number, 1.72f, 0.26f, V3(side * 1.360f, 2.73f, 0.1f),
+            R.decal_quad(c.side_number, 1.72f, 0.26f, V3(side * 1.388f, 2.73f, 0.1f),
                          V3(side, 0.0f, 0.0f));
         }
     }

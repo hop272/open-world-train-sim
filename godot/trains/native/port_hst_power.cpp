@@ -477,7 +477,9 @@ void build_hst_power_car(Rb& R, const VC& c, float l, bool leading) {
         // INTERCITY lettering and swallow emblem on the dark grey upper body.
         if (c.hst_lettering >= 0) {
             int mat = c.hst_lettering;
-            if (side > 0.0f && c.hst_lettering_right >= 0) mat = c.hst_lettering_right;
+            // With the readable (U-flipped) decal the right-hand image goes on
+            // the -X side so the swallow emblem stays at the cab end.
+            if (side < 0.0f && c.hst_lettering_right >= 0) mat = c.hst_lettering_right;
             decal_quad(R, mat, 2.64f, 0.66f, V3(side * (half_w + 0.018f), 3.06f, 1.55f), V3(side, 0.0f, 0.0f));
         }
         // Guard's door behind the radiator grille.
