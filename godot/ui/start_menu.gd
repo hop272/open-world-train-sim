@@ -24,6 +24,7 @@ signal resume_requested
 
 const FONT_REGULAR := "res://ui/fonts/LiberationSans-Regular.ttf"
 const FONT_BOLD := "res://ui/fonts/LiberationSans-Bold.ttf"
+const MapScreen = preload("res://ui/openworld_map.gd")
 
 # ui_theme.rs colours.
 const BG := Color(0.941, 0.941, 0.941)
@@ -78,6 +79,9 @@ var _scroll := 0
 var _type_buf := ""
 var _status := ""
 var _help_open := false
+var _map_screen = null
+var _map_start_name := ""
+var _map_heading_name := ""
 var _store = null
 var _options_open := false
 var _opt_row := 0
@@ -201,6 +205,8 @@ func select_point(i: int) -> void:
 	_point_idx = posmod(i, _points.size())
 	_status = ""
 	_open_field = ""
+	_map_start_name = ""
+	_map_heading_name = ""
 	_remember()
 	queue_redraw()
 
@@ -246,8 +252,12 @@ func _point_field(p: Dictionary, key: String) -> String:
 	if key == "activity":
 		return "Explore Route"
 	if key == "start":
+		if _map_start_name != "":
+			return _map_start_name
 		return str(p.get("start_name", ""))
 	if key == "heading":
+		if _map_heading_name != "":
+			return _map_heading_name
 		var e: String = str(p.get("end_name", ""))
 		return e if e != "" else "Forward"
 	return ""
@@ -575,6 +585,8 @@ func _id_of(h: Dictionary) -> String:
 
 
 func _gui_input(event: InputEvent) -> void:
+	if _map_screen != null and _map_screen.visible:
+		return
 	if _options_open:
 		if event is InputEventMouseMotion:
 			_layout()
@@ -643,12 +655,58 @@ func _gui_input(event: InputEvent) -> void:
 		accept_event()
 
 
+# Open the Open World Mode map screen (Rust MenuScreen::OpenWorldMap).
+func _open_map() -> void:
+	if _map_screen == null:
+		_layout()
+		_map_screen = MapScreen.new()
+		add_child(_map_screen)
+		_map_screen.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		_map_screen.setup(self, _core, _points, _trains, _store)
+		_map_screen.start_requested.connect(_on_map_start)
+		_map_screen.back_to_menu.connect(_on_map_closed)
+		_map_screen.choice_changed.connect(_on_map_choice)
+	else:
+		_map_screen._point_idx = _point_idx
+		_map_screen._train_idx = _train_idx
+	_open_field = ""
+	_help_open = false
+	_options_open = false
+	_map_screen.open()
+
+
+func _on_map_start(train_index: int, point_id: String) -> void:
+	if _map_screen != null:
+		_map_screen.visible = false
+	_status = ""
+	_open_field = ""
+	emit_signal("start_requested", train_index, point_id)
+
+
+func _on_map_closed() -> void:
+	if _map_screen != null:
+		_map_screen.visible = false
+	queue_redraw()
+
+
+func _on_map_choice(start_name: String, end_name: String) -> void:
+	_map_start_name = start_name
+	_map_heading_name = end_name
+	queue_redraw()
+
+
+func map_clear_choice() -> void:
+	_map_start_name = ""
+	_map_heading_name = ""
+	queue_redraw()
+
+
 func _trigger(id: String) -> void:
 	match id:
 		"start":
 			press_start()
 		"owmode":
-			_open("route")
+			_open_map()
 		"help":
 			_help_open = not _help_open
 			queue_redraw()
@@ -667,6 +725,8 @@ func _trigger(id: String) -> void:
 
 func _unhandled_key_input(event: InputEvent) -> void:
 	if not visible or not (event is InputEventKey):
+		return
+	if _map_screen != null and _map_screen.visible:
 		return
 	var k: InputEventKey = event
 	if not k.pressed or k.echo:
