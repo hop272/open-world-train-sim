@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -154,6 +155,11 @@ public:
     void build_ground();
     void build_track();
     void build_lineside();
+
+    // Optional loading progress callback (stage name, 0..1 phase progress,
+    // detail text). Called from prepare_stream(), which may run on a worker
+    // thread.
+    std::function<void(const std::string &, double, const std::string &)> on_progress;
 
     // Streaming: prepare_stream() loads the real data once, finds the whole
     // route and turns the corridor into fixed-length tiles along it. It builds

@@ -18,7 +18,7 @@ func run(main, dir: String) -> void:
 	main._open_menu()
 	await main._frames(2)
 	main.menu.start_requested.emit(1, "scenario_stirling")
-	await main._frames(2)
+	await main._wait_drive_ready()
 	if main.session == null or main.world == null or main.path == null:
 		print("[stream] FAILED: no real driving session for scenario_stirling")
 		main.get_tree().quit(1)

@@ -2472,6 +2472,10 @@ bool World::prepare_stream(const WorldConfig &c) {
         (void)what;
     };
     double tm_load = 0, tm_tracks = 0, tm_spans = 0, tm_ground = 0, tm_tiles = 0, tm_lineside = 0, tm_part = 0, tm_totals = 0;
+    auto report = [&](const char *stage, double phase, const char *detail = "") {
+        if (on_progress) on_progress(std::string(stage), phase, std::string(detail));
+    };
+    report("Reading data", 0.02);
     cfg = c;
     delete impl_;
     delete stream_;
@@ -2479,16 +2483,20 @@ bool World::prepare_stream(const WorldConfig &c) {
     stream_ = new StreamData();
     impl_->cfg = &cfg;
     if (!load_data()) { if (error.empty()) error = "data load failed"; return false; }
+    report("Reading route", 0.22);
     build_route();
     if (!error.empty()) return false;
     tm_mark("load", tm_load);
+    report("Building track", 0.34);
     prepare_tracks(*impl_, cfg);
     build_junctions(*this, *impl_, cfg);
     tm_mark("tracks", tm_tracks);
     load_rail_spans(*this, *impl_, cfg);
     tm_mark("spans", tm_spans);
+    report("Sampling ground height", 0.50);
     impl_->build_seg_grid();
     build_ground_field_impl(*impl_, cfg, stats);
+    report("Building track", 0.68);
     prepare_track_samples(*impl_);
     for (const Track &tr : impl_->tracks) {
         if (tr.pts.size() < 2) continue;
@@ -2518,7 +2526,9 @@ bool World::prepare_stream(const WorldConfig &c) {
             if (I.tile_cut[(size_t)k] < I.tile_cut[(size_t)k - 1]) I.tile_cut[(size_t)k] = I.tile_cut[(size_t)k - 1];
     }
     tm_mark("tiles", tm_tiles);
+    report("Partitioning tiles", 0.76);
     prepare_tile_partitions(*impl_, *stream_, cfg);
+    report("Building lineside", 0.82);
     build_lineside();
     tm_mark("lineside", tm_lineside);
     // Per-tile board ownership once the station boards exist.
@@ -2557,6 +2567,7 @@ bool World::prepare_stream(const WorldConfig &c) {
     }
     tm_mark("partition", tm_part);
     tm_mark("totals", tm_totals);
+    report("Loading tiles", 1.0, "0 / 0");
     if (std::getenv("OW_TIMING"))
         std::fprintf(stderr, "[ow_timing] prepare total=%.0f ms: load=%.0f tracks=%.0f spans=%.0f ground=%.0f tile_grid=%.0f lineside=%.0f partition=%.0f totals=%.0f\n",
                      ow_now_ms() - tm0, tm_load, tm_tracks, tm_spans, tm_ground, tm_tiles, tm_lineside, tm_part, tm_totals);

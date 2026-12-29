@@ -27,6 +27,7 @@ const TrainEnv = preload("res://trains/scripts/train_env.gd")
 const TrackSource = preload("res://trains/scripts/track_source.gd")
 const AppStore = preload("res://trains/scripts/app_store.gd")
 const WorldLook = preload("res://core/world_look.gd")
+const LoadingScreen = preload("res://ui/loading_screen.gd")
 
 var core
 var session
@@ -43,6 +44,10 @@ var _fx
 var _proof_cam: Camera3D
 var _active_point := {}
 var _autosave_t := 0.0
+var _loading_layer
+var _load_state := ""
+var _load_note := ""
+var _loading_captured := true
 
 
 func _ready() -> void:
@@ -187,7 +192,7 @@ func _on_map_start_requested(point: Dictionary, train_index: int) -> void:
 	if store != null:
 		store.settings["selected_train"] = train_index
 		store.save_settings()
-	var res: Dictionary = _start_drive(point, train_index, {})
+	var res: Dictionary = await _start_drive(point, train_index, {})
 	if map_screen != null:
 		map_screen.on_drive_finished(bool(res.get("ok", false)), str(res.get("note", "")))
 
@@ -243,7 +248,7 @@ func _on_resume_requested() -> void:
 	if point.is_empty():
 		print("[game] saved session route is not in this build: %s" % str(d.get("route_name", "")))
 		return
-	_start_drive(point, clampi(int(d.get("train_index", 1)), 0, core.train_count() - 1), d)
+	await _start_drive(point, clampi(int(d.get("train_index", 1)), 0, core.train_count() - 1), d)
 
 
 func _stop_drive() -> void:
@@ -269,28 +274,112 @@ func _on_start_requested(train_index: int, point_id: String) -> void:
 		store.settings["selected_train"] = train_index
 		store.settings["selected_start"] = str(point.get("id", ""))
 		store.save_settings()
-	_start_drive(point, train_index, {})
+	await _start_drive(point, train_index, {})
+
+
+func _show_loading(title: String) -> void:
+	if _loading_layer == null:
+		_loading_layer = LoadingScreen.new()
+		add_child(_loading_layer)
+	_loading_layer.show_loading(title)
+
+
+func _hide_loading() -> void:
+	if _loading_layer != null:
+		_loading_layer.hide_loading()
+
+
+func _remove_world(w) -> void:
+	if w == null:
+		return
+	var par: Node = w.get_parent()
+	if par != null:
+		par.remove_child(w)
+	w.queue_free()
+
+
+# Wait for an async START (menu Start, map START DRIVING, resume) to finish.
+func _wait_drive_ready(max_s: float = 900.0) -> bool:
+	var t0 := Time.get_ticks_msec()
+	while true:
+		if _load_state == "failed":
+			return false
+		if _load_state == "done" and session != null and world != null and path != null:
+			return true
+		if Time.get_ticks_msec() - t0 > int(max_s * 1000.0):
+			return false
+		await get_tree().process_frame
+	return false
 
 
 func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) -> Dictionary:
+	var t_all := Time.get_ticks_msec()
+	_stop_drive()
 	if _menu_layer != null:
 		_menu_layer.visible = false
-	_stop_drive()
-	var t0 := Time.get_ticks_msec()
-	var res: Dictionary = TrackSource.build(self, point)
-	var build_ms := Time.get_ticks_msec() - t0
-	world = res.get("world")
-	path = res.get("path", null)
-	_active_point = point
+	_load_state = "loading"
+	_load_note = ""
+	_loading_captured = OS.get_environment("OW_MAP_SHOTS") == ""
+	_show_loading(str(point.get("name", "")))
+	var res: Dictionary = TrackSource.start_build_async(self, point)
+	var world_async = res.get("world", null)
 	var note := str(res.get("note", ""))
-	if note != "":
-		print("[game] ", note)
-	if world == null or path == null:
-		print("[game] could not build %s: %s" % [str(point.get("name", "")), note])
+	if world_async == null:
+		_hide_loading()
 		if _menu_layer != null:
 			_menu_layer.visible = true
+		_load_state = "failed"
+		_load_note = note
+		print("[game] could not build %s: %s" % [str(point.get("name", "")), note])
+		return {"ok": false, "note": note}
+	var t0 := Time.get_ticks_msec()
+	var last_load_line := ""
+	while true:
+		var pr: Dictionary = world_async.build_progress()
+		if _loading_layer != null:
+			_loading_layer.update_progress(pr)
+		var stg := str(pr.get("stage", ""))
+		var dline := str(pr.get("detail", ""))
+		var ltd := int(pr.get("tiles_done", 0))
+		var ltt := int(pr.get("tiles_total", 0))
+		if stg == "Loading tiles" and ltt > 0:
+			dline = "Loading tiles (%d / %d)" % [ltd, ltt]
+		var lline := dline if stg == "Loading tiles" and ltt > 0 else (stg if (dline == "" or dline == stg) else "%s - %s" % [stg, dline])
+		if lline != last_load_line:
+			last_load_line = lline
+			print("[game] loading: %s (%.0f%%)" % [lline, float(pr.get("progress", 0.0)) * 100.0])
+		if bool(pr.get("done", false)):
+			if not bool(pr.get("ok", true)):
+				note = "The world core could not build this line: %s." % str(pr.get("error", "unknown error"))
+				_hide_loading()
+				_remove_world(world_async)
+				if _menu_layer != null:
+					_menu_layer.visible = true
+				_load_state = "failed"
+				_load_note = note
+				print("[game] could not build %s: %s" % [str(point.get("name", "")), note])
+				return {"ok": false, "note": note}
+			# Proof handshake: keep the loading screen up until the frame is saved.
+			if not _loading_captured:
+				await get_tree().process_frame
+				continue
+			break
+		await get_tree().process_frame
+	var build_ms := Time.get_ticks_msec() - t0
+	var fin: Dictionary = TrackSource.finish_build(self, world_async, point)
+	world = fin.get("world", null)
+	path = fin.get("path", null)
+	if world == null or path == null:
+		note = str(fin.get("note", ""))
+		_hide_loading()
+		if _menu_layer != null:
+			_menu_layer.visible = true
+		_load_state = "failed"
+		_load_note = note
+		print("[game] could not build %s: %s" % [str(point.get("name", "")), note])
 		_active_point = {}
 		return {"ok": false, "note": note}
+	_active_point = point
 	if world != null:
 		_dress_world(world)
 		var st: Dictionary = world.stats()
@@ -326,6 +415,10 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 	_save_session_now()
 	_attach_look(world)
 	print("[game] drive: %s on %s; path %.0f m; real world=%s; camera=%s" % [str(session.info["name"]), str(point.get("name", "")), path.length, str(world != null), session.camera_mode])
+	print("[game] load time: %d ms total (%d ms world build, %s)" % [Time.get_ticks_msec() - t_all, build_ms, str(point.get("name", ""))])
+	_hide_loading()
+	_load_state = "done"
+	_load_note = ""
 	return {"ok": true, "note": ""}
 
 
@@ -640,11 +733,27 @@ func _run_map_proof(dir: String) -> void:
 	var sd_pos := _map_btn_center(m, "start_driving")
 	print("[proof] map START DRIVING click at %s can_start=%s status='%s'" % [str(sd_pos), str(m._can_start()), str(m._status)])
 	await _click_at(sd_pos)
-	await _frames(6)
-	if session == null or world == null or path == null:
-		print("[proof] FAILED: START DRIVING did not open a 3D driving session (status='%s' map_status='%s')" % [str(m._status), str(m._status)])
+	# The loading screen must appear at once, then the world builds off-thread.
+	var t_load := Time.get_ticks_msec()
+	while (_loading_layer == null or not _loading_layer.visible) and Time.get_ticks_msec() - t_load < 10000:
+		await get_tree().process_frame
+	if _loading_layer == null or not _loading_layer.visible:
+		print("[proof] FAILED: loading screen did not appear after START DRIVING")
 		get_tree().quit(1)
 		return
+	await _frames(2)
+	print("[proof] loading screen: visible=%s status='%s' progress=%.2f" % [str(_loading_layer.visible), _loading_layer.status_text(), float(_loading_layer._progress)])
+	await _save(dir, "53b_loading_screen.png")
+	_loading_captured = true
+	var t_wait := Time.get_ticks_msec()
+	while _load_state == "loading" and Time.get_ticks_msec() - t_wait < 900000:
+		await get_tree().process_frame
+	await _frames(2)
+	if session == null or world == null or path == null:
+		print("[proof] FAILED: START DRIVING did not open a 3D driving session (state='%s' note='%s' status='%s')" % [str(_load_state), str(_load_note), str(m._status)])
+		get_tree().quit(1)
+		return
+	print("[proof] loading done: state='%s' loading_screen_visible=%s load_state=%s session=%s" % [str(_load_state), str(_loading_layer != null and _loading_layer.visible), str(_load_state), str(session != null)])
 	var wst: Dictionary = world.stats()
 	var world_route_m: float = float(wst.get("routes_last_s", 0.0)) - float(wst.get("routes_first_s", 0.0))
 	print("[proof] map START DRIVING: train=%s number=%s point='%s' area='%s' map_shortcut_route=%.0f m map_route=%.0f m built_path=%.0f m world_route=%.0f m map_minus_built=%.0f m camera=%s" % [str(session.info["name"]), str(session.info["number"]), str(_active_point.get("name", "")), str(_active_point.get("area", "")), map_shortcut_len, map_route_len, path.length, world_route_m, map_route_len - path.length, session.camera_mode])
@@ -978,7 +1087,7 @@ func _run_proof(dir: String) -> void:
 
 	# Flow check through the menu signal: the default real pin (Stirling - Dunblane).
 	menu.start_requested.emit(1, "stirling_dunblane")
-	await _frames(2)
+	await _wait_drive_ready()
 	if session == null or world == null or path == null:
 		print("[proof] FAILED: START on the real pin did not open a real driving session")
 		get_tree().quit(1)
@@ -987,7 +1096,7 @@ func _run_proof(dir: String) -> void:
 
 	# Real line proof run: the full Stirling corridor on the HST 43159.
 	menu.start_requested.emit(1, "scenario_stirling")
-	await _frames(2)
+	await _wait_drive_ready()
 	if session == null or world == null or path == null:
 		print("[proof] FAILED: no real driving session for scenario_stirling")
 		get_tree().quit(1)
@@ -1451,7 +1560,7 @@ func _run_proof(dir: String) -> void:
 	print("[proof] hidden debug points active: %s" % str(dbg_pts.map(func(p): return p["id"])))
 	if not dbg_pts.is_empty():
 		menu.start_requested.emit(1, "scenario_tuebingen")
-		await _frames(2)
+		await _wait_drive_ready()
 		if session == null or world == null or path == null:
 			print("[proof] FAILED: no real driving session for scenario_tuebingen")
 			get_tree().quit(1)
@@ -1577,7 +1686,7 @@ func _run_look(dir: String) -> void:
 	print("[look] emit start")
 	menu.start_requested.emit(1, "scenario_stirling")
 	print("[look] wait frames")
-	await _frames(2)
+	await _wait_drive_ready()
 	print("[look] frames done")
 	if session == null or world == null or path == null:
 		print("[look] FAILED: no driving session for scenario_stirling")

@@ -181,9 +181,7 @@ public:
         }
     }
 
-    bool build(const String &cache_dir, const String &area, double lat, double lon, double heading_deg, const Dictionary &opts) {
-        shutdown(true);
-        ow::WorldConfig cfg;
+    void fill_config(const String &cache_dir, const String &area, double lat, double lon, double heading_deg, const Dictionary &opts, ow::WorldConfig &cfg) {
         cfg.cache_dir = cache_dir.utf8().get_data();
         cfg.area = area.utf8().get_data();
         cfg.start_lat = lat;
@@ -221,10 +219,9 @@ public:
             int w = (int)(double)opts["stream_workers"];
             worker_count_ = std::max(0, std::min(8, w));
         }
-        if (!world_.prepare_stream(cfg)) {
-            error_ = String(world_.error.c_str());
-            return false;
-        }
+    }
+
+    void begin_streaming() {
         const int nt = world_.tile_count();
         slots_.assign((size_t)nt, TileSlot());
         for (int i = 0; i < nt; ++i) slots_[i].index = i;
@@ -240,6 +237,17 @@ public:
         last_update_ms_ = 0.0;
         last_integrate_ms_ = 0.0;
         peak_loaded_bytes_ = 0;
+    }
+
+    bool build(const String &cache_dir, const String &area, double lat, double lon, double heading_deg, const Dictionary &opts) {
+        shutdown(true);
+        ow::WorldConfig cfg;
+        fill_config(cache_dir, area, lat, lon, heading_deg, opts, cfg);
+        if (!world_.prepare_stream(cfg)) {
+            error_ = String(world_.error.c_str());
+            return false;
+        }
+        begin_streaming();
         // Initial window around the train start (session front ~ route start + 250 m).
         double s_init = route_first_s() + 250.0;
         double t_init = now_ms();
@@ -252,6 +260,185 @@ public:
         max_integrate_ms_ = 0.0;
         updates_ = 0;
         return true;
+    }
+
+    // Start the world build on a worker thread. The main thread polls
+    // build_progress() every frame and starts the tile workers once the data
+    // and world are ready, so the window keeps to draw the loading screen.
+    bool build_async(const String &cache_dir, const String &area, double lat, double lon, double heading_deg, const Dictionary &opts) {
+        shutdown(true);
+        ow::WorldConfig cfg;
+        fill_config(cache_dir, area, lat, lon, heading_deg, opts, cfg);
+        error_ = String();
+        {
+            std::lock_guard<std::mutex> lk(prog_mu_);
+            prog_stage_ = "Reading data";
+            prog_detail_.clear();
+            prog_phase_ = 0.0;
+            async_error_.clear();
+            build_finished_ = false;
+            build_ok_ = false;
+            async_active_ = true;
+        }
+        prepare_handled_ = false;
+        loading_ = false;
+        load_order_.clear();
+        load_total_ = 0;
+        load_done_ = 0;
+        build_thread_ = std::thread([this, cfg]() {
+            world_.on_progress = [this](const std::string &stage, double phase, const std::string &detail) {
+                std::lock_guard<std::mutex> lk(prog_mu_);
+                prog_stage_ = stage;
+                prog_phase_ = phase;
+                prog_detail_ = detail;
+            };
+            bool ok = world_.prepare_stream(cfg);
+            {
+                std::lock_guard<std::mutex> lk(prog_mu_);
+                if (!ok) async_error_ = world_.error.empty() ? std::string("data load failed") : world_.error;
+                build_ok_ = ok;
+                build_finished_ = true;
+                prog_stage_ = ok ? "Loading tiles" : "Failed";
+                prog_detail_.clear();
+            }
+        });
+        return true;
+    }
+
+    Dictionary build_progress() {
+        Dictionary d;
+        bool finished = false, ok = false;
+        std::string stage, detail, err;
+        double phase = 0.0;
+        {
+            std::lock_guard<std::mutex> lk(prog_mu_);
+            finished = build_finished_;
+            ok = build_ok_;
+            stage = prog_stage_;
+            detail = prog_detail_;
+            err = async_error_;
+            phase = prog_phase_;
+        }
+        if (!async_active_) {
+            d["done"] = true;
+            d["ok"] = built_;
+            d["error"] = error_;
+            d["stage"] = String("Ready");
+            d["detail"] = String();
+            d["progress"] = 1.0;
+            d["tiles_done"] = load_done_;
+            d["tiles_total"] = load_total_;
+            return d;
+        }
+        if (!prepare_handled_ && finished) {
+            prepare_handled_ = true;
+            if (build_thread_.joinable()) build_thread_.join();
+            if (!ok) {
+                error_ = String(err.c_str());
+                built_ = false;
+                loading_ = false;
+                async_active_ = false;
+                d["done"] = true;
+                d["ok"] = false;
+                d["error"] = error_;
+                d["stage"] = String("Failed");
+                d["detail"] = String(err.c_str());
+                d["progress"] = 1.0;
+                d["tiles_done"] = 0;
+                d["tiles_total"] = 0;
+                return d;
+            }
+            begin_streaming();
+            const int nt = world_.tile_count();
+            const double S0 = world_.tile_start();
+            const double L = world_.tile_len() > 1.0 ? world_.tile_len() : 500.0;
+            auto tile_at = [&](double x) {
+                int k = (int)std::floor((x - S0) / L);
+                if (k < 0) k = 0;
+                if (k >= nt) k = nt - 1;
+                return k;
+            };
+            const double s_init = route_first_s() + 250.0;
+            load_s_ = s_init;
+            const int cur = tile_at(s_init);
+            const int first = tile_at(s_init - 260.0);
+            const int last = tile_at(s_init + 420.0);
+            load_end_ = last;
+            load_order_.clear();
+            load_order_.push_back(cur);
+            for (int k = cur + 1; k <= last; ++k) load_order_.push_back(k);
+            for (int k = cur - 1; k >= first; --k) load_order_.push_back(k);
+            load_total_ = (int)load_order_.size();
+            load_done_ = 0;
+            load_t0_ = now_ms();
+            loading_ = true;
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                for (int k : load_order_) {
+                    if (k >= 0 && k < nt && slots_[k].state == 0) {
+                        slots_[k].state = 1;
+                        queue_.push_back(k);
+                    }
+                }
+                cv_.notify_all();
+            }
+        }
+        if (loading_) {
+            loading_step();
+            int done = 0;
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                for (int k : load_order_)
+                    if (k >= 0 && k < (int)slots_.size() && slots_[k].state == 4) done++;
+            }
+            load_done_ = done;
+            if (done >= load_total_) {
+                loading_ = false;
+                const double S0 = world_.tile_start();
+                const double L = world_.tile_len() > 1.0 ? world_.tile_len() : 500.0;
+                initial_sync_end_s_ = S0 + (double)(load_end_ + 1) * L;
+                start_s_ = load_s_;
+                sync_recorded_ = true;
+                initial_load_ms_ = now_ms() - load_t0_;
+                // Queue the rest of the stream window ahead and behind, then
+                // leave per-frame integration to update_stream().
+                update_stream(load_s_, false);
+                if (initial_sync_end_s_ > built_end_s_) built_end_s_ = initial_sync_end_s_;
+                last_update_ms_ = 0.0;
+                max_update_ms_ = 0.0;
+                last_integrate_ms_ = 0.0;
+                max_integrate_ms_ = 0.0;
+                updates_ = 0;
+                async_active_ = false;
+                d["done"] = true;
+                d["ok"] = true;
+                d["error"] = String();
+                d["stage"] = String("Ready");
+                d["detail"] = String();
+                d["progress"] = 1.0;
+                d["tiles_done"] = done;
+                d["tiles_total"] = load_total_;
+                return d;
+            }
+            d["done"] = false;
+            d["ok"] = true;
+            d["error"] = String();
+            d["stage"] = String("Loading tiles");
+            d["detail"] = String("Loading tiles");
+            d["progress"] = load_total_ > 0 ? 0.85 + 0.15 * (double)done / (double)load_total_ : 1.0;
+            d["tiles_done"] = done;
+            d["tiles_total"] = load_total_;
+            return d;
+        }
+        d["done"] = false;
+        d["ok"] = true;
+        d["error"] = String();
+        d["stage"] = String(stage.c_str());
+        d["detail"] = String(detail.c_str());
+        d["progress"] = 0.85 * std::clamp(phase, 0.0, 1.0);
+        d["tiles_done"] = 0;
+        d["tiles_total"] = 0;
+        return d;
     }
 
     String last_error() const { return error_; }
@@ -688,6 +875,8 @@ protected:
     static void _bind_methods() {
         ClassDB::bind_method(D_METHOD("set_material", "name", "mat"), &OWWorld::set_material);
         ClassDB::bind_method(D_METHOD("build", "cache_dir", "area", "lat", "lon", "heading_deg", "opts"), &OWWorld::build);
+        ClassDB::bind_method(D_METHOD("build_async", "cache_dir", "area", "lat", "lon", "heading_deg", "opts"), &OWWorld::build_async);
+        ClassDB::bind_method(D_METHOD("build_progress"), &OWWorld::build_progress);
         ClassDB::bind_method(D_METHOD("last_error"), &OWWorld::last_error);
         ClassDB::bind_method(D_METHOD("is_built"), &OWWorld::is_built);
         ClassDB::bind_method(D_METHOD("lineside_note"), &OWWorld::lineside_note);
@@ -888,6 +1077,41 @@ private:
         }
     }
 
+    // While the loading screen is up, integrate tile meshes under a small
+    // per-frame budget so the window stays responsive.
+    void loading_step() {
+        const double t0 = now_ms();
+        const double budget = 6.0;
+        for (int k : load_order_) {
+            int st = slot_state(k);
+            if (st == 4) continue;
+            if (st == 0) {
+                {
+                    std::lock_guard<std::mutex> lk(mu_);
+                    if (k >= 0 && k < (int)slots_.size() && slots_[k].state == 0) {
+                        slots_[k].state = 1;
+                        queue_.push_back(k);
+                    }
+                }
+                cv_.notify_all();
+                st = slot_state(k);
+            }
+            if (worker_count_ <= 0 && (st == 1 || st == 2)) {
+                enforce_loaded(k);
+            } else {
+                if (st == 3) start_integration(k);
+                if (slot_state(k) == 5) {
+                    for (;;) {
+                        bool done = integrate_step(k);
+                        if (done) break;
+                        if (now_ms() - t0 >= budget) return;
+                    }
+                }
+            }
+            if (now_ms() - t0 >= budget) return;
+        }
+    }
+
     // Do one stage of tile k. Returns true when the tile is fully loaded.
     bool integrate_step(int k) {
         std::shared_ptr<ow::TileGeom> g;
@@ -1045,6 +1269,18 @@ private:
     // when build() rebuilds a world that is still in the scene; the destructor
     // passes false and lets the Node3D destructor free the tile children.
     void shutdown(bool delete_nodes) {
+        if (build_thread_.joinable()) build_thread_.join();
+        {
+            std::lock_guard<std::mutex> lk(prog_mu_);
+            async_active_ = false;
+            build_finished_ = false;
+            build_ok_ = false;
+            prepare_handled_ = false;
+            loading_ = false;
+            load_order_.clear();
+            load_total_ = 0;
+            load_done_ = 0;
+        }
         {
             std::lock_guard<std::mutex> lk(mu_);
             stop_ = true;
@@ -1130,6 +1366,26 @@ private:
     double built_end_s_ = 0.0;         // furthest contiguous built end reached
     double max_ahead_m_ = 0.0;         // furthest built end ahead of the train
     String error_;
+
+    // Async build (loading screen): the prepare pass runs on build_thread_, the
+    // main thread polls build_progress() and integrates the first tiles.
+    std::thread build_thread_;
+    mutable std::mutex prog_mu_;
+    bool async_active_ = false;
+    bool build_finished_ = false;
+    bool build_ok_ = false;
+    std::string async_error_;
+    std::string prog_stage_;
+    std::string prog_detail_;
+    double prog_phase_ = 0.0;
+    bool prepare_handled_ = false;
+    bool loading_ = false;
+    std::vector<int> load_order_;
+    int load_total_ = 0;
+    int load_done_ = 0;
+    int load_end_ = 0;
+    double load_t0_ = 0.0;
+    double load_s_ = 0.0;
 };
 
 void register_ow_map_class();

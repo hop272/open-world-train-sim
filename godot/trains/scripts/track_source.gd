@@ -172,3 +172,35 @@ static func build(host: Node3D, point: Dictionary, cache: String = "") -> Dictio
 		host.remove_child(world)
 		world.queue_free()
 	return {"path": null, "world": null, "point": point, "is_world": false, "note": note}
+
+
+# Start the world build on a worker thread (loading screen path). Returns the
+# new OWWorld node at once; poll world.build_progress(), then call finish_build().
+static func start_build_async(host: Node3D, point: Dictionary, cache: String = "") -> Dictionary:
+	if str(point.get("kind", "")) != "world":
+		return {"path": null, "world": null, "point": point, "is_world": false, "note": "Unknown start point."}
+	var cdir := cache if cache != "" else cache_dir()
+	if not ow_available():
+		return {"path": null, "world": null, "point": point, "is_world": false, "note": "The world core (OWWorld) is not loaded in this project."}
+	if cdir == "":
+		return {"path": null, "world": null, "point": point, "is_world": false, "note": "Could not make the local world cache folder."}
+	var world = ClassDB.instantiate("OWWorld")
+	host.add_child(world)
+	_dress_world(world)
+	var opts: Dictionary = point.get("opts", {})
+	world.build_async(cdir, str(point.get("area", "area")), float(point.get("lat", 0.0)), float(point.get("lon", 0.0)), float(point.get("heading_deg", 0.0)), opts)
+	return {"path": null, "world": world, "point": point, "is_world": true, "note": ""}
+
+
+# Finish an async build: make the drive path and validate the route length.
+static func finish_build(host: Node3D, world, point: Dictionary) -> Dictionary:
+	var note := ""
+	if world == null:
+		return {"path": null, "world": null, "point": point, "is_world": false, "note": "The world core returned no world."}
+	var wpath = TrainPath.from_world(world, 2.0, float(point.get("limit_kmh", 160.0)))
+	if wpath.length > 100.0:
+		return {"path": wpath, "world": world, "point": point, "is_world": true, "note": ""}
+	note = "The world core built a route shorter than 100 m."
+	host.remove_child(world)
+	world.queue_free()
+	return {"path": null, "world": null, "point": point, "is_world": false, "note": note}
