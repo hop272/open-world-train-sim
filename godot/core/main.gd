@@ -26,6 +26,7 @@ extends Node3D
 const TrainEnv = preload("res://trains/scripts/train_env.gd")
 const TrackSource = preload("res://trains/scripts/track_source.gd")
 const AppStore = preload("res://trains/scripts/app_store.gd")
+const WorldLook = preload("res://core/world_look.gd")
 
 var core
 var session
@@ -36,6 +37,8 @@ var store
 var _menu_layer: CanvasLayer
 var _env_done := false
 var _env_nodes := {}
+var _look_mats := {}
+var _fx
 var _proof_cam: Camera3D
 var _active_point := {}
 var _autosave_t := 0.0
@@ -57,6 +60,10 @@ func _ready() -> void:
 		var proof = load("res://stream/stream_proof.gd").new()
 		await proof.run(self, stream_dir)
 		return
+	var look_dir := OS.get_environment("OW_LOOK_SHOTS")
+	if look_dir != "":
+		await _run_look(look_dir)
+		return
 	var shots := OS.get_environment("OW_GAME_SHOTS")
 	if shots != "":
 		await _run_proof(shots)
@@ -69,6 +76,7 @@ func _ready() -> void:
 func _ensure_env() -> void:
 	if not _env_done:
 		_env_nodes = TrainEnv.install(self)
+		_env_nodes["cur_hour"] = 12.0
 		TrainEnv.apply_quality(_env_nodes, str(store.settings.get("quality", "Medium")))
 		_env_done = true
 
@@ -87,127 +95,35 @@ func _notification(what: int) -> void:
 		_save_session_now()
 
 
-func _texture(name: String) -> ImageTexture:
-	var p := "res://core/textures/%s.png" % name
-	var img := Image.load_from_file(ProjectSettings.globalize_path(p))
-	if img == null:
-		return null
-	return ImageTexture.create_from_image(img)
-
-
-func _ground_material() -> ShaderMaterial:
-	var gm := ShaderMaterial.new()
-	gm.shader = load("res://core/ground.gdshader")
-	gm.set_shader_parameter("grass_tex", _texture("grass"))
-	gm.set_shader_parameter("rock_tex", _texture("rock"))
-	gm.set_shader_parameter("soil_tex", _texture("soil"))
-	gm.set_shader_parameter("tint", Color(0.98, 1.04, 0.92))
-	return gm
-
-
-# The track materials come from TrainEnv (TrackSource._dress_world). The world
-# ground keeps the grass/soil/rock shader so cut and fill slopes show rock.
-func _lineside_material(brightness: float, roughness_value: float) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.vertex_color_use_as_albedo = true
-	m.vertex_color_is_srgb = true
-	m.albedo_color = Color(brightness, brightness, brightness)
-	m.roughness = roughness_value
-	m.metallic = 0.0
-	m.metallic_specular = 0.25
-	m.cull_mode = BaseMaterial3D.CULL_DISABLED
-	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
-	return m
-
-
-func _steel_material(col: Color, rough: float, metal: float) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.albedo_color = col
-	m.roughness = rough
-	m.metallic = metal
-	m.cull_mode = BaseMaterial3D.CULL_DISABLED
-	return m
-
-
-# The track materials come from TrainEnv (TrackSource._dress_world). The world
-# ground keeps the grass/soil/rock shader so cut and fill slopes show rock.
-# Lineside meshes (road, deck, platform, board, ...) use a two-sided vertex
-# colour shader; rails and steel use a duller steel so they do not mirror the
-# whole blue sky.
 func _dress_world(w: Node3D) -> void:
 	if w == null:
 		return
-	var ground_mat := _ground_material()
-	var road_mat := _lineside_material(1.0, 0.95)
-	var deck_mat := _lineside_material(1.0, 0.92)
-	var plat_mat := _lineside_material(0.95, 0.9)
-	var white_mat := _lineside_material(1.0, 0.85)
-	var bridge_mat := _lineside_material(1.05, 0.85)
-	# Scenery (lineside items from OSM): buildings and structures are matte, foliage
-	# almost chalky, water glossy so it picks up the sky, steel work and signals dull.
-	var sc_bld := _lineside_material(0.95, 0.9)
-	var sc_sig := _lineside_material(1.0, 0.65)
-	var sc_tree := _lineside_material(0.95, 0.95)
-	var sc_bush := _lineside_material(0.95, 0.95)
-	var sc_bar := _lineside_material(0.95, 0.8)
-	var sc_water := _lineside_material(1.0, 0.22)
-	sc_water.metallic_specular = 0.55
-	var sc_road := _lineside_material(1.0, 0.95)
-	var sc_struct := _lineside_material(0.95, 0.9)
-	var rail_mat := _steel_material(Color(0.46, 0.44, 0.42), 0.42, 0.55)
-	var steel_mat := _steel_material(Color(0.40, 0.40, 0.42), 0.5, 0.5)
-	var buf_mat := _steel_material(Color(0.62, 0.07, 0.05), 0.6, 0.1)
-	# Streamed world: the core applies the material to every loaded tile and to
-	# tiles that load later. The child-node path below is kept for old worlds.
-	if w.has_method("set_material"):
-		w.set_material("ground", ground_mat)
-		w.set_material("road", road_mat)
-		w.set_material("ramp", road_mat)
-		w.set_material("deck", deck_mat)
-		w.set_material("platform", plat_mat)
-		w.set_material("safety", white_mat)
-		w.set_material("board", white_mat)
-		w.set_material("bridge", bridge_mat)
-		w.set_material("subway", bridge_mat)
-		w.set_material("rail", rail_mat)
-		w.set_material("steel", steel_mat)
-		w.set_material("buffer", buf_mat)
-		w.set_material("sc_building", sc_bld)
-		w.set_material("sc_signal", sc_sig)
-		w.set_material("sc_tree", sc_tree)
-		w.set_material("sc_bush", sc_bush)
-		w.set_material("sc_barrier", sc_bar)
-		w.set_material("sc_water", sc_water)
-		w.set_material("sc_road", sc_road)
-		w.set_material("sc_structure", sc_struct)
+	# Photo-look materials for the whole streamed world (procedural PBR maps,
+	# shaders for ground, ballast, rails, lineside/scenery surfaces, foliage and
+	# water). The core applies them to every loaded tile and to later tiles.
+	_look_mats = WorldLook.dress_world(w)
+
+
+# Attach the runtime look effects to a new driving session: planar reflection,
+# motion blur, particles (exhaust, wheel dust/spray, rain), wetness and the
+# time-of-day sun/sky/HDRI update. Purely visual; the train and gameplay are
+# not changed.
+func _attach_look(w: Node3D) -> void:
+	_stop_fx()
+	if _env_nodes.is_empty() or w == null or session == null or OS.get_environment("OW_LOOK_NOFX") == "1":
 		return
-	var g := w.get_node_or_null("Ground")
-	if g != null:
-		g.material_override = ground_mat
-	var gs := w.get_node_or_null("GroundShell")
-	if gs != null:
-		gs.material_override = ground_mat
-	var mats := {
-		"RoadApproaches": road_mat, "RoadRamps": road_mat, "CrossingDecks": deck_mat,
-		"Platforms": plat_mat, "SafetyLines": white_mat, "StationBoards": white_mat,
-		"Footbridges": bridge_mat, "Subways": bridge_mat,
-		"SceneryBuildings": sc_bld, "ScenerySignals": sc_sig, "SceneryTrees": sc_tree,
-		"SceneryBushes": sc_bush, "SceneryBarriers": sc_bar, "SceneryWater": sc_water,
-		"SceneryRoads": sc_road, "SceneryStructures": sc_struct,
-	}
-	for nm in mats.keys():
-		var mi := w.get_node_or_null(nm)
-		if mi != null:
-			mi.material_override = mats[nm]
-	var rail := w.get_node_or_null("Rails")
-	if rail != null:
-		rail.material_override = rail_mat
-	var steel := w.get_node_or_null("Steel")
-	if steel != null:
-		steel.material_override = steel_mat
-	var buf := w.get_node_or_null("Buffers")
-	if buf != null:
-		buf.material_override = buf_mat
+	_fx = load("res://core/world_fx.gd").new()
+	add_child(_fx)
+	_fx.setup(self, w, session, _env_nodes, _look_mats)
+	var he := OS.get_environment("OW_LOOK_HOUR").strip_edges()
+	if he != "":
+		session.clock_s = fposmod(float(he), 24.0) * 3600.0
+
+
+func _stop_fx() -> void:
+	if _fx != null:
+		_fx.queue_free()
+		_fx = null
 
 
 # ---------------------------------------------------------------- menu + drive --
@@ -230,6 +146,8 @@ func _open_menu() -> void:
 func _on_options_changed() -> void:
 	# Apply the changed settings right away (menu and driving session).
 	TrainEnv.apply_quality(_env_nodes, str(store.settings.get("quality", "Medium")))
+	if _fx != null:
+		_fx.set_quality(str(store.settings.get("quality", "Medium")))
 	if session != null:
 		session.store = store
 		session.input_enabled = true
@@ -280,6 +198,7 @@ func _on_resume_requested() -> void:
 
 
 func _stop_drive() -> void:
+	_stop_fx()
 	if session != null:
 		session.queue_free()
 		session = null
@@ -356,6 +275,7 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 	# Remember the last route area for the open world map, and write the save.
 	store.save_last_area(point)
 	_save_session_now()
+	_attach_look(world)
 	print("[game] drive: %s on %s; path %.0f m; real world=%s; camera=%s" % [str(session.info["name"]), str(point.get("name", "")), path.length, str(world != null), session.camera_mode])
 
 
@@ -1015,4 +935,252 @@ func _run_proof(dir: String) -> void:
 	else:
 		print("[proof] OW_DEBUG_POINT not set: hidden Tuebingen yard frames skipped")
 	print("[proof] done")
+	get_tree().quit(0)
+
+
+# ---------------------------------------------------------------- look proof --
+# Photo-look comparison run (OW_LOOK_SHOTS=<dir>): the same cameras before and
+# after the look work. menu, side at the station, station wide, pass-by, cab at
+# 96 km/h, chase at 96 km/h, outside side view at 96 km/h, cutting, water.
+# OW_LOOK_TAG=<name> prefixes the file names (for example before_ / after_).
+# OW_LOOK_PERF_N=<frames> frames timed per shot (default 3).
+# OW_LOOK_PERF_ALL=1 also times Low and High at every shot.
+# OW_LOOK_HOUR=<0..24> sets the clock before the extra frames A_<tag>_hour_*.png.
+func _look_shot(dir: String, fname: String, tag: String, n: int, perf_all: bool) -> void:
+	var q0: String = str(store.settings.get("quality", "Medium"))
+	var quals: Array = ["Low", "Medium", "High"] if perf_all else [q0]
+	for q in quals:
+		_set_quality(str(q))
+		await _frames(1)
+		var ms: float = await _look_perf(tag, n)
+		print("[look] perf quality=%s shot=%s avg_ms=%.1f fps=%.1f" % [str(q), tag, ms, 1000.0 / maxf(ms, 0.001)])
+	_set_quality(q0)
+	await _frames(1)
+	await _save(dir, fname)
+
+
+func _set_quality(q: String) -> void:
+	store.settings["quality"] = q
+	_on_options_changed()
+
+
+func _look_perf(tag: String, n: int) -> float:
+	await get_tree().process_frame
+	var t0: int = Time.get_ticks_usec()
+	for i in range(maxi(1, n)):
+		await get_tree().process_frame
+		await RenderingServer.frame_post_draw
+	return float(Time.get_ticks_usec() - t0) / 1000.0 / float(maxi(1, n))
+
+
+func _scan_water() -> Dictionary:
+	var best := {}
+	for tile in world.get_children():
+		for ch in tile.get_children():
+			if ch is MeshInstance3D and str(ch.name).begins_with("SceneryWater"):
+				var mi: MeshInstance3D = ch
+				if mi.mesh == null or mi.mesh.get_surface_count() == 0:
+					continue
+				var ab: AABB = mi.get_aabb()
+				var area: float = ab.size.x * ab.size.z
+				if best.is_empty() or area > float(best["area"]):
+					best = {"area": area, "center": ab.get_center(), "size": ab.size, "node": mi}
+	return best
+
+
+# A point on open water near the middle of the water mesh: the centroid of a
+# water triangle whose surface stands clear of the terrain (not the bank under
+# the grass). Water vertices sit on the bank outline, so test triangle centres.
+func _water_view_point(mi: MeshInstance3D, centre: Vector3) -> Dictionary:
+	var arrs: Array = mi.mesh.surface_get_arrays(0)
+	if arrs.size() == 0:
+		return {"pos": centre, "ok": false}
+	var verts: PackedVector3Array = arrs[Mesh.ARRAY_VERTEX]
+	var idx: PackedInt32Array = arrs[Mesh.ARRAY_INDEX]
+	var gt: Transform3D = mi.global_transform
+	var best := Vector3.ZERO
+	var best_score := -1e9
+	var found := false
+	var nt: int = idx.size() / 3
+	var step: int = maxi(1, nt / 4000)
+	for t in range(0, nt, step):
+		var a: Vector3 = gt * verts[idx[t * 3]]
+		var b: Vector3 = gt * verts[idx[t * 3 + 1]]
+		var c: Vector3 = gt * verts[idx[t * 3 + 2]]
+		var p: Vector3 = (a + b + c) / 3.0
+		var gh: float = float(world.ground_height(p.x, p.z))
+		var clear: float = p.y - gh
+		if clear < 0.05:
+			continue
+		var d: float = Vector2(p.x - centre.x, p.z - centre.z).length()
+		var score: float = minf(clear, 1.0) * 40.0 - d * 0.05
+		if score > best_score:
+			best_score = score
+			best = p
+			found = true
+	return {"pos": best, "ok": found}
+
+
+func _run_look(dir: String) -> void:
+	DirAccess.make_dir_recursive_absolute(dir)
+	var tag: String = OS.get_environment("OW_LOOK_TAG").strip_edges()
+	var pfx: String = (tag + "_") if tag != "" else ""
+	var perf_all: bool = OS.get_environment("OW_LOOK_PERF_ALL") == "1"
+	var perf_n: int = maxi(1, int(OS.get_environment("OW_LOOK_PERF_N")) if OS.get_environment("OW_LOOK_PERF_N") != "" else 3)
+	var only: String = OS.get_environment("OW_LOOK_ONLY").strip_edges()
+	_ensure_env()
+	_open_menu()
+	await _frames(2)
+	menu.select_train(1)
+	menu.select_point(0)
+	await _frames(2)
+	if only == "" or only == "menu":
+		await _look_shot(dir, pfx + "01_menu.png", "menu", perf_n, false)
+	print("[look] emit start")
+	menu.start_requested.emit(1, "scenario_stirling")
+	print("[look] wait frames")
+	await _frames(2)
+	print("[look] frames done")
+	if session == null or world == null or path == null:
+		print("[look] FAILED: no driving session for scenario_stirling")
+		get_tree().quit(1)
+		return
+	print("[look] freeze")
+	_freeze()
+	print("[look] info")
+	var hour_env := OS.get_environment("OW_LOOK_HOUR").strip_edges()
+	if hour_env != "":
+		session.clock_s = fposmod(float(hour_env), 24.0) * 3600.0
+	var inf: Dictionary = world.lineside_info()
+	var st: Dictionary = {}
+	for s in inf.get("stations", []):
+		st = s
+		break
+	var first_s: float = float(world.route_first_s())
+	var stw := Vector3.ZERO
+	var st_path_s := 300.0
+	if not st.is_empty():
+		stw = Vector3(float(st["x"]), float(st["y"]), float(st["z"]))
+		st_path_s = _path_s_near(stw.x, stw.z)
+	var plat_s_w: float = st_path_s + first_s
+	print("[look] half=%.1f station_s=%.1f" % [float(world.ground_height(stw.x, stw.z)) if not st.is_empty() else 0.0, st_path_s])
+	if only == "quick":
+		session.set_camera_mode("chase")
+		print("[look] quick refresh")
+		session.refresh_view()
+		print("[look] quick frames")
+		await _frames(2)
+		print("[look] quick save")
+		await _save(dir, pfx + "00_quick.png")
+		print("[look] quick done")
+		get_tree().quit(0)
+		return
+	if only == "":
+		# 1. Outside side view at the station (train stopped at the platform).
+		session.set_camera_mode("side")
+		session.sim.set_s_front(st_path_s + 14.0)
+		session.sim.set_speed_mps(0.0)
+		session.sim.set_throttle(0)
+		session.sim.set_brake(0)
+		session.refresh_view()
+		await _look_shot(dir, pfx + "02_side_station.png", "side_station", perf_n, perf_all)
+
+		# 2. Station wide: all platforms, name board and footbridge.
+		_cam(world.rail_point(plat_s_w - 48.0, -30.0, 12.0), world.rail_point(plat_s_w + 12.0, 0.0, 1.0), 62.0)
+		await _look_shot(dir, pfx + "03_station.png", "station", perf_n, perf_all)
+
+		# 3. Pass-by at the platform at about 96 km/h.
+		session.set_camera_mode("chase")
+		session.sim.set_reverser(0)
+		session.sim.set_throttle(6)
+		session.sim.set_brake(0)
+		session.sim.set_s_front(st_path_s + 18.0)
+		session.sim.set_speed_mps(26.7)
+		session.refresh_view()
+		_cam(world.rail_point(plat_s_w - 5.0, 19.0, 3.4), world.rail_point(plat_s_w + 8.0, 0.0, 2.2), 58.0)
+		await _look_shot(dir, pfx + "04_pass_by.png", "pass_by", perf_n, perf_all)
+
+		# 4. HST at about 96 km/h: cab with HUD, chase, outside side.
+		session.set_camera_mode("cab")
+		session.sim.set_s_front(st_path_s + 40.0)
+		session.sim.set_speed_mps(0.0)
+		session.sim.set_throttle(0)
+		session.sim.set_brake(0)
+		session.sim.set_reverser(0)
+		session.reset_look()
+		session.simulate(2.0)
+		session.sim.set_throttle(6)
+		var t_acc := 0.0
+		while session.sim.speed_kmh() < 95.0 and t_acc < 120.0:
+			session.simulate(1.0)
+			t_acc += 1.0
+		session.refresh_view()
+		print("[look] 96 km/h: speed=%.1f km/h s=%.1f m" % [session.sim.speed_kmh(), session.sim.get_s_front()])
+		await _look_shot(dir, pfx + "05_cab_96kmh.png", "cab_96", perf_n, perf_all)
+		session.set_camera_mode("chase")
+		session.refresh_view()
+		await _look_shot(dir, pfx + "06_chase_96kmh.png", "chase_96", perf_n, perf_all)
+		session.set_camera_mode("side")
+		session.refresh_view()
+		await _look_shot(dir, pfx + "07_side_96kmh.png", "side_96", perf_n, perf_all)
+		session.sim.set_speed_mps(0.0)
+		session.sim.set_throttle(0)
+		session.set_camera_mode("chase")
+
+		# 5. Cutting: chase view, then the cut bank from outside the line.
+		var cut_s: float = 2440.0 - first_s
+		session.sim.set_s_front(cut_s + 75.0)
+		session.refresh_view()
+		await _look_shot(dir, pfx + "08_cutting.png", "cutting", perf_n, perf_all)
+		session.rig.visible = false
+		session.hud.visible = false
+		session.minimap.visible = false
+		_cam(world.rail_point(cut_s + 155.0, -46.0, 8.0), world.rail_point(cut_s + 115.0, 55.0, 15.0), 62.0)
+		await _look_shot(dir, pfx + "09_cutting_outside.png", "cutting_outside", perf_n, perf_all)
+		session.rig.visible = true
+		session.hud.visible = true
+		session.minimap.visible = true
+
+	# 6. Water: stream along the line until a tile with a water area is loaded.
+	if only == "" or only == "water":
+		var wbest := {}
+		var ws := 250.0
+		while ws < path.length - 250.0:
+			session.sim.set_s_front(ws)
+			session.sim.set_speed_mps(0.0)
+			session.refresh_view()
+			await _frames(3)
+			var w: Dictionary = _scan_water()
+			if not w.is_empty() and float(w["area"]) > 60.0 and (wbest.is_empty() or float(w["area"]) > float(wbest["area"])):
+				wbest = w.duplicate()
+				wbest["s"] = ws
+				if float(w["area"]) > 400.0:
+					break
+			ws += 120.0
+		if not wbest.is_empty():
+			session.sim.set_s_front(float(wbest["s"]))
+			session.sim.set_speed_mps(0.0)
+			session.refresh_view()
+			await _frames(3)
+			var wc: Vector3 = wbest["center"]
+			var wsize: Vector3 = wbest["size"]
+			var wnode: MeshInstance3D = wbest["node"]
+			var vp: Dictionary = _water_view_point(wnode, wc)
+			var wp: Vector3 = vp["pos"]
+			var reach: float = clampf(maxf(wsize.x, wsize.z) * 0.05, 10.0, 20.0)
+			var eye: Vector3 = wp + Vector3(reach, 0.0, reach)
+			eye.y = maxf(float(world.ground_height(eye.x, eye.z)), wp.y) + 2.4
+			_cam(eye, wp, 58.0)
+			# Let the water tile load and its shader pipeline finish before the shot.
+			await _frames(8)
+			_cam(eye, wp, 58.0)
+			print("[look] water centre=(%.1f,%.2f,%.1f) size=(%.1f,%.1f,%.1f) area=%.0f visible=%s point=(%.1f,%.2f,%.1f)" % [wc.x, wc.y, wc.z, wsize.x, wsize.y, wsize.z, float(wbest["area"]), str(vp["ok"]), wp.x, wp.y, wp.z])
+			await _look_shot(dir, pfx + "10_water.png", "water", perf_n, perf_all)
+		else:
+			print("[look] no water area found in the loaded corridor")
+		session.rig.visible = true
+		session.hud.visible = true
+		session.minimap.visible = true
+
+	print("[look] done")
 	get_tree().quit(0)

@@ -1,0 +1,121 @@
+shader_type spatial;
+render_mode diffuse_burley, specular_schlick_ggx;
+// World-space triplanar PBR surface for lineside and scenery meshes (no UVs).
+// Albedo texture is a modulation map; the mesh vertex colour gives the base hue.
+global uniform float refl_plane_y;
+
+uniform sampler2D albedo_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D normal_tex : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D rough_tex : filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D roof_albedo_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D roof_normal_tex : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D roof_rough_tex : filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D refl_tex : filter_linear_mipmap, repeat_disable;
+
+uniform float tex_scale = 0.5;
+uniform float roof_scale = 0.42;
+uniform float normal_strength = 1.0;
+uniform float rough_scale = 1.0;
+uniform float rough_min = 0.04;
+uniform float ao_strength = 0.85;
+uniform float metallic = 0.0;
+uniform float specular = 0.35;
+uniform float wetness = 0.0;
+uniform float puddle_amount = 0.0;
+uniform float refl_strength = 0.0;
+uniform float refl_gain = 1.2;
+uniform vec3 tint : source_color = vec3(1.0, 1.0, 1.0);
+uniform bool use_vertex_color = true;
+uniform bool roof_mode = false;
+uniform mat4 refl_matrix;
+
+varying vec3 wpos;
+varying vec3 wnrm;
+varying vec3 vcol;
+
+void vertex() {
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wnrm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	vcol = use_vertex_color ? COLOR.rgb : vec3(1.0);
+}
+
+vec2 tri_uv(vec3 p, int axis, float sc) {
+	if (axis == 0) return vec2(p.z, -p.y) * sc;
+	if (axis == 1) return p.xz * sc;
+	return vec2(p.x, p.y) * sc;
+}
+
+// World-space normal from the three per-axis tangent-space normals.
+vec3 tri_world_normal(vec3 n, vec3 tX, vec3 tY, vec3 tZ, vec3 bw) {
+	vec3 sx = vec3(sign(n.x), 0.0, 0.0);
+	vec3 sy = vec3(0.0, sign(n.y), 0.0);
+	vec3 sz = vec3(0.0, 0.0, sign(n.z));
+	vec3 nx = vec3(0.0, 0.0, 1.0) * tX.x + vec3(0.0, 1.0, 0.0) * tX.y + sx * tX.z;
+	vec3 ny = vec3(1.0, 0.0, 0.0) * tY.x + vec3(0.0, 0.0, 1.0) * tY.y + sy * tY.z;
+	vec3 nz = vec3(1.0, 0.0, 0.0) * tZ.x + vec3(0.0, 1.0, 0.0) * tZ.y + sz * tZ.z;
+	return normalize(bw.x * nx + bw.y * ny + bw.z * nz);
+}
+
+void sample_tri(sampler2D a, sampler2D nm, sampler2D rg, vec3 p, vec3 bw, float sc, float ns,
+		out vec3 alb, out vec3 rgh, out vec3 tX, out vec3 tY, out vec3 tZ) {
+	vec2 uX = tri_uv(p, 0, sc);
+	vec2 uY = tri_uv(p, 1, sc);
+	vec2 uZ = tri_uv(p, 2, sc);
+	alb = bw.x * texture(a, uX).rgb + bw.y * texture(a, uY).rgb + bw.z * texture(a, uZ).rgb;
+	rgh = bw.x * texture(rg, uX).rgb + bw.y * texture(rg, uY).rgb + bw.z * texture(rg, uZ).rgb;
+	tX = texture(nm, uX).xyz * 2.0 - 1.0;
+	tY = texture(nm, uY).xyz * 2.0 - 1.0;
+	tZ = texture(nm, uZ).xyz * 2.0 - 1.0;
+	tX.xy *= ns;
+	tY.xy *= ns;
+	tZ.xy *= ns;
+}
+
+void fragment() {
+	vec3 n = normalize(wnrm);
+	bool roof = roof_mode && n.y > 0.55;
+	vec3 bw = pow(abs(n), vec3(5.0));
+	bw /= max(bw.x + bw.y + bw.z, 0.0001);
+	vec3 alb;
+	vec3 rgh;
+	vec3 tX;
+	vec3 tY;
+	vec3 tZ;
+	if (roof) {
+		sample_tri(roof_albedo_tex, roof_normal_tex, roof_rough_tex, wpos, bw, roof_scale, normal_strength, alb, rgh, tX, tY, tZ);
+	} else {
+		sample_tri(albedo_tex, normal_tex, rough_tex, wpos, bw, tex_scale, normal_strength, alb, rgh, tX, tY, tZ);
+	}
+	vec3 wn = tri_world_normal(n, tX, tY, tZ, bw);
+	NORMAL = normalize((VIEW_MATRIX * vec4(wn, 0.0)).xyz);
+
+	vec3 base = alb * tint * vcol;
+	float rough = clamp(rgh.r * rough_scale, rough_min, 1.0);
+	float ao = mix(1.0, clamp(rgh.g * 1.15, 0.0, 1.0), ao_strength);
+	// Wetness: darker, glossier, and puddles on flat faces with the planar reflection.
+	float wet = clamp(wetness + (roof ? 0.35 : 0.0), 0.0, 1.0);
+	float pud = puddle_amount * smoothstep(0.50, 0.30, rgh.b) * smoothstep(0.86, 0.98, n.y);
+	base *= mix(1.0, 0.60, wet * 0.8 + pud * 0.4);
+	rough = mix(rough, 0.12, wet * 0.45);
+	rough = mix(rough, 0.03, pud);
+	vec3 col = base;
+	if (pud > 0.001 && refl_strength > 0.001 && CAMERA_POSITION_WORLD.y > refl_plane_y) {
+		vec4 cp = refl_matrix * vec4(wpos, 1.0);
+		vec2 ruv = cp.xy / max(cp.w, 0.0001) * 0.5 + 0.5;
+		if (cp.w > 0.0 && ruv.x > 0.001 && ruv.x < 0.999 && ruv.y > 0.001 && ruv.y < 0.999) {
+			vec3 rc = texture(refl_tex, ruv).rgb * refl_gain;
+			float fres = pow(1.0 - clamp(dot(normalize(CAMERA_POSITION_WORLD - wpos), wn), 0.0, 1.0), 3.0);
+			col = mix(col, rc, clamp(pud * (0.35 + 0.6 * fres) * refl_strength, 0.0, 0.92));
+			rough = mix(rough, 0.02, pud * 0.8);
+		}
+	}
+	if (CAMERA_POSITION_WORLD.y < refl_plane_y && wpos.y < refl_plane_y) {
+		discard;
+	}
+	ALBEDO = col;
+	ROUGHNESS = rough;
+	METALLIC = metallic;
+	SPECULAR = specular;
+	AO = ao;
+	AO_LIGHT_AFFECT = 0.15;
+}

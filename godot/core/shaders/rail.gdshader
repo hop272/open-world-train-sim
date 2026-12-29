@@ -1,0 +1,56 @@
+shader_type spatial;
+render_mode diffuse_burley, specular_schlick_ggx;
+// Rails: the head (up-facing top face) is polished, wet-looking steel with a
+// low roughness from a scratch map; the web, foot and sides are rough rust.
+global uniform float refl_plane_y;
+
+uniform sampler2D steel_albedo : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D steel_normal : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D steel_rough : filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D rust_albedo : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D rust_normal : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D rust_rough : filter_linear_mipmap_anisotropic, repeat_enable;
+uniform float wetness = 0.0;
+uniform float head_rough_min = 0.05;
+uniform float head_rough_max = 0.26;
+
+varying vec3 wpos;
+varying vec3 wnrm;
+
+void vertex() {
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wnrm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+}
+
+void fragment() {
+	vec3 n = normalize(wnrm);
+	float head = smoothstep(0.80, 0.95, n.y);
+	// along-track coordinate from the mesh UV (arc / 2 m) and world height
+	vec2 us = vec2(wpos.x + wpos.z, wpos.y * 3.0 + UV.y * 0.35) * 0.9;
+	vec2 ur = vec2(UV.y * 0.7, wpos.y * 2.2 + (wpos.x + wpos.z) * 0.35);
+	vec3 sa = texture(steel_albedo, us).rgb;
+	vec3 sr = texture(steel_rough, us).rgb;
+	vec3 sn = texture(steel_normal, us).xyz * 2.0 - 1.0;
+	vec3 ra = texture(rust_albedo, ur).rgb;
+	vec3 rr = texture(rust_rough, ur).rgb;
+	vec3 rn = texture(rust_normal, ur).xyz * 2.0 - 1.0;
+	vec3 t = normalize(cross(vec3(0.0, 1.0, 0.0), n) + vec3(0.0001, 0.0, 0.0));
+	vec3 b = cross(n, t);
+	vec3 nm = mix(rn, sn, head);
+	vec3 wn = normalize(n + (t * nm.x + b * nm.y) * 0.55);
+	NORMAL = normalize((VIEW_MATRIX * vec4(wn, 0.0)).xyz);
+	float hr = clamp(mix(head_rough_max, head_rough_min, sr.r), head_rough_min, head_rough_max);
+	hr = mix(hr, 0.035, wetness * 0.85);
+	float rr2 = clamp(rr.r, 0.45, 1.0);
+	vec3 alb = mix(ra * vec3(0.85, 0.72, 0.62), sa, head);
+	alb *= mix(1.0, 0.78, wetness * head);
+	if (CAMERA_POSITION_WORLD.y < refl_plane_y && wpos.y < refl_plane_y) {
+		discard;
+	}
+	ALBEDO = alb;
+	ROUGHNESS = mix(rr2, hr, head);
+	METALLIC = mix(0.15, 0.95, head);
+	SPECULAR = mix(0.35, 0.85, head);
+	AO = clamp(mix(rr.g, sr.g, head), 0.0, 1.0);
+	AO_LIGHT_AFFECT = 0.1;
+}
