@@ -1,4 +1,7 @@
 // GDExtension wrapper around the pure C++ Open World core.
+// Streaming version: the core builds tiles; worker threads prepare tile
+// geometry off the main thread and the main thread integrates finished tiles
+// under a small time budget, then unloads tiles far behind the train.
 #include "ow_core.hpp"
 #include "ow_lineside.hpp"
 
@@ -22,8 +25,22 @@
 #include <godot_cpp/variant/string_name.hpp>
 #include <godot_cpp/variant/vector3.hpp>
 
+#include <unistd.h>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <deque>
+#include <fstream>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
+#include <utility>
+#include <vector>
 
 using namespace godot;
 
@@ -41,14 +58,12 @@ Ref<ArrayMesh> make_mesh(const ow::MeshBuf &b) {
     norms.resize((int64_t)(b.nrm.size() / 3));
     uvs.resize((int64_t)(b.uv.size() / 2));
     idx.resize((int64_t)b.idx.size());
-    Vector3 *vp = verts.ptrw();
-    for (size_t i = 0; i + 2 < b.pos.size(); i += 3) vp[i / 3] = Vector3(b.pos[i], b.pos[i + 1], b.pos[i + 2]);
-    Vector3 *np = norms.ptrw();
-    for (size_t i = 0; i + 2 < b.nrm.size(); i += 3) np[i / 3] = Vector3(b.nrm[i], b.nrm[i + 1], b.nrm[i + 2]);
-    Vector2 *up = uvs.ptrw();
-    for (size_t i = 0; i + 1 < b.uv.size(); i += 2) up[i / 2] = Vector2(b.uv[i], b.uv[i + 1]);
-    int32_t *ip = idx.ptrw();
-    for (size_t i = 0; i < b.idx.size(); ++i) ip[i] = (int32_t)b.idx[i];
+    static_assert(sizeof(Vector3) == 3 * sizeof(float), "Vector3 must be 3 floats");
+    static_assert(sizeof(Vector2) == 2 * sizeof(float), "Vector2 must be 2 floats");
+    if (!b.pos.empty()) memcpy(verts.ptrw(), b.pos.data(), b.pos.size() * sizeof(float));
+    if (!b.nrm.empty()) memcpy(norms.ptrw(), b.nrm.data(), b.nrm.size() * sizeof(float));
+    if (!b.uv.empty()) memcpy(uvs.ptrw(), b.uv.data(), b.uv.size() * sizeof(float));
+    if (!b.idx.empty()) memcpy(idx.ptrw(), b.idx.data(), b.idx.size() * sizeof(uint32_t));
     Array arrays;
     arrays.resize(Mesh::ARRAY_MAX);
     arrays[Mesh::ARRAY_VERTEX] = verts;
@@ -73,22 +88,24 @@ Ref<ArrayMesh> make_col_mesh(const owx::MeshData &b) {
     norms.resize(n);
     cols.resize(n);
     idx.resize((int64_t)b.idx.size());
-    Vector3 *vp = verts.ptrw();
-    Vector3 *np = norms.ptrw();
+    static_assert(sizeof(Vector3) == 3 * sizeof(float), "Vector3 must be 3 floats");
+    if (!b.pos.empty()) memcpy(verts.ptrw(), b.pos.data(), b.pos.size() * sizeof(float));
     Color *cp = cols.ptrw();
+    const bool has_nrm = (int64_t)b.nrm.size() >= n * 3;
+    const bool has_col = (int64_t)b.col.size() >= n * 3;
+    if (has_nrm) {
+        memcpy(norms.ptrw(), b.nrm.data(), b.nrm.size() * sizeof(float));
+    } else {
+        Vector3 *np = norms.ptrw();
+        for (int64_t i = 0; i < n; ++i) np[i] = Vector3(0, 1, 0);
+    }
     for (int64_t i = 0; i < n; ++i) {
-        vp[i] = Vector3(b.pos[i * 3], b.pos[i * 3 + 1], b.pos[i * 3 + 2]);
-        float nx = i * 3 + 2 < (int64_t)b.nrm.size() ? b.nrm[i * 3] : 0.0f;
-        float ny = i * 3 + 2 < (int64_t)b.nrm.size() ? b.nrm[i * 3 + 1] : 1.0f;
-        float nz = i * 3 + 2 < (int64_t)b.nrm.size() ? b.nrm[i * 3 + 2] : 0.0f;
-        np[i] = Vector3(nx, ny, nz);
-        float r = i * 3 + 2 < (int64_t)b.col.size() ? b.col[i * 3] : 0.6f;
-        float g = i * 3 + 2 < (int64_t)b.col.size() ? b.col[i * 3 + 1] : 0.6f;
-        float bl = i * 3 + 2 < (int64_t)b.col.size() ? b.col[i * 3 + 2] : 0.6f;
+        float r = has_col ? b.col[i * 3] : 0.6f;
+        float g = has_col ? b.col[i * 3 + 1] : 0.6f;
+        float bl = has_col ? b.col[i * 3 + 2] : 0.6f;
         cp[i] = Color(r, g, bl, 1.0f);
     }
-    int32_t *ip = idx.ptrw();
-    for (size_t i = 0; i < b.idx.size(); ++i) ip[i] = (int32_t)b.idx[i];
+    if (!b.idx.empty()) memcpy(idx.ptrw(), b.idx.data(), b.idx.size() * sizeof(uint32_t));
     Array arrays;
     arrays.resize(Mesh::ARRAY_MAX);
     arrays[Mesh::ARRAY_VERTEX] = verts;
@@ -111,18 +128,39 @@ Ref<StandardMaterial3D> default_col_material(const std::string &name) {
     return m;
 }
 
+bool is_lineside_key(const std::string &k) {
+    return k == "road" || k == "ramp" || k == "deck" || k == "platform" ||
+           k == "safety" || k == "board" || k == "bridge" || k == "subway";
+}
+
+double now_ms() {
+    using namespace std::chrono;
+    return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
+}
+
 } // namespace
 
 class OWWorld : public Node3D {
     GDCLASS(OWWorld, Node3D)
 public:
     OWWorld() = default;
-    ~OWWorld() override { release_children(false); }
+    ~OWWorld() override { shutdown(false); }
 
-    void set_material(const String &name, const Ref<Material> &mat) { materials_[std::string(name.utf8().get_data())] = mat; }
+    void set_material(const String &name, const Ref<Material> &mat) {
+        std::string key(name.utf8().get_data());
+        materials_[key] = mat;
+        auto it = mat_nodes_.find(key);
+        if (it != mat_nodes_.end()) {
+            for (MeshInstance3D *mi : it->second) {
+                if (!mi) continue;
+                if (mat.is_valid()) mi->set_material_override(mat);
+                else if (is_lineside_key(key)) mi->set_material_override(default_material(key));
+            }
+        }
+    }
 
     bool build(const String &cache_dir, const String &area, double lat, double lon, double heading_deg, const Dictionary &opts) {
-        release_children(true);
+        shutdown(true);
         ow::WorldConfig cfg;
         cfg.cache_dir = cache_dir.utf8().get_data();
         cfg.area = area.utf8().get_data();
@@ -141,28 +179,45 @@ public:
         read_opt(opts, "side_slope", cfg.side_slope);
         read_opt(opts, "slope_width_cap", cfg.slope_width_cap);
         read_opt(opts, "underside_below", cfg.underside_below);
-        if (!world_.load_and_build(cfg)) {
+        read_opt(opts, "tile_len", cfg.tile_len);
+        read_opt(opts, "stream_behind", behind_);
+        read_opt(opts, "stream_ahead", ahead_);
+        read_opt(opts, "stream_hysteresis", hyst_);
+        read_opt(opts, "stream_budget_ms", budget_ms_);
+        if (opts.has("stream_workers")) {
+            int w = (int)(double)opts["stream_workers"];
+            worker_count_ = std::max(0, std::min(8, w));
+        }
+        if (!world_.prepare_stream(cfg)) {
             error_ = String(world_.error.c_str());
             return false;
         }
-        add_mesh("Ground", world_.ground, "ground");
-        add_mesh("GroundShell", world_.ground_shell, "ground");
-        add_mesh("Ballast", world_.ballast, "ballast");
-        add_mesh("Sleepers", world_.sleepers, "sleeper");
-        add_mesh("Rails", world_.rails, "rail");
-        add_mesh("Steel", world_.steel, "steel");
-        add_mesh("Buffers", world_.buffers, "buffer");
-        // Lineside: level crossings and stations from the lineside builder.
-        add_col_mesh("RoadApproaches", world_.road, "road");
-        add_col_mesh("RoadRamps", world_.ramp, "ramp");
-        add_col_mesh("CrossingDecks", world_.deck, "deck");
-        add_col_mesh("Platforms", world_.platform, "platform");
-        add_col_mesh("SafetyLines", world_.safety, "safety");
-        add_col_mesh("StationBoards", world_.board, "board");
-        add_col_mesh("Footbridges", world_.bridge, "bridge");
-        add_col_mesh("Subways", world_.subway, "subway");
-        for (const owx::Board &b : world_.boards) add_board_label(b);
+        const int nt = world_.tile_count();
+        slots_.assign((size_t)nt, TileSlot());
+        for (int i = 0; i < nt; ++i) slots_[i].index = i;
+        stop_ = false;
+        workers_.clear();
+        for (int i = 0; i < worker_count_; ++i) workers_.emplace_back([this] { worker_loop(); });
         built_ = true;
+        tiles_built_total_ = 0;
+        tiles_unloaded_total_ = 0;
+        updates_ = 0;
+        max_update_ms_ = 0.0;
+        max_integrate_ms_ = 0.0;
+        last_update_ms_ = 0.0;
+        last_integrate_ms_ = 0.0;
+        peak_loaded_bytes_ = 0;
+        // Initial window around the train start (session front ~ route start + 250 m).
+        double s_init = route_first_s() + 250.0;
+        double t_init = now_ms();
+        update_stream(s_init, true);
+        initial_load_ms_ = now_ms() - t_init;
+        // The startup load is not a frame: per-frame timings start clean.
+        last_update_ms_ = 0.0;
+        max_update_ms_ = 0.0;
+        last_integrate_ms_ = 0.0;
+        max_integrate_ms_ = 0.0;
+        updates_ = 0;
         return true;
     }
 
@@ -226,12 +281,12 @@ public:
         d["track_tris"] = s.track_tris; d["dem_min"] = s.dem_min; d["dem_max"] = s.dem_max;
         d["rails_min"] = s.rails_min; d["rails_max"] = s.rails_max;
         d["cut_max"] = s.cut_max; d["fill_max"] = s.fill_max;
-        d["ground_verts"] = (int)world_.ground.vert_count();
-        d["ballast_tris"] = (int)world_.ballast.tri_count();
-        d["sleeper_tris"] = (int)world_.sleepers.tri_count();
-        d["rail_tris"] = (int)world_.rails.tri_count();
-        d["steel_tris"] = (int)world_.steel.tri_count();
-        d["buffer_tris"] = (int)world_.buffers.tri_count();
+        d["ground_verts"] = (int)s.ground_verts;
+        d["ballast_tris"] = (int)s.ballast_tris;
+        d["sleeper_tris"] = (int)s.sleeper_tris;
+        d["rail_tris"] = (int)s.rail_tris;
+        d["steel_tris"] = (int)s.steel_tris;
+        d["buffer_tris"] = (int)s.buffer_tris;
         d["crossings"] = s.crossings; d["stations"] = s.stations; d["platforms"] = s.platforms;
         d["station_boards"] = s.station_boards; d["footbridges"] = s.footbridges;
         d["subways"] = s.subways; d["crossing_tracks_max"] = s.crossing_tracks_max;
@@ -254,8 +309,6 @@ public:
     double route_first_s() const { return world_.route.empty() ? 0.0 : world_.route.front().s; }
     double route_last_s() const { return world_.route.empty() ? 0.0 : world_.route.back().s; }
 
-    // Rail-top polyline along the whole drivable route (from route_first_s to
-    // route_last_s). s in TrainPath = world s - route_first_s().
     PackedVector3Array route_polyline(double step, double lateral, double above_rail) const {
         PackedVector3Array out;
         if (world_.route.empty()) return out;
@@ -266,6 +319,264 @@ public:
             out.push_back(Vector3((float)p.x, (float)p.y, (float)p.z));
         }
         return out;
+    }
+
+    // ---- streaming API ------------------------------------------------------
+    int tile_count() const { return world_.tile_count(); }
+    double tile_len() const { return world_.tile_len(); }
+    double tile_start() const { return world_.tile_start(); }
+    int tile_of_s(double s) const { return world_.tile_of_s(s); }
+
+    // Tell the world where the train is (world route s). flush=true loads the
+    // whole window synchronously (used for the start and for teleports);
+    // flush=false is the normal per-frame call: queue missing tiles for the
+    // worker threads, integrate finished tiles under the frame budget and
+    // unload tiles far behind.
+    void update_stream(double s, bool flush = false) {
+        if (!built_) return;
+        const double t0 = now_ms();
+        const double S0 = world_.tile_start();
+        const double L = world_.tile_len() > 1.0 ? world_.tile_len() : 500.0;
+        const int nt = world_.tile_count();
+        if (nt <= 0) return;
+        auto tile_at = [&](double x) {
+            int k = (int)std::floor((x - S0) / L);
+            if (k < 0) k = 0;
+            if (k >= nt) k = nt - 1;
+            return k;
+        };
+        last_s_ = s;
+        const int cur = tile_at(s);
+        const int want_first = tile_at(s - behind_);
+        const int want_last = tile_at(s + ahead_);
+        const int keep_first = tile_at(s - behind_ - hyst_);
+        const int keep_last = tile_at(s + ahead_ + hyst_);
+        window_first_ = want_first;
+        window_last_ = want_last;
+
+        // Priority: current tile, then ahead in order, then behind in order.
+        std::vector<int> order;
+        order.reserve((size_t)nt);
+        order.push_back(cur);
+        for (int k = cur + 1; k <= want_last; ++k) order.push_back(k);
+        for (int k = cur - 1; k >= want_first; --k) order.push_back(k);
+
+        if (flush) {
+            {
+                std::unique_lock<std::mutex> lk(mu_);
+                for (int k : queue_)
+                    if (slots_[k].state == 1) slots_[k].state = 0;
+                queue_.clear();
+                cv_done_.wait(lk, [&] {
+                    for (const TileSlot &sl : slots_) if (sl.state == 2) return false;
+                    return true;
+                });
+            }
+            for (int k : order) {
+                int st = slot_state(k);
+                if (st == 4) continue;
+                if (st == 0) {
+                    std::shared_ptr<ow::TileGeom> g = std::make_shared<ow::TileGeom>();
+                    double a0 = now_ms();
+                    world_.build_tile_geom(k, *g);
+                    double ms = now_ms() - a0;
+                    int bytes = g->size_bytes();
+                    {
+                        std::lock_guard<std::mutex> lk(mu_);
+                        slots_[k].geom = g;
+                        slots_[k].bytes = bytes;
+                        slots_[k].build_ms = ms;
+                        slots_[k].state = 3;
+                        tiles_built_total_++;
+                    }
+                    st = 3;
+                }
+                if (st == 3) {
+                    finish_integration(k);
+                } else if (st == 5) {
+                    while (!integrate_step(k)) {}
+                }
+            }
+            // Keep range for flush is the wanted window itself.
+            for (int k = 0; k < nt; ++k) {
+                if (k >= want_first && k <= want_last) continue;
+                int st = slot_state(k);
+                if (st == 4 || st == 3 || st == 1) unload_slot(k);
+            }
+            finish_update(t0);
+            return;
+        }
+
+        // 1. Queue missing wanted tiles (highest priority at the front).
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            for (int k : queue_)
+                if (slots_[k].state == 1 && (k < keep_first || k > keep_last)) slots_[k].state = 0;
+            std::vector<int> missing;
+            for (int k : order)
+                if (slots_[k].state == 0) missing.push_back(k);
+            for (auto it = missing.rbegin(); it != missing.rend(); ++it) {
+                int k = *it;
+                slots_[k].state = 1;
+                queue_.push_front(k);
+            }
+            cv_.notify_all();
+        }
+
+        // 2. Turn ready tile geometry into Godot meshes, a few mesh groups at
+        //    a time under the frame budget. The tile the train is on and the
+        //    next tiles ahead always finish in this frame.
+        const int need_a = tile_at(s + 40.0);
+        const int need_b = tile_at(s + 140.0);
+        for (int k : order) {
+            int st = slot_state(k);
+            if (st != 3 && st != 5) continue;
+            bool must = (k == cur || k == need_a || k == need_b);
+            if (!must && (now_ms() - t0) >= budget_ms_) break;
+            if (st == 3) start_integration(k);
+            double i0 = now_ms();
+            bool done = false;
+            for (;;) {
+                done = integrate_step(k);
+                if (done) break;
+                if (!must && (now_ms() - t0) >= budget_ms_) break;
+            }
+            double dt = now_ms() - i0;
+            last_integrate_ms_ = dt;
+            if (dt > max_integrate_ms_) max_integrate_ms_ = dt;
+            if (!done) break; // budget used: continue this tile on the next frame
+        }
+
+        // 3. The train must never drive off the loaded world: make sure the
+        //    current tile and the next stretch ahead are loaded right now.
+        enforce_loaded(cur);
+        enforce_loaded(need_a);
+        enforce_loaded(need_b);
+
+        // 4. Unload tiles outside the keep window (hysteresis behind/ahead).
+        for (int k = 0; k < nt; ++k) {
+            if (k >= keep_first && k <= keep_last) continue;
+            int st = slot_state(k);
+            if (st == 4 || st == 3 || st == 1) unload_slot(k);
+        }
+        finish_update(t0);
+    }
+
+    // Geometric seam audit at the boundary before tile k (boundary s =
+    // tile_start + k * tile_len). Builds both tiles from the core and counts
+    // vertices that both tiles share at exactly the same position. A shared
+    // ground row is always present; a shared ballast and rail ring is present
+    // where a track crosses the boundary. If the tiles match, max_error_m is 0
+    // and there is no gap or doubled geometry at the join.
+    Dictionary seam_check(int k) const {
+        Dictionary d;
+        if (!built_ || k < 1 || k >= world_.tile_count()) return d;
+        ow::TileGeom lo, hi;
+        world_.build_tile_geom(k - 1, lo);
+        world_.build_tile_geom(k, hi);
+        auto shared = [](const std::vector<float> &a, const std::vector<float> &b, double &max_err) {
+            using Key = std::array<long long, 3>;
+            std::map<Key, std::array<double, 3>> ma;
+            for (size_t i = 0; i + 2 < a.size(); i += 3) {
+                Key key{(long long)std::llround(a[i] * 10000.0), (long long)std::llround(a[i + 1] * 10000.0),
+                        (long long)std::llround(a[i + 2] * 10000.0)};
+                ma[key] = {a[i], a[i + 1], a[i + 2]};
+            }
+            int n = 0;
+            max_err = 0.0;
+            for (size_t i = 0; i + 2 < b.size(); i += 3) {
+                Key key{(long long)std::llround(b[i] * 10000.0), (long long)std::llround(b[i + 1] * 10000.0),
+                        (long long)std::llround(b[i + 2] * 10000.0)};
+                auto it = ma.find(key);
+                if (it == ma.end()) continue;
+                n++;
+                double e = std::max({std::fabs(it->second[0] - b[i]), std::fabs(it->second[1] - b[i + 1]),
+                                     std::fabs(it->second[2] - b[i + 2])});
+                if (e > max_err) max_err = e;
+            }
+            return n;
+        };
+        double eg = 0, eb = 0, er = 0, es = 0;
+        const int gs = shared(lo.ground.pos, hi.ground.pos, eg);
+        const int bs = shared(lo.ballast.pos, hi.ballast.pos, eb);
+        const int rs = shared(lo.rails.pos, hi.rails.pos, er);
+        const int ss = shared(lo.sleepers.pos, hi.sleepers.pos, es);
+        const double max_err = std::max(std::max(eg, eb), std::max(er, es));
+        d["boundary_s"] = world_.tile_start() + k * world_.tile_len();
+        d["tile_lo"] = k - 1;
+        d["tile_hi"] = k;
+        d["ground_shared"] = gs;
+        d["ballast_shared"] = bs;
+        d["rails_shared"] = rs;
+        d["sleepers_shared"] = ss;
+        d["track_crosses"] = (bs > 0 || rs > 0);
+        d["max_error_m"] = max_err;
+        d["ok"] = (gs > 0 && max_err < 1e-5);
+        return d;
+    }
+
+    Dictionary stream_stats() const {
+        Dictionary d;
+        Array loaded, queued, building, ready, integrating, tiles;
+        long long loaded_bytes = 0;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            const double S0 = world_.tile_start();
+            const double L = world_.tile_len();
+            for (int k = 0; k < (int)slots_.size(); ++k) {
+                const TileSlot &sl = slots_[k];
+                int st = sl.state;
+                if (st == 0) continue;
+                if (st == 4) { loaded.append(k); loaded_bytes += sl.bytes; }
+                else if (st == 1) queued.append(k);
+                else if (st == 2) { building.append(k); queued.append(k); }
+                else if (st == 3) { ready.append(k); queued.append(k); }
+                else if (st == 5) integrating.append(k);
+                Dictionary o;
+                o["index"] = k;
+                o["s0"] = S0 + k * L;
+                o["s1"] = S0 + (k + 1) * L;
+                o["state"] = state_name(st);
+                o["bytes"] = sl.bytes;
+                o["build_ms"] = sl.build_ms;
+                tiles.append(o);
+            }
+        }
+        d["s"] = last_s_;
+        d["tile_len"] = world_.tile_len();
+        d["tile_start"] = world_.tile_start();
+        d["tile_count"] = world_.tile_count();
+        d["window_first"] = window_first_;
+        d["window_last"] = window_last_;
+        d["behind"] = behind_;
+        d["ahead"] = ahead_;
+        d["hysteresis"] = hyst_;
+        d["budget_ms"] = budget_ms_;
+        d["worker_threads"] = worker_count_;
+        d["tiles_loaded"] = loaded;
+        d["tiles_queued"] = queued;
+        d["tiles_building"] = building;
+        d["tiles_ready"] = ready;
+        d["tiles_integrating"] = integrating;
+        d["integrating_count"] = (int)integrating.size();
+        d["loaded_count"] = (int)loaded.size();
+        d["queued_count"] = (int)queued.size();
+        d["building_count"] = (int)building.size();
+        d["ready_count"] = (int)ready.size();
+        d["loaded_bytes"] = (double)loaded_bytes;
+        d["loaded_mb"] = (double)loaded_bytes / (1024.0 * 1024.0);
+        d["peak_loaded_mb"] = (double)peak_loaded_bytes_ / (1024.0 * 1024.0);
+        d["rss_mb"] = rss_mb();
+        d["tiles_built_total"] = (int64_t)tiles_built_total_;
+        d["tiles_unloaded_total"] = (int64_t)tiles_unloaded_total_;
+        d["updates"] = (int64_t)updates_;
+        d["last_update_ms"] = last_update_ms_;
+        d["max_update_ms"] = max_update_ms_;
+        d["last_integrate_ms"] = last_integrate_ms_;
+        d["max_integrate_ms"] = max_integrate_ms_;
+        d["initial_load_ms"] = initial_load_ms_;
+        d["tile_info"] = tiles;
+        return d;
     }
 
 protected:
@@ -285,43 +596,149 @@ protected:
         ClassDB::bind_method(D_METHOD("route_first_s"), &OWWorld::route_first_s);
         ClassDB::bind_method(D_METHOD("route_last_s"), &OWWorld::route_last_s);
         ClassDB::bind_method(D_METHOD("route_polyline", "step", "lateral", "above_rail"), &OWWorld::route_polyline);
+        ClassDB::bind_method(D_METHOD("update_stream", "s", "flush"), &OWWorld::update_stream, DEFVAL(false));
+        ClassDB::bind_method(D_METHOD("stream_stats"), &OWWorld::stream_stats);
+        ClassDB::bind_method(D_METHOD("seam_check", "tile"), &OWWorld::seam_check);
+        ClassDB::bind_method(D_METHOD("tile_count"), &OWWorld::tile_count);
+        ClassDB::bind_method(D_METHOD("tile_len"), &OWWorld::tile_len);
+        ClassDB::bind_method(D_METHOD("tile_start"), &OWWorld::tile_start);
+        ClassDB::bind_method(D_METHOD("tile_of_s", "s"), &OWWorld::tile_of_s);
     }
 
 private:
+    struct TileSlot {
+        int index = -1;
+        // 0 empty, 1 queued, 2 building, 3 ready (geometry built, not yet a mesh),
+        // 4 loaded, 5 integrating (mesh creation spread over frames under budget)
+        int state = 0;
+        std::shared_ptr<ow::TileGeom> geom;
+        Node3D *node = nullptr;
+        std::vector<std::pair<MeshInstance3D *, std::string>> instances;
+        int bytes = 0;
+        double build_ms = 0.0;
+        int stage = 0;
+    };
+
+    static const char *state_name(int st) {
+        switch (st) {
+            case 1: return "queued";
+            case 2: return "building";
+            case 3: return "ready";
+            case 4: return "loaded";
+            case 5: return "integrating";
+            default: return "empty";
+        }
+    }
+
     static void read_opt(const Dictionary &d, const char *key, double &out) {
         if (d.has(key)) out = (double)d[key];
     }
 
-    void add_mesh(const char *name, const ow::MeshBuf &buf, const char *mat_name) {
+    double rss_mb() const {
+        std::ifstream f("/proc/self/statm");
+        long long size = 0, resident = 0;
+        if (!(f >> size >> resident)) return 0.0;
+        long page = sysconf(_SC_PAGESIZE);
+        if (page <= 0) page = 4096;
+        return (double)resident * (double)page / (1024.0 * 1024.0);
+    }
+
+    int slot_state(int k) const {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (k < 0 || k >= (int)slots_.size()) return 0;
+        return slots_[k].state;
+    }
+
+    void finish_update(double t0) {
+        double ms = now_ms() - t0;
+        last_update_ms_ = ms;
+        if (ms > max_update_ms_) max_update_ms_ = ms;
+        updates_++;
+    }
+
+    void worker_loop() {
+        for (;;) {
+            int k = -1;
+            {
+                std::unique_lock<std::mutex> lk(mu_);
+                cv_.wait(lk, [this] { return stop_ || !queue_.empty(); });
+                if (stop_) return;
+                bool found = false;
+                while (!queue_.empty()) {
+                    int cand = queue_.front();
+                    queue_.pop_front();
+                    if (cand >= 0 && cand < (int)slots_.size() && slots_[cand].state == 1) {
+                        slots_[cand].state = 2;
+                        k = cand;
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) continue;
+            }
+            std::shared_ptr<ow::TileGeom> g = std::make_shared<ow::TileGeom>();
+            double a0 = now_ms();
+            world_.build_tile_geom(k, *g);
+            double ms = now_ms() - a0;
+            const int bytes = g->size_bytes();
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                if (stop_) return;
+                slots_[k].geom = g;
+                slots_[k].build_ms = ms;
+                slots_[k].bytes = bytes;
+                slots_[k].state = 3;
+                tiles_built_total_++;
+            }
+            cv_done_.notify_all();
+        }
+    }
+
+    Ref<Material> default_material(const std::string &key) {
+        auto it = defaults_.find(key);
+        if (it != defaults_.end()) return it->second;
+        Ref<StandardMaterial3D> m = default_col_material(key);
+        defaults_[key] = m;
+        return m;
+    }
+
+    void apply_material(MeshInstance3D *mi, const std::string &key) {
+        auto it = materials_.find(key);
+        if (it != materials_.end() && it->second.is_valid()) {
+            mi->set_material_override(it->second);
+            return;
+        }
+        if (is_lineside_key(key)) mi->set_material_override(default_material(key));
+    }
+
+    void add_buf_mesh(Node3D *root, TileSlot &sl, const char *node_name, const ow::MeshBuf &buf, const char *mat_key) {
         if (buf.idx.empty()) return;
         Ref<ArrayMesh> mesh = make_mesh(buf);
         MeshInstance3D *mi = memnew(MeshInstance3D);
-        mi->set_name(name);
+        mi->set_name(node_name);
         mi->set_mesh(mesh);
-        auto it = materials_.find(mat_name);
-        if (it != materials_.end() && it->second.is_valid()) mi->set_material_override(it->second);
-        add_child(mi);
-        instances_.push_back(mi);
+        std::string key(mat_key);
+        apply_material(mi, key);
+        root->add_child(mi);
+        sl.instances.push_back({mi, key});
+        mat_nodes_[key].push_back(mi);
     }
 
-    void add_col_mesh(const char *name, const owx::MeshData &buf, const char *mat_name) {
+    void add_col_mesh(Node3D *root, TileSlot &sl, const char *node_name, const owx::MeshData &buf, const char *mat_key) {
         if (buf.idx.empty()) return;
         Ref<ArrayMesh> mesh = make_col_mesh(buf);
         MeshInstance3D *mi = memnew(MeshInstance3D);
-        mi->set_name(name);
+        mi->set_name(node_name);
         mi->set_mesh(mesh);
-        auto it = materials_.find(mat_name);
-        if (it != materials_.end() && it->second.is_valid()) {
-            mi->set_material_override(it->second);
-        } else {
-            mi->set_material_override(default_col_material(mat_name));
-        }
-        add_child(mi);
-        instances_.push_back(mi);
+        std::string key(mat_key);
+        apply_material(mi, key);
+        root->add_child(mi);
+        sl.instances.push_back({mi, key});
+        mat_nodes_[key].push_back(mi);
     }
 
     // One text label on each station name board, on the track side of the panel.
-    void add_board_label(const owx::Board &b) {
+    void add_board_label(Node3D *root, const owx::Board &b) {
         Label3D *lb = memnew(Label3D);
         String nm_utf8 = String::utf8(b.name.c_str());
         lb->set_text(nm_utf8);
@@ -346,33 +763,244 @@ private:
         Vector3 y = f.cross(x).normalized();
         Transform3D t(Basis(x, y, f), Vector3((float)b.x, (float)b.y, (float)b.z) + f * 0.045f);
         lb->set_transform(t);
-        add_child(lb);
-        labels_.push_back(lb);
+        root->add_child(lb);
     }
 
-    void release_children(bool remove) {
-        if (remove && is_inside_tree()) {
-            for (MeshInstance3D *mi : instances_) {
-                if (mi && mi->get_parent() == this) remove_child(mi);
-                if (mi) memdelete(mi);
-            }
-            for (Label3D *lb : labels_) {
-                if (lb && lb->get_parent() == this) remove_child(lb);
-                if (lb) memdelete(lb);
-            }
-            world_ = ow::World();
+    // ---- main-thread tile integration in small stages -----------------------
+    // Each stage makes one Godot mesh (or the station labels) from the tile
+    // geometry. Stages run under the per-frame budget, so a tile never causes
+    // a long frame just because it became ready.
+    void start_integration(int k) {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (k < 0 || k >= (int)slots_.size()) return;
+        if (slots_[k].state == 3) {
+            slots_[k].state = 5;
+            slots_[k].stage = 0;
         }
-        instances_.clear();
-        labels_.clear();
+    }
+
+    // Do one stage of tile k. Returns true when the tile is fully loaded.
+    bool integrate_step(int k) {
+        std::shared_ptr<ow::TileGeom> g;
+        int stage = 0;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            if (k < 0 || k >= (int)slots_.size()) return true;
+            if (slots_[k].state == 4) return true;
+            if (slots_[k].state != 5) return false;
+            g = slots_[k].geom;
+            stage = slots_[k].stage;
+        }
+        TileSlot &sl = slots_[k];
+        if (!g) {
+            std::lock_guard<std::mutex> lk(mu_);
+            sl.state = 0;
+            sl.stage = 0;
+            return true;
+        }
+        if (sl.node == nullptr) {
+            Node3D *root = memnew(Node3D);
+            root->set_name(String("Tile_") + String::num_int64(k));
+            add_child(root);
+            sl.node = root;
+            sl.bytes = g->size_bytes();
+        }
+        Node3D *root = sl.node;
+        switch (stage) {
+            case 0: add_buf_mesh(root, sl, "Ground", g->ground, "ground"); break;
+            case 1: add_buf_mesh(root, sl, "GroundShell", g->ground_shell, "ground"); break;
+            case 2: add_buf_mesh(root, sl, "Ballast", g->ballast, "ballast"); break;
+            case 3: add_buf_mesh(root, sl, "Sleepers", g->sleepers, "sleeper"); break;
+            case 4: add_buf_mesh(root, sl, "Rails", g->rails, "rail"); break;
+            case 5: add_buf_mesh(root, sl, "Steel", g->steel, "steel"); break;
+            case 6: add_buf_mesh(root, sl, "Buffers", g->buffers, "buffer"); break;
+            case 7: add_col_mesh(root, sl, "RoadApproaches", g->road, "road"); break;
+            case 8: add_col_mesh(root, sl, "RoadRamps", g->ramp, "ramp"); break;
+            case 9: add_col_mesh(root, sl, "CrossingDecks", g->deck, "deck"); break;
+            case 10: add_col_mesh(root, sl, "Platforms", g->platform, "platform"); break;
+            case 11: add_col_mesh(root, sl, "SafetyLines", g->safety, "safety"); break;
+            case 12: add_col_mesh(root, sl, "StationBoards", g->board, "board"); break;
+            case 13: add_col_mesh(root, sl, "Footbridges", g->bridge, "bridge"); break;
+            case 14: add_col_mesh(root, sl, "Subways", g->subway, "subway"); break;
+            case 15:
+                for (int bi : g->boards)
+                    if (bi >= 0 && bi < (int)world_.boards.size()) add_board_label(root, world_.boards[bi]);
+                break;
+            default: break;
+        }
+        stage++;
+        if (stage >= 16) {
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                sl.stage = 16;
+                sl.geom.reset();
+                sl.state = 4;
+                loaded_bytes_ += sl.bytes;
+                if (loaded_bytes_ > peak_loaded_bytes_) peak_loaded_bytes_ = loaded_bytes_;
+            }
+            return true;
+        }
+        sl.stage = stage;
+        return false;
+    }
+
+    void finish_integration(int k) {
+        start_integration(k);
+        while (!integrate_step(k)) {}
+    }
+
+    void unload_slot(int k) {
+        if (k < 0 || k >= (int)slots_.size()) return;
+        Node3D *node = nullptr;
+        std::vector<std::pair<MeshInstance3D *, std::string>> inst;
+        int bytes = 0;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            TileSlot &sl = slots_[k];
+            if (sl.state == 2) return; // still building on a worker; unload on a later update
+            if (sl.state == 5) return; // mid integration: unload on a later update
+            if (sl.state == 1) { sl.state = 0; return; }
+            if (sl.state == 3) { sl.geom.reset(); sl.bytes = 0; sl.build_ms = 0; sl.state = 0; return; }
+            if (sl.state != 4) return;
+            node = sl.node;
+            sl.node = nullptr;
+            inst.swap(sl.instances);
+            bytes = sl.bytes;
+            sl.bytes = 0;
+            sl.build_ms = 0;
+            sl.state = 0;
+            tiles_unloaded_total_++;
+        }
+        loaded_bytes_ -= bytes;
+        if (loaded_bytes_ < 0) loaded_bytes_ = 0;
+        for (auto &pr : inst) {
+            auto it = mat_nodes_.find(pr.second);
+            if (it != mat_nodes_.end()) {
+                std::vector<MeshInstance3D *> &v = it->second;
+                v.erase(std::remove(v.begin(), v.end(), pr.first), v.end());
+            }
+        }
+        if (node) {
+            if (node->get_parent() == this) remove_child(node);
+            memdelete(node);
+        }
+    }
+
+    // Block until tile k is loaded (build it here if no worker finished it).
+    void enforce_loaded(int k) {
+        for (;;) {
+            int st;
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                if (k < 0 || k >= (int)slots_.size()) return;
+                st = slots_[k].state;
+                if (st == 1) { slots_[k].state = 0; st = 0; } // worker will skip the stale queue entry
+            }
+            if (st == 4) return;
+            if (st == 3) { finish_integration(k); return; }
+            if (st == 5) { while (!integrate_step(k)) {} return; }
+            if (st == 2) {
+                std::unique_lock<std::mutex> lk(mu_);
+                cv_done_.wait(lk, [&] { return slots_[k].state != 2; });
+                continue;
+            }
+            std::shared_ptr<ow::TileGeom> g = std::make_shared<ow::TileGeom>();
+            double a0 = now_ms();
+            world_.build_tile_geom(k, *g);
+            double ms = now_ms() - a0;
+            int bytes = g->size_bytes();
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                if (slots_[k].state != 0) continue; // someone else started it; re-evaluate
+                slots_[k].geom = g;
+                slots_[k].bytes = bytes;
+                slots_[k].build_ms = ms;
+                slots_[k].state = 3;
+                tiles_built_total_++;
+            }
+            continue;
+        }
+    }
+
+    // Stop the workers and free the stream state. delete_nodes=true is used
+    // when build() rebuilds a world that is still in the scene; the destructor
+    // passes false and lets the Node3D destructor free the tile children.
+    void shutdown(bool delete_nodes) {
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            stop_ = true;
+            cv_.notify_all();
+        }
+        for (std::thread &t : workers_)
+            if (t.joinable()) t.join();
+        workers_.clear();
+        std::vector<Node3D *> nodes;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            queue_.clear();
+            for (TileSlot &sl : slots_) {
+                if (sl.node) {
+                    nodes.push_back(sl.node);
+                    sl.node = nullptr;
+                }
+                sl.instances.clear();
+                sl.geom.reset();
+                sl.stage = 0;
+            }
+            slots_.clear();
+            stop_ = false;
+            tiles_built_total_ = 0;
+            tiles_unloaded_total_ = 0;
+        }
+        if (delete_nodes && is_inside_tree()) {
+            for (Node3D *n : nodes) {
+                if (!n) continue;
+                if (n->get_parent() == this) remove_child(n);
+                memdelete(n);
+            }
+        }
+        mat_nodes_.clear();
+        loaded_bytes_ = 0;
+        peak_loaded_bytes_ = 0;
+        initial_load_ms_ = 0.0;
         built_ = false;
+        world_ = ow::World();
     }
 
     ow::World world_;
-    std::map<std::string, Ref<Material>> materials_;
-    std::vector<MeshInstance3D *> instances_;
-    std::vector<Label3D *> labels_;
-    String error_;
+    mutable std::mutex mu_;
+    std::condition_variable cv_;
+    std::condition_variable cv_done_;
+    std::deque<int> queue_;
+    std::vector<std::thread> workers_;
+    bool stop_ = false;
     bool built_ = false;
+    int worker_count_ = 2;
+    std::vector<TileSlot> slots_;
+
+    std::map<std::string, Ref<Material>> materials_;
+    std::map<std::string, Ref<StandardMaterial3D>> defaults_;
+    std::map<std::string, std::vector<MeshInstance3D *>> mat_nodes_;
+
+    // Streaming window (metres along the route, relative to the train front).
+    double behind_ = 650.0;
+    double ahead_ = 1650.0;
+    double hyst_ = 300.0;
+    double budget_ms_ = 4.0;
+    double last_s_ = 0.0;
+    int window_first_ = 0;
+    int window_last_ = 0;
+    long long loaded_bytes_ = 0;
+    mutable long long peak_loaded_bytes_ = 0;
+    long long tiles_built_total_ = 0;
+    long long tiles_unloaded_total_ = 0;
+    long long updates_ = 0;
+    double last_update_ms_ = 0.0;
+    double max_update_ms_ = 0.0;
+    double last_integrate_ms_ = 0.0;
+    double max_integrate_ms_ = 0.0;
+    double initial_load_ms_ = 0.0;
+    String error_;
 };
 
 void initialize_ow_module(ModuleInitializationLevel p_level) {

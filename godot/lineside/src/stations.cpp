@@ -81,16 +81,33 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
                     LinesideScene& scene, const std::vector<ExtraRail>& extra_rails) {
   if (!line.valid()) return;
 
+  struct Box2 {
+    double x0 = 1e30, x1 = -1e30, n0 = 1e30, n1 = -1e30;
+    void add(const L2& p) {
+      x0 = std::min(x0, p.x); x1 = std::max(x1, p.x);
+      n0 = std::min(n0, p.n); n1 = std::max(n1, p.n);
+    }
+    bool overlaps(const Box2& o, double pad) const {
+      return x0 - pad <= o.x1 && x1 + pad >= o.x0 && n0 - pad <= o.n1 && n1 + pad >= o.n0;
+    }
+  };
   struct RailPoly {
     long long id;
     std::vector<L2> pts;
+    Box2 box;
   };
   std::vector<RailPoly> rails;
   for (auto& w : data.rail_ways) {
     if (w.points.size() < 2) continue;
-    rails.push_back({w.id, to_local_poly(proj, w.points)});
+    RailPoly rp{w.id, to_local_poly(proj, w.points), Box2()};
+    for (auto& p : rp.pts) rp.box.add(p);
+    rails.push_back(std::move(rp));
   }
-  std::vector<std::vector<L2>> road_polys;
+  struct RoadPoly {
+    std::vector<L2> pts;
+    Box2 box;
+  };
+  std::vector<RoadPoly> road_polys;
   std::vector<std::vector<L2>> footway_polys;
   for (auto& r : data.roads) {
     if (r.points.size() < 2) continue;
@@ -98,7 +115,9 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
     if (r.is_footway) {
       if (r.bridge || r.tunnel) footway_polys.push_back(lp);
     } else {
-      road_polys.push_back(lp);
+      RoadPoly rp{lp, Box2()};
+      for (auto& p : lp) rp.box.add(p);
+      road_polys.push_back(std::move(rp));
     }
   }
 
@@ -107,6 +126,7 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
   // every track in the corridor are built at their own rail height and offset.
   struct Carrier {
     std::vector<L2> poly;
+    Box2 box;
     std::unique_ptr<DrivenLine> owned;
     const DrivenLine* line = nullptr;
     std::vector<const std::vector<L2>*> other_rails;  // OSM rails that are not this track
@@ -115,6 +135,7 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
   {
     Carrier c;
     for (auto& p : line.latlons()) c.poly.push_back(to_l2(proj, p));
+    for (auto& p : c.poly) c.box.add(p);
     c.line = &line;
     carriers.push_back(std::move(c));
   }
@@ -122,6 +143,7 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
     if (er.points.size() < 2 || er.rail_y.size() != er.points.size()) continue;
     Carrier c;
     c.poly = to_local_poly(proj, er.points);
+    for (auto& p : c.poly) c.box.add(p);
     std::vector<L2> lp = c.poly;
     std::vector<double> top = er.rail_y;
     auto fn = [lp, top, &proj](LatLon p) -> double {
@@ -146,6 +168,12 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
   }
   for (auto& c : carriers) {
     for (auto& rp : rails) {
+      // Only rail ways within 2.5 m of this carrier can have a point with
+      // |offset| < 2.5; skip the rest without projecting every point.
+      if (!c.box.overlaps(rp.box, 3.0)) {
+        c.other_rails.push_back(&rp.pts);
+        continue;
+      }
       int near = 0, tot = 0;
       for (auto& p : rp.pts) {
         ++tot;
@@ -237,10 +265,27 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
     double s1 = std::clamp(s_max, 0.0, L.length());
     if (s1 - s0 < 4.0) continue;
 
+    // Roads near this platform only: the clearance test points lie within
+    // platform_edge + width (<= 9.6 m) of the carrier between s0 and s1, so a
+    // road whose bounding box is farther away can never fail the 0.45 m test.
+    Box2 plat_box;
+    {
+      double tx = 0, ty = 0;
+      for (double s = s0; s <= s1 + 1e-6; s += 2.0) {
+        LocalPoint c = L.at(s, &tx, &ty);
+        plat_box.add({c.x, c.north});
+      }
+      LocalPoint ce = L.at(s1, &tx, &ty);
+      plat_box.add({ce.x, ce.north});
+    }
+    std::vector<const std::vector<L2>*> near_roads;
+    for (auto& rp : road_polys)
+      if (rp.box.overlaps(plat_box, 12.0)) near_roads.push_back(&rp.pts);
+
     // Shrink width until clear of other tracks, OSM rails and roads.
     double width = mapped_width;
     bool fits = false;
-    for (; width >= opt.platform_min_width_m - 1e-6; width -= 0.25) {
+    for (; width >= opt.platform_min_width_m - 0.25 - 1e-6 && width >= opt.platform_min_width_m - 1e-6; width -= 0.25) {
       bool ok = true;
       for (double s = s0; ok && s <= s1 + 1e-6; s += 2.0) {
         double tx = 0, ty = 0;
@@ -256,8 +301,8 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
             }
           }
           if (!ok) break;
-          for (auto& road : road_polys) {
-            if (dist_point_polyline(p, road) < 0.45) {
+          for (const auto* road : near_roads) {
+            if (dist_point_polyline(p, *road) < 0.45) {
               ok = false;
               break;
             }

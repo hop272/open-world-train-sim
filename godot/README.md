@@ -10,8 +10,9 @@ code, no Rust, no Bevy.
 | Path | Where it comes from | What it is |
 | --- | --- | --- |
 | `project.godot`, `main.tscn`, `core/` | world core (this branch) | Game entry: start menu, `TrackSource.build()` -> `OWWorld` real world, driving session, scene sky/lighting, ground shader, proof-frame mode (`OW_GAME_SHOTS=<dir>`). |
-| `native/` | world core (this branch) | C++ core `ow::World` and GDExtension class `OWWorld`: tracks, turnout joins, buffer stops, ground, and the lineside builder link (crossings, platforms, one name board per station, footbridges). |
+| `native/` | world core (this branch) | C++ core `ow::World` and GDExtension class `OWWorld`: tracks, turnout joins, buffer stops, ground, and the lineside builder link (crossings, platforms, one name board per station, footbridges). The world is built as 500 m tiles; `OWWorld` builds tiles on worker threads and adds them under a per-frame time budget. |
 | `scenarios/*.json` | data | Start points and corridor sizes (`tuebingen`, `stirling`). Place data lives here, not in code. |
+| `stream/` | streaming branch `godot-stream` | Streaming proof run (`OW_STREAM_PROOF=<dir>`): drives the HST 43159 through tile boundaries at Stirling, saves cab/outside/seam frames and prints tile, frame-time, memory and seam-check numbers. |
 | `tools/` | world core | `ow_fetch.py` (OSM + DEM cache), `build_native.sh`, `get_godot_cpp.sh`, `proof_linux.sh` (Xvfb + llvmpipe), `make_textures.py`. |
 | `data/`, `lineside/` | branch `godot-lineside` (copied, not merged) | C++ OSM/DEM readers and crossing/station mesh builders. Linked into `libow_native.so` through `native/src/ow_lineside_bridge.cpp`. |
 | `trains/`, `ui/` | branch `godot-trains` (copied, not merged) | Five trains in C++ (`trains/native/`), cabs, driving physics, HUD, track minimap, start menu with map, train env. |
@@ -73,8 +74,11 @@ produced the same 16 proof frames.
 
 Not ready / not verified: Windows package (untested, no DLLs in the zip); no GPU
 rendering was tested (software Vulkan only); bridges over the line, tunnel portals,
-signals and buildings are not drawn; the corridor is loaded once per start point (no
-streaming while driving yet); footbridge stairs are straight flights with open railings
+signals and buildings are not drawn; the world streams in 500 m tiles around the train
+from the start point's cached OSM and DEM data (no new network fetch while driving);
+each tile is still built from one global route, track and height grid, so tiles ahead
+are queued when the train is about 1650 m away and tiles more than about 950 m behind
+are unloaded; footbridge stairs are straight flights with open railings
 (no lifts, roofs or ramps); the turnout curve is a Hermite fit; the cutting slope is
 plain grass with patches of the ground texture; occasional Godot hang at software-Vulkan
 frame start was seen during proof runs (a retry finished) and was not diagnosed.

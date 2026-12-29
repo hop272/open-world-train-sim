@@ -60,6 +60,8 @@ struct WorldConfig {
     double ballast_bottom_half = 2.45;
     double ballast_depth = 0.67;   // formation is rail top minus this
     double rail_level = -1e9;      // optional fixed rail level for all tracks
+    // Streaming tile length in metres (rounded to a multiple of ground_cell).
+    double tile_len = 500.0;
 };
 
 struct WorldStats {
@@ -78,6 +80,19 @@ struct WorldStats {
     int crossing_tracks_max = 0, crossing_tracks_sum = 0, crossings_joined = 0;
     int station_boards = 0;
     double worst_flush = 0, worst_ramp_grade = 0, lineside_tris = 0;
+    // Whole-corridor mesh totals (same totals the streaming tiles add up to).
+    double ground_verts = 0, ballast_tris = 0, sleeper_tris = 0, rail_tris = 0, steel_tris = 0, buffer_tris = 0;
+};
+
+// Geometry for one streamed tile: all meshes in world metres for the tile's
+// stretch of the route. Each tile is built from the global that prepare_stream()
+// computed, so shared tile edges match exactly.
+struct TileGeom {
+    MeshBuf ground, ground_shell, ballast, sleepers, rails, steel, buffers;
+    owx::MeshData road, ramp, deck, platform, safety, board, bridge, subway;
+    std::vector<int> boards; // indices into World::boards
+    int index = -1;
+    int size_bytes() const;
 };
 
 class World {
@@ -112,6 +127,18 @@ public:
     void build_track();
     void build_lineside();
 
+    // Streaming: prepare_stream() loads the real data once, finds the whole
+    // route and turns the corridor into fixed-length tiles along it. It builds
+    // the global height field and the lineside scene; no per-tile mesh yet.
+    // build_tile_geom(k) then builds one tile's geometry and is safe to call
+    // from worker threads at the same time for different tiles.
+    bool prepare_stream(const WorldConfig &c);
+    int tile_count() const;
+    double tile_len() const;
+    double tile_start() const;
+    int tile_of_s(double s) const;
+    void build_tile_geom(int k, TileGeom &out) const;
+
     // Helpers used by the Godot wrapper for cameras.
     double rail_level_at_s(double s) const;
     bool route_frame(double s, Vec2 &p, Vec2 &dir, Vec2 &lat_dir) const;
@@ -122,6 +149,8 @@ public:
 
     struct Impl;
     Impl *impl_ = nullptr;
+    struct StreamData;
+    StreamData *stream_ = nullptr;
 };
 
 } // namespace ow

@@ -72,6 +72,11 @@ OW_CACHE=/tmp/owcache OW_GAME_SHOTS=/tmp/gameshots \
   bash godot/tools/proof_linux.sh dist/open-world-train-sim-linux/open-world-train-sim
 ```
 
+`OW_STREAM_PROOF=<dir>` runs the streaming proof instead: it drives the HST 43159
+through the tile boundaries at world s = 1120, 1620, 2120 and 2620 at Stirling, saves
+cab, side and seam frames at each boundary and prints tiles loaded, tiles queued, frame
+time, memory and seam-check numbers.
+
 With `OW_GAME_SHOTS=<dir>` the game saves sixteen PNG frames and quits: 01 start menu;
 02/03 HST 43159 chase and side at Stirling; 04 HST at the platform; 05 cab view with HUD
 and minimap at speed; 06/07 cutting cab and chase; 08 cutting outside; 09-11 level
@@ -110,7 +115,9 @@ zip lists the steps to build those DLLs on Windows and finish the package.
 ## Known limits
 
 - Windows package: untested, no DLLs.
-- The world is one corridor per start point (no streaming of new areas while driving).
+- The world streams in 500 m tiles around the train from the start point's cached data;
+  tiles ahead are built on worker threads and tiles far behind are unloaded. It does
+  not fetch new OSM or DEM data from the network while driving.
 - Stations are the platforms of every track in the corridor (Stirling: 8 at their real
   height and length, each at the edge offset of its own track) with safety lines, a
   footbridge (deck, parapets, stairs with open railings) or subway where OSM maps one,
