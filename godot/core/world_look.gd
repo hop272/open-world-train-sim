@@ -44,7 +44,7 @@ static func _specs() -> Dictionary:
 			"layers": [[121, 0.22, "simplex", 3, 0.6, false], [122, 0.06, "simplex", 2, 0.4, false]]},
 		"rust": {"lo": Color(0.12, 0.085, 0.06), "hi": Color(0.36, 0.25, 0.165), "rlo": 0.55, "rhi": 0.94, "nrm": 3.6, "ao": 0.5, "rmode": "inv", "pattern": "",
 			"layers": [[131, 0.09, "simplex", 5, 0.55, false], [132, 0.24, "cell", 1, 0.25, true], [133, 0.2, "simplex", 3, 0.2, false]]},
-		"concrete": {"lo": Color(0.60, 0.60, 0.58), "hi": Color(1.0, 0.99, 0.96), "rlo": 0.62, "rhi": 0.92, "nrm": 2.0, "ao": 0.35, "rmode": "inv", "pattern": "joint",
+		"concrete": {"lo": Color(0.74, 0.74, 0.72), "hi": Color(0.97, 0.96, 0.93), "rlo": 0.62, "rhi": 0.92, "nrm": 1.0, "ao": 0.22, "rmode": "inv", "pattern": "joint",
 			"layers": [[141, 0.14, "simplex", 4, 0.6, false], [142, 0.35, "simplex", 3, 0.4, false]]},
 		"wall": {"lo": Color(0.56, 0.54, 0.51), "hi": Color(1.0, 0.98, 0.95), "rlo": 0.68, "rhi": 0.94, "nrm": 2.6, "ao": 0.45, "rmode": "inv", "pattern": "brick",
 			"layers": [[151, 0.15, "simplex", 4, 0.55, false], [152, 0.4, "simplex", 3, 0.45, false]]},
@@ -58,7 +58,7 @@ static func _specs() -> Dictionary:
 			"layers": [[191, 0.10, "simplex", 4, 0.55, false], [192, 0.26, "cell", 1, 0.25, true], [193, 0.05, "simplex", 3, 0.20, false]]},
 		"soil": {"lo": Color(0.16, 0.12, 0.08), "hi": Color(0.52, 0.42, 0.29), "rlo": 0.86, "rhi": 0.98, "nrm": 2.6, "ao": 0.45, "rmode": "inv", "pattern": "",
 			"layers": [[201, 0.14, "simplex", 4, 0.55, false], [202, 0.32, "simplex", 3, 0.45, false]]},
-		"leaf": {"lo": Color(0.09, 0.13, 0.06), "hi": Color(0.33, 0.42, 0.22), "rlo": 0.62, "rhi": 0.92, "nrm": 3.0, "ao": 0.45, "rmode": "inv", "pattern": "",
+		"leaf": {"lo": Color(0.17, 0.25, 0.12), "hi": Color(0.50, 0.62, 0.32), "rlo": 0.62, "rhi": 0.92, "nrm": 3.0, "ao": 0.45, "rmode": "inv", "pattern": "",
 			"layers": [[211, 0.16, "cell", 1, 0.5, true], [212, 0.3, "simplex", 4, 0.35, false], [213, 0.07, "simplex", 3, 0.15, false]]},
 		"ripple": {"lo": Color(0.1, 0.1, 0.1), "hi": Color(0.9, 0.9, 0.9), "rlo": 0.04, "rhi": 0.30, "nrm": 0.65, "ao": 0.1, "rmode": "inv", "pattern": "",
 			"layers": [[221, 0.055, "simplex", 4, 0.6, false], [222, 0.13, "simplex", 3, 0.4, false]]},
@@ -341,7 +341,7 @@ static func dress_world(w) -> Dictionary:
 	wm.set_shader_parameter("refl_tex", white_tex())
 	wm.set_shader_parameter("refl_matrix", Projection.IDENTITY)
 	wm.set_shader_parameter("refl_strength", 0.0)
-	wm.set_shader_parameter("refl_gain", 1.25)
+	wm.set_shader_parameter("refl_gain", 0.5)
 	w.set_material("sc_water", wm)
 	out["water"] = wm
 	out["refl"].append({"mat": wm, "kind": "water"})
@@ -373,8 +373,8 @@ static func state(hour: float) -> Dictionary:
 		"sun_col": sun_col, "sun_energy": sun_energy,
 		"zenith": zen, "horizon": hor, "fog_col": fog_col,
 		"fog_density": fog_density, "morning": morning,
-		"ambient_col": hor.lerp(zen, 0.25), "ambient_energy": lerpf(0.35, 1.05, day),
-		"fill_col": Color(0.72, 0.82, 1.0), "fill_energy": lerpf(0.10, 0.30, day),
+		"ambient_col": (hor.lerp(zen, 0.25) as Color).lerp(Color(0.60, 0.64, 0.70), 0.55), "ambient_energy": lerpf(0.35, 1.05, day),
+		"fill_col": Color(0.80, 0.86, 1.0), "fill_energy": lerpf(0.10, 0.28, day),
 		"exposure": lerpf(1.45, 0.92, day), "bg_energy": lerpf(1.0, 1.0, day),
 		"cloud_cover": 0.40, "sun_visible": smoothstep(-0.10, 0.02, s),
 	}
@@ -520,7 +520,7 @@ static func install(parent: Node3D, hour: float = 12.0) -> Dictionary:
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.ambient_light_color = st["ambient_col"]
-	env.ambient_light_sky_contribution = 1.0
+	env.ambient_light_sky_contribution = 0.65
 	env.ambient_light_energy = st["ambient_energy"]
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES

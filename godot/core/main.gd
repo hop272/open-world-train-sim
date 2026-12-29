@@ -988,26 +988,35 @@ func _scan_water() -> Dictionary:
 	return best
 
 
-# A visible water vertex near the middle of the water mesh (not hidden under land).
+# A point on open water near the middle of the water mesh: the centroid of a
+# water triangle whose surface stands clear of the terrain (not the bank under
+# the grass). Water vertices sit on the bank outline, so test triangle centres.
 func _water_view_point(mi: MeshInstance3D, centre: Vector3) -> Dictionary:
 	var arrs: Array = mi.mesh.surface_get_arrays(0)
 	if arrs.size() == 0:
 		return {"pos": centre, "ok": false}
 	var verts: PackedVector3Array = arrs[Mesh.ARRAY_VERTEX]
+	var idx: PackedInt32Array = arrs[Mesh.ARRAY_INDEX]
 	var gt: Transform3D = mi.global_transform
 	var best := Vector3.ZERO
-	var best_d := 1e20
+	var best_score := -1e9
 	var found := false
-	var step: int = maxi(1, verts.size() / 3000)
-	for i in range(0, verts.size(), step):
-		var v: Vector3 = gt * verts[i]
-		var gh: float = float(world.ground_height(v.x, v.z))
-		if v.y < gh - 0.12:
+	var nt: int = idx.size() / 3
+	var step: int = maxi(1, nt / 4000)
+	for t in range(0, nt, step):
+		var a: Vector3 = gt * verts[idx[t * 3]]
+		var b: Vector3 = gt * verts[idx[t * 3 + 1]]
+		var c: Vector3 = gt * verts[idx[t * 3 + 2]]
+		var p: Vector3 = (a + b + c) / 3.0
+		var gh: float = float(world.ground_height(p.x, p.z))
+		var clear: float = p.y - gh
+		if clear < 0.05:
 			continue
-		var d: float = Vector2(v.x - centre.x, v.z - centre.z).length()
-		if d < best_d:
-			best_d = d
-			best = v
+		var d: float = Vector2(p.x - centre.x, p.z - centre.z).length()
+		var score: float = minf(clear, 1.0) * 40.0 - d * 0.05
+		if score > best_score:
+			best_score = score
+			best = p
 			found = true
 	return {"pos": best, "ok": found}
 
@@ -1128,6 +1137,9 @@ func _run_look(dir: String) -> void:
 		session.minimap.visible = false
 		_cam(world.rail_point(cut_s + 155.0, -46.0, 8.0), world.rail_point(cut_s + 115.0, 55.0, 15.0), 62.0)
 		await _look_shot(dir, pfx + "09_cutting_outside.png", "cutting_outside", perf_n, perf_all)
+		session.rig.visible = true
+		session.hud.visible = true
+		session.minimap.visible = true
 
 	# 6. Water: stream along the line until a tile with a water area is loaded.
 	if only == "" or only == "water":
@@ -1158,6 +1170,9 @@ func _run_look(dir: String) -> void:
 			var reach: float = clampf(maxf(wsize.x, wsize.z) * 0.05, 10.0, 20.0)
 			var eye: Vector3 = wp + Vector3(reach, 0.0, reach)
 			eye.y = maxf(float(world.ground_height(eye.x, eye.z)), wp.y) + 2.4
+			_cam(eye, wp, 58.0)
+			# Let the water tile load and its shader pipeline finish before the shot.
+			await _frames(8)
 			_cam(eye, wp, 58.0)
 			print("[look] water centre=(%.1f,%.2f,%.1f) size=(%.1f,%.1f,%.1f) area=%.0f visible=%s point=(%.1f,%.2f,%.1f)" % [wc.x, wc.y, wc.z, wsize.x, wsize.y, wsize.z, float(wbest["area"]), str(vp["ok"]), wp.x, wp.y, wp.z])
 			await _look_shot(dir, pfx + "10_water.png", "water", perf_n, perf_all)

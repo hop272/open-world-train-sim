@@ -75,7 +75,9 @@ Ref<ArrayMesh> make_mesh(const ow::MeshBuf &b) {
 }
 
 // Lineside meshes carry a flat vertex colour (road, deck, platform, ...).
-Ref<ArrayMesh> make_col_mesh(const owx::MeshData &b) {
+// face_up: water sheets are flat; turn every triangle to face up (+Y) and keep
+// the vertex normals pointing up, so a single-sided material draws them from above.
+Ref<ArrayMesh> make_col_mesh(const owx::MeshData &b, bool face_up = false) {
     Ref<ArrayMesh> mesh;
     mesh.instantiate();
     if (b.idx.empty()) return mesh;
@@ -106,6 +108,25 @@ Ref<ArrayMesh> make_col_mesh(const owx::MeshData &b) {
         cp[i] = Color(r, g, bl, 1.0f);
     }
     if (!b.idx.empty()) memcpy(idx.ptrw(), b.idx.data(), b.idx.size() * sizeof(uint32_t));
+    if (face_up) {
+        int32_t *ip = idx.ptrw();
+        Vector3 *vp = verts.ptrw();
+        Vector3 *np = norms.ptrw();
+        const int64_t nt = (int64_t)b.idx.size() / 3;
+        for (int64_t t = 0; t < nt; ++t) {
+            int32_t ia = ip[t * 3], ib = ip[t * 3 + 1], ic = ip[t * 3 + 2];
+            if (ia < 0 || ib < 0 || ic < 0 || ia >= n || ib >= n || ic >= n) continue;
+            // Godot front faces are clockwise: seen from above, cross(b-a, c-a) points down.
+            Vector3 fn = (vp[ib] - vp[ia]).cross(vp[ic] - vp[ia]);
+            if (fn.y > 0.0f) {
+                ip[t * 3 + 1] = ic;
+                ip[t * 3 + 2] = ib;
+            }
+        }
+        for (int64_t i = 0; i < n; ++i) {
+            if (np[i].y < 0.0f) np[i] = -np[i];
+        }
+    }
     Array arrays;
     arrays.resize(Mesh::ARRAY_MAX);
     arrays[Mesh::ARRAY_VERTEX] = verts;
@@ -772,11 +793,11 @@ private:
 
     void add_col_mesh(Node3D *root, TileSlot &sl, const char *node_name, const owx::MeshData &buf, const char *mat_key) {
         if (buf.idx.empty()) return;
-        Ref<ArrayMesh> mesh = make_col_mesh(buf);
+        std::string key(mat_key);
+        Ref<ArrayMesh> mesh = make_col_mesh(buf, key == "sc_water");
         MeshInstance3D *mi = memnew(MeshInstance3D);
         mi->set_name(node_name);
         mi->set_mesh(mesh);
-        std::string key(mat_key);
         apply_material(mi, key);
         root->add_child(mi);
         sl.instances.push_back({mi, key});

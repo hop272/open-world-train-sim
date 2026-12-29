@@ -262,6 +262,8 @@ func _update_layers(delta: float) -> void:
 func _water_plane_near(cpos: Vector3) -> float:
 	var best := -1.0e9
 	for n in _water_nodes:
+		if not is_instance_valid(n):
+			continue
 		var mi: MeshInstance3D = n
 		var ab: AABB = mi.get_aabb()
 		var gt: Transform3D = mi.global_transform
