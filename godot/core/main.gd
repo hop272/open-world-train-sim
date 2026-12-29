@@ -33,6 +33,7 @@ var session
 var path
 var world: Node3D
 var menu
+var map_screen
 var store
 var _menu_layer: CanvasLayer
 var _env_done := false
@@ -63,10 +64,6 @@ func _ready() -> void:
 	var look_dir := OS.get_environment("OW_LOOK_SHOTS")
 	if look_dir != "":
 		await _run_look(look_dir)
-		return
-	var map_dir := OS.get_environment("OW_MAP_SHOTS")
-	if map_dir != "":
-		await _run_map_proof(map_dir)
 		return
 	var shots := OS.get_environment("OW_GAME_SHOTS")
 	if shots != "":
@@ -144,7 +141,47 @@ func _open_menu() -> void:
 		menu.back_requested.connect(_on_back_requested)
 		menu.options_changed.connect(_on_options_changed)
 		menu.resume_requested.connect(_on_resume_requested)
+		menu.open_world_requested.connect(_on_open_world)
+		map_screen = load("res://ui/open_world_map.gd").new()
+		_menu_layer.add_child(map_screen)
+		map_screen.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		map_screen.setup(core, store)
+		map_screen.visible = false
+		map_screen.back_requested.connect(_on_map_back)
+		map_screen.start_requested.connect(_on_map_start_requested)
+	if map_screen != null:
+		map_screen.visible = false
+	if menu != null:
+		menu.visible = true
 	_menu_layer.visible = true
+
+
+func _on_open_world() -> void:
+	if _menu_layer == null or map_screen == null:
+		return
+	menu.visible = false
+	map_screen.visible = true
+	_menu_layer.visible = true
+	map_screen.on_shown()
+
+
+func _on_map_back() -> void:
+	if map_screen != null:
+		map_screen.visible = false
+	if menu != null:
+		menu.visible = true
+		menu.queue_redraw()
+	if _menu_layer != null:
+		_menu_layer.visible = true
+
+
+func _on_map_start_requested(point: Dictionary, train_index: int) -> void:
+	if store != null:
+		store.settings["selected_train"] = train_index
+		store.save_settings()
+	var res: Dictionary = _start_drive(point, train_index, {})
+	if map_screen != null:
+		map_screen.on_drive_finished(bool(res.get("ok", false)), str(res.get("note", "")))
 
 
 func _on_options_changed() -> void:
@@ -227,7 +264,7 @@ func _on_start_requested(train_index: int, point_id: String) -> void:
 	_start_drive(point, train_index, {})
 
 
-func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) -> void:
+func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) -> Dictionary:
 	if _menu_layer != null:
 		_menu_layer.visible = false
 	_stop_drive()
@@ -245,7 +282,7 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 		if _menu_layer != null:
 			_menu_layer.visible = true
 		_active_point = {}
-		return
+		return {"ok": false, "note": note}
 	if world != null:
 		_dress_world(world)
 		var st: Dictionary = world.stats()
@@ -281,6 +318,7 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 	_save_session_now()
 	_attach_look(world)
 	print("[game] drive: %s on %s; path %.0f m; real world=%s; camera=%s" % [str(session.info["name"]), str(point.get("name", "")), path.length, str(world != null), session.camera_mode])
+	return {"ok": true, "note": ""}
 
 
 func _find_point(id: String) -> Dictionary:
@@ -407,144 +445,6 @@ func _path_s_near(x: float, z: float) -> float:
 			best = d2
 			bs = path.s_arr[i]
 	return bs
-
-
-# Open World Mode map proof (OW_MAP_SHOTS=<dir>): the start menu, the map
-# open as it opens, the map with the real line shown, after picking a
-# destination on the map, and after START DRIVING: the 3D world and a cab
-# frame a short way along the built line. All with real mouse clicks.
-func _click_at(pos: Vector2) -> void:
-	var mv := InputEventMouseMotion.new()
-	mv.position = pos
-	mv.global_position = pos
-	Input.parse_input_event(mv)
-	await _frames(1)
-	var dn := InputEventMouseButton.new()
-	dn.position = pos
-	dn.global_position = pos
-	dn.button_index = MOUSE_BUTTON_LEFT
-	dn.pressed = true
-	Input.parse_input_event(dn)
-	await _frames(1)
-	var up := InputEventMouseButton.new()
-	up.position = pos
-	up.global_position = pos
-	up.button_index = MOUSE_BUTTON_LEFT
-	up.pressed = false
-	Input.parse_input_event(up)
-	await _frames(1)
-
-
-func _map_button_center(m, id: String) -> Vector2:
-	for b in m._buttons:
-		if str(b["id"]) == id:
-			var r: Rect2 = b["rect"]
-			return r.position + r.size * 0.5
-	return Vector2(-1.0, -1.0)
-
-
-func _run_map_proof(dir: String) -> void:
-	DirAccess.make_dir_recursive_absolute(dir)
-	_ensure_env()
-	_open_menu()
-	await _frames(2)
-	menu.select_train(1)
-	menu.select_point(0)
-	await _frames(2)
-	await _save(dir, "49_start_menu.png")
-	print("[proof] menu before map: train=%d '%s' point='%s' points=%s" % [int(menu.get_selected_train()), str(menu._trains[menu.get_selected_train()].get("name", "")), str(menu.get_selected_point().get("name", "")), str(TrackSource.all_points().map(func(p): return p["id"]))])
-	# Open the map with a real mouse click on the menu's Open World Mode button.
-	var ow_pos := Vector2(-1.0, -1.0)
-	for b in menu._buttons:
-		if str(b["id"]) == "owmode":
-			var orr: Rect2 = b["rect"]
-			ow_pos = orr.position + orr.size * 0.5
-	print("[proof] Open World Mode button click at %s" % str(ow_pos))
-	await _click_at(ow_pos)
-	await _frames(4)
-	await _save(dir, "50_map_open.png")
-	var m = menu._map_screen
-	print("[proof] map open: ways=%d stations=%d places=%d error='%s' zoom=%.2f point='%s'" % [m._data["ways"].size(), m._data["stations"].size(), m._data["places"].size(), str(m._data["error"]), float(m._view["zoom"]), str(menu.get_selected_point().get("name", ""))])
-	if m == null or m._data["ways"].is_empty():
-		print("[proof] FAILED: the Open World map has no real rail data")
-		get_tree().quit(1)
-		return
-	# Click the first shortcut (the real start point of the menu).
-	var sc := _map_button_center(m, "shortcut:0")
-	print("[proof] map shortcut click at %s" % str(sc))
-	await _click_at(sc)
-	await _frames(3)
-	await _save(dir, "51_map_stirling.png")
-	var pl = m._preview.get("plan", {})
-	print("[proof] map shortcut: start='%s' end='%s' preview=%s ways=%d len=%.0f m stations=%s can_drive=%s route_keys=%s data_station_names=%s" % [m._display_name(m._start, ""), m._display_name(m._end, ""), str(m._preview.get("state", "")), int(pl.get("way_count", 0)), float(pl.get("length_m", 0.0)), str(pl.get("stations", [])), str(pl.get("can_drive", false)), str(m._canvas.route_stations.keys()), str(m._data["stations"].map(func(s): return str(s["name"])))])
-	# Click Set end, then click a real station on the map.
-	var se := _map_button_center(m, "setend")
-	await _click_at(se)
-	await _frames(1)
-	var target = null
-	var cur_start := _display_start_name(m)
-	var cur_end := str(m._end.get("name", "")) if m._end != null else ""
-	for s in m._data["stations"]:
-		if str(s["name"]) == cur_start or str(s["name"]) == cur_end:
-			continue
-		var nv: Array = MapData_ref().view_norm_at_lonlat(m._view, float(s["lat"]), float(s["lon"]))
-		if float(nv[0]) > 0.05 and float(nv[0]) < 0.95 and float(nv[1]) > 0.05 and float(nv[1]) < 0.95:
-			target = s
-			break
-	if target == null and not m._data["stations"].is_empty():
-		target = m._data["stations"][0]
-	if target != null:
-		var nv2: Array = MapData_ref().view_norm_at_lonlat(m._view, float(target["lat"]), float(target["lon"]))
-		var pos: Vector2 = m._map_rect.position + Vector2(float(nv2[0]), float(nv2[1])) * m._map_rect.size
-		print("[proof] map destination click at %s for station '%s' (pick='%s')" % [str(pos), str(target["name"]), str(m._pick)])
-		await _click_at(pos)
-		await _frames(3)
-	await _save(dir, "52_map_destination.png")
-	var pl2 = m._preview.get("plan", {})
-	print("[proof] map destination: start='%s' end='%s' pick='%s' preview=%s len=%.0f m stations=%s can_drive=%s menu start='%s' heading='%s'" % [m._display_name(m._start, ""), m._display_name(m._end, ""), str(m._pick), str(m._preview.get("state", "")), float(pl2.get("length_m", 0.0)), str(pl2.get("stations", [])), str(pl2.get("can_drive", false)), str(menu._map_start_name), str(menu._map_heading_name)])
-	# Press START DRIVING: the 3D world must start from the map choice.
-	var map_shortcut_len: float = float(pl.get("length_m", 0.0))
-	var map_route_len: float = float(pl2.get("length_m", 0.0))
-	var sb := _map_button_center(m, "start")
-	print("[proof] map START DRIVING click at %s (can_start=%s)" % [str(sb), str(m._can_start())])
-	await _click_at(sb)
-	await _frames(6)
-	if session == null or world == null or path == null:
-		print("[proof] FAILED: START DRIVING on the map did not open a 3D driving session")
-		get_tree().quit(1)
-		return
-	var wst: Dictionary = world.stats()
-	var world_route_m: float = float(wst.get("routes_last_s", 0.0)) - float(wst.get("routes_first_s", 0.0))
-	print("[proof] map START DRIVING: train=%s number=%s start_point='%s' map_shortcut_route=%.0f m map_route=%.0f m built_path=%.0f m world_route=%.0f m map_minus_built=%.0f m camera=%s" % [str(session.info["name"]), str(session.info["number"]), str(_active_point.get("id", "")), map_shortcut_len, map_route_len, path.length, world_route_m, map_route_len - path.length, session.camera_mode])
-	await _save(dir, "53_start_driving_world.png")
-	# Drive a short way along the built line, then take a cab frame.
-	_freeze()
-	session.set_camera_mode("cab")
-	session.reset_look()
-	session.sim.set_reverser(0)
-	session.sim.set_brake(0)
-	session.sim.set_throttle(5)
-	session.refresh_view()
-	var s_start: float = session.sim.get_s_front()
-	var t_drive := 0.0
-	while t_drive < 25.0 and session.sim.get_s_front() < path.length - 40.0:
-		session.simulate(1.0)
-		t_drive += 1.0
-	session.refresh_view()
-	print("[proof] map START DRIVING drive: throttle 5 for %.0f s: speed %.1f km/h, s %.1f -> %.1f m, driven %.1f m of built path %.0f m; map route %.0f m" % [t_drive, session.sim.speed_kmh(), s_start, session.sim.get_s_front(), session.sim.get_s_front() - s_start, path.length, map_route_len])
-	await _save(dir, "54_map_cab_after_drive.png")
-	print("[proof] done")
-	get_tree().quit(0)
-
-
-func _display_start_name(m) -> String:
-	if m._start == null:
-		return ""
-	return str(m._start.get("name", ""))
-
-
-func MapData_ref():
-	return preload("res://ui/ow_map_data.gd")
 
 
 func _run_proof(dir: String) -> void:

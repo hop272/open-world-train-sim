@@ -15,8 +15,8 @@
 #include <climits>
 #include <cstdlib>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
+#include <dirent.h>
+#include <sys/stat.h>
 #include <limits>
 #include <map>
 #include <set>
@@ -69,17 +69,20 @@ struct Dem {
     int w = 0, h = 0;
     std::vector<float> a;
     bool load(const std::string &path) {
-        std::ifstream f(path, std::ios::binary);
-        if (!f) return false;
+        FILE *fp = std::fopen(path.c_str(), "rb");
+        if (!fp) return false;
         char magic[8];
-        f.read(magic, 8);
-        if (!f || std::memcmp(magic, "OWDEM001", 8) != 0) return false;
-        f.read((char *)&x0, 8); f.read((char *)&y0, 8); f.read((char *)&dx, 8);
-        f.read((char *)&w, 4); f.read((char *)&h, 4); f.read((char *)&dy, 8);
-        if (w <= 0 || h <= 0 || w > 20000 || h > 20000) return false;
+        bool ok = std::fread(magic, 1, 8, fp) == 8 && std::memcmp(magic, "OWDEM001", 8) == 0;
+        if (ok) {
+            ok = std::fread(&x0, 8, 1, fp) == 1 && std::fread(&y0, 8, 1, fp) == 1 &&
+                 std::fread(&dx, 8, 1, fp) == 1 && std::fread(&w, 4, 1, fp) == 1 &&
+                 std::fread(&h, 4, 1, fp) == 1 && std::fread(&dy, 8, 1, fp) == 1;
+        }
+        if (!ok || w <= 0 || h <= 0 || w > 20000 || h > 20000) { std::fclose(fp); return false; }
         a.resize((size_t)w * (size_t)h);
-        f.read((char *)a.data(), (std::streamsize)(a.size() * sizeof(float)));
-        return (bool)f;
+        ok = std::fread(a.data(), sizeof(float), a.size(), fp) == a.size();
+        std::fclose(fp);
+        return ok;
     }
     bool contains(double lat, double lon) const {
         return lon >= x0 && lon <= x0 + dx * w && lat <= y0 && lat >= y0 - dy * h;
@@ -388,17 +391,34 @@ struct World::Impl {
 
 // ---------------------------------------------------------------- loading
 
+// Read a whole file with C stdio. Godot 4.8 links its own static libstdc++,
+// so C++ iostream objects (ifstream/ostringstream) must not cross the
+// extension boundary: their locale state is split between two libraries.
+static bool read_text_file(const std::string &path, std::string &out) {
+    FILE *fp = std::fopen(path.c_str(), "rb");
+    if (!fp) return false;
+    out.clear();
+    char buf[65536];
+    size_t n;
+    while ((n = std::fread(buf, 1, sizeof(buf), fp)) > 0) out.append(buf, n);
+    bool ok = !std::ferror(fp);
+    std::fclose(fp);
+    return ok;
+}
+
 static bool load_dems(World::Impl &I, const WorldConfig &cfg) {
-    namespace fs = std::filesystem;
-    std::error_code ec;
-    for (const auto &de : fs::directory_iterator(cfg.cache_dir, ec)) {
-        if (ec) break;
-        if (!de.is_regular_file()) continue;
-        std::string name = de.path().filename().string();
-        if (name.size() > 6 && name.substr(name.size() - 6) == ".owdem") {
-            Dem d;
-            if (d.load(de.path().string())) I.dems.push_back(std::move(d));
-        }
+    DIR *dir = opendir(cfg.cache_dir.c_str());
+    if (!dir) return false;
+    std::vector<std::string> names;
+    while (struct dirent *ent = readdir(dir)) {
+        std::string name = ent->d_name;
+        if (name.size() > 6 && name.substr(name.size() - 6) == ".owdem") names.push_back(name);
+    }
+    closedir(dir);
+    std::sort(names.begin(), names.end());
+    for (const std::string &name : names) {
+        Dem d;
+        if (d.load(cfg.cache_dir + "/" + name)) I.dems.push_back(std::move(d));
     }
     if (I.dems.empty()) return false;
     bool covers = false;
@@ -417,11 +437,8 @@ bool World::load_data() {
 
     if (!load_dems(I, cfg)) { error = "no .owdem tile in cache folder covers the start point"; return false; }
     std::string osm_path = cfg.cache_dir + "/osm_" + cfg.area + ".json";
-    std::ifstream f(osm_path, std::ios::binary);
-    if (!f) { error = "missing OSM cache file " + osm_path; return false; }
-    std::ostringstream ss;
-    ss << f.rdbuf();
-    std::string text = ss.str();
+    std::string text;
+    if (!read_text_file(osm_path, text)) { error = "missing OSM cache file " + osm_path; return false; }
     JValue root;
     JParser parser(text);
     if (!parser.parse(root)) { error = "bad OSM JSON in " + osm_path; return false; }
@@ -519,6 +536,79 @@ bool World::load_data() {
 void World::build_route() {
     Impl &I = *impl_;
     const WorldConfig &cfg = this->cfg;
+    // Planned map route: follow the polyline from the map screen exactly.
+    if (cfg.route_lat.size() >= 2 && cfg.route_lon.size() == cfg.route_lat.size()) {
+        std::vector<V2> full;
+        full.reserve(cfg.route_lat.size());
+        for (size_t i = 0; i < cfg.route_lat.size(); ++i)
+            full.push_back(I.to_local(cfg.route_lat[i], cfg.route_lon[i]));
+        std::vector<double> cum(full.size(), 0.0);
+        for (size_t i = 1; i < full.size(); ++i) cum[i] = cum[i - 1] + dist2(full[i - 1], full[i]);
+        double total = cum.back();
+        if (total < 1.0) { error = "planned route is too short"; return; }
+        double s_lo = 0.0, s_hi = total;
+        if (cfg.ahead > 1.0 && cfg.ahead < s_hi) s_hi = cfg.ahead;
+        I.route_s0 = s_lo;
+        I.route_step = 5.0;
+        I.route_pts.clear();
+        auto at = [&](double arc) {
+            arc = clampd(arc, 0.0, total);
+            size_t lo = 0, hi = cum.size() - 1;
+            while (hi - lo > 1) { size_t mid = (lo + hi) / 2; if (cum[mid] <= arc) lo = mid; else hi = mid; }
+            double d = cum[hi] - cum[lo];
+            double u = d > 1e-9 ? (arc - cum[lo]) / d : 0.0;
+            return full[lo] + (full[hi] - full[lo]) * u;
+        };
+        route.clear();
+        for (double s = s_lo; s <= s_hi + 0.01; s += I.route_step) {
+            double sc = std::min(s, s_hi);
+            I.route_pts.push_back(at(sc));
+            RoutePoint rp; rp.s = sc; rp.p = {I.route_pts.back().x, I.route_pts.back().z};
+            route.push_back(rp);
+        }
+        if (route.empty() || route.back().s < s_hi - 0.01) {
+            I.route_pts.push_back(at(s_hi));
+            RoutePoint rp; rp.s = s_hi; rp.p = {I.route_pts.back().x, I.route_pts.back().z};
+            route.push_back(rp);
+        }
+        stats.route_len = s_hi;
+        // Rail level profile: DEM along the route, smoothed, then grade limited to 2.5%.
+        I.r_s0 = s_lo;
+        I.r_step = I.route_step;
+        int n = (int)I.route_pts.size();
+        I.R.assign(n, 0.0);
+        std::vector<double> raw(n);
+        double dmin = 1e30, dmax = -1e30;
+        for (int i = 0; i < n; ++i) {
+            raw[i] = I.dem_at_xy(I.route_pts[i].x, I.route_pts[i].z);
+            dmin = std::min(dmin, raw[i]); dmax = std::max(dmax, raw[i]);
+        }
+        stats.dem_min = dmin; stats.dem_max = dmax;
+        const int win = 18;
+        for (int i = 0; i < n; ++i) {
+            double sum = 0, wsum = 0;
+            for (int k = -win; k <= win; ++k) {
+                int j = std::min(n - 1, std::max(0, i + k));
+                double w = 1.0 - std::abs(k) / (double)(win + 1);
+                sum += raw[j] * w; wsum += w;
+            }
+            I.R[i] = sum / wsum;
+        }
+        if (cfg.rail_level > -1e8) {
+            for (double &v : I.R) v = cfg.rail_level;
+            stats.rails_min = stats.rails_max = cfg.rail_level;
+            return;
+        }
+        const double maxGrade = 0.025;
+        for (int pass = 0; pass < 2; ++pass) {
+            for (int i = 1; i < n; ++i) I.R[i] = clampd(I.R[i], I.R[i - 1] - maxGrade * I.r_step, I.R[i - 1] + maxGrade * I.r_step);
+            for (int i = n - 2; i >= 0; --i) I.R[i] = clampd(I.R[i], I.R[i + 1] - maxGrade * I.r_step, I.R[i + 1] + maxGrade * I.r_step);
+        }
+        double rmin = 1e30, rmax = -1e30;
+        for (double v : I.R) { rmin = std::min(rmin, v); rmax = std::max(rmax, v); }
+        stats.rails_min = rmin; stats.rails_max = rmax;
+        return;
+    }
     // Heading vector in (east, south).
     V2 hd{std::sin(rad(cfg.heading_deg)), -std::cos(rad(cfg.heading_deg))};
 
@@ -1656,9 +1746,8 @@ void World::build_lineside() {
     Impl &I = *impl_;
     const WorldConfig &c = this->cfg;
     std::string path = c.cache_dir + "/osm_" + c.area + ".json";
-    std::ifstream f(path, std::ios::binary);
-    if (!f) { lineside_note = "no OSM cache file at " + path; return; }
-    std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    std::string text;
+    if (!read_text_file(path, text)) { lineside_note = "no OSM cache file at " + path; return; }
     if (text.size() < 64) { lineside_note = "OSM cache file is empty"; return; }
     owx::Input in;
     in.osm_json = std::move(text);
@@ -1785,9 +1874,8 @@ void World::build_lineside() {
 static void load_rail_spans(World &W, World::Impl &I, const WorldConfig &c) {
     I.spans.clear();
     std::string path = c.cache_dir + "/osm_" + c.area + ".json";
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return;
-    std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    std::string text;
+    if (!read_text_file(path, text)) return;
     if (text.size() < 64) return;
     owx::Input in;
     in.osm_json = std::move(text);

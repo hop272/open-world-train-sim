@@ -64,6 +64,10 @@ struct WorldConfig {
     double rail_level = -1e9;      // optional fixed rail level for all tracks
     // Streaming tile length in metres (rounded to a multiple of ground_cell).
     double tile_len = 500.0;
+    // Optional planned route polyline (lat/lon pairs, start to end). When set,
+    // the world route follows this polyline instead of walking the rails from
+    // the start point in the heading direction.
+    std::vector<double> route_lat, route_lon;
 };
 
 struct WorldStats {

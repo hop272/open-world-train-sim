@@ -407,12 +407,15 @@ func write_save(d: Dictionary) -> bool:
 func save_last_area(point: Dictionary) -> void:
 	var lat: float = float(point.get("lat", 0.0))
 	var lon: float = float(point.get("lon", 0.0))
-	var heading: float = deg_to_rad(float(point.get("heading_deg", 0.0)))
-	var dist_m: float = maxf(1000.0, float(point.get("length_km", 10.0)) * 1000.0)
-	var dlat: float = cos(heading) * dist_m / 111320.0
-	var dlon: float = sin(heading) * dist_m / (111320.0 * maxf(0.1, cos(deg_to_rad(lat))))
-	var lat2: float = clampf(lat + dlat, -89.9, 89.9)
-	var lon2: float = fposmod(lon + dlon + 180.0, 360.0) - 180.0
+	var lat2: float = float(point.get("lat2", NAN))
+	var lon2: float = float(point.get("lon2", NAN))
+	if is_nan(lat2) or is_nan(lon2):
+		var heading: float = deg_to_rad(float(point.get("heading_deg", 0.0)))
+		var dist_m: float = maxf(1000.0, float(point.get("length_km", 10.0)) * 1000.0)
+		var dlat: float = cos(heading) * dist_m / 111320.0
+		var dlon: float = sin(heading) * dist_m / (111320.0 * maxf(0.1, cos(deg_to_rad(lat))))
+		lat2 = clampf(lat + dlat, -89.9, 89.9)
+		lon2 = fposmod(lon + dlon + 180.0, 360.0) - 180.0
 	var path := last_area_path()
 	var dir := path.get_base_dir()
 	var err := DirAccess.make_dir_recursive_absolute(dir)

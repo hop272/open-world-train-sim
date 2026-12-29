@@ -33,7 +33,6 @@
 #include <cmath>
 #include <condition_variable>
 #include <deque>
-#include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -203,6 +202,17 @@ public:
         read_opt(opts, "slope_width_cap", cfg.slope_width_cap);
         read_opt(opts, "underside_below", cfg.underside_below);
         read_opt(opts, "tile_len", cfg.tile_len);
+        if (opts.has("route_lat") && opts.has("route_lon")) {
+            PackedFloat64Array rl = opts["route_lat"];
+            PackedFloat64Array ro = opts["route_lon"];
+            int n = (int)std::min(rl.size(), ro.size());
+            cfg.route_lat.resize((size_t)n);
+            cfg.route_lon.resize((size_t)n);
+            for (int i = 0; i < n; ++i) {
+                cfg.route_lat[(size_t)i] = rl[i];
+                cfg.route_lon[(size_t)i] = ro[i];
+            }
+        }
         read_opt(opts, "stream_behind", behind_);
         read_opt(opts, "stream_ahead", ahead_);
         read_opt(opts, "stream_hysteresis", hyst_);
@@ -702,9 +712,12 @@ private:
     }
 
     double rss_mb() const {
-        std::ifstream f("/proc/self/statm");
+        FILE *fp = std::fopen("/proc/self/statm", "r");
+        if (!fp) return 0.0;
         long long size = 0, resident = 0;
-        if (!(f >> size >> resident)) return 0.0;
+        int n = std::fscanf(fp, "%lld %lld", &size, &resident);
+        std::fclose(fp);
+        if (n != 2) return 0.0;
         long page = sysconf(_SC_PAGESIZE);
         if (page <= 0) page = 4096;
         return (double)resident * (double)page / (1024.0 * 1024.0);
@@ -1080,9 +1093,12 @@ private:
     String error_;
 };
 
+void register_ow_map_class();
+
 void initialize_ow_module(ModuleInitializationLevel p_level) {
     if (p_level != MODULE_INITIALIZATION_LEVEL_SCENE) return;
     ClassDB::register_class<OWWorld>();
+    register_ow_map_class();
 }
 void uninitialize_ow_module(ModuleInitializationLevel p_level) {}
 
