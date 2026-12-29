@@ -390,7 +390,7 @@ void build_pendolino(Rb& R, const VC& c, float l, const std::string& label, int 
         R.cub(c.accent, V3(0.52f, 0.07f, 0.08f), V3(0.0f, 1.40f, half - 0.005f));
         // Unit number on the nose front.
         if (c.front_number >= 0) {
-            R.decal_quad(c.front_number, 0.76f, 0.20f, V3(0.0f, 1.58f, half - 0.11f), V3(0.0f, 0.0f, 1.0f));
+            R.decal_quad(c.front_number, 0.76f, 0.20f, V3(0.0f, 1.72f, half - 0.105f), V3(0.0f, 0.0f, 1.0f));
         }
         // Small roof antenna on the cab.
         R.cyl(c.steel, 0.015f, 0.62f, V3(0.42f, 3.93f, 7.25f));

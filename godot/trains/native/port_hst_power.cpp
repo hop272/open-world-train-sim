@@ -394,6 +394,11 @@ void build_hst_power_car(Rb& R, const VC& c, float l, bool leading) {
     // Coupler cover panel in the yellow lower nose.
     spawn_nose_panel(R, c.dark, NosePanel{0.0f, 1.23f, 1.77f, 0.38f, 0.38f, 0.03f, 0.010f});
     spawn_nose_panel(R, c.accent, NosePanel{0.0f, 1.26f, 1.74f, 0.35f, 0.35f, 0.025f, 0.016f});
+    // Front number plate: the power car number in black on the yellow nose plate.
+    if (c.hst_number >= 0) {
+        float nz = hst_nose_surface_z(0.0f, 1.50f);
+        decal_quad(R, c.hst_number, 0.56f, 0.28f, V3(0.0f, 1.50f, (nz >= 0.0f ? nz : 8.75f) + 0.020f), V3(0.0f, 0.0f, 1.0f));
+    }
     {
         float z = hst_nose_surface_z(0.0f, 1.30f);
         if (z >= 0.0f) {

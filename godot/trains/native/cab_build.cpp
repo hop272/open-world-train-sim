@@ -658,6 +658,213 @@ Img panel_image(const cabdata::Def& def) {
 }
 
 
+// Painted instrument panel for the four generic cabs (class66, class158,
+// class390, class08). Rust draws their main instrument panel as a plain
+// panel_dark box; this paints the same kind of panel texture as the HST
+// panel_image(): painted metal with a gradient and grain, edge shadow and
+// highlight, section seams, screws, dial recesses, lamp bezels, a vent grille,
+// the maximum speed bar and a printed cab card, all in the cab's own main
+// panel coordinates at 1000 px per metre. front_z is the panel front face.
+Img generic_panel_image(const cabdata::Def& def, float cy, float W, float H, float front_z, RGB base,
+                        const std::string& title, const std::string& max_mph) {
+    const int w = std::max(64, (int)std::lround(W * 1000.0f));
+    const int h = std::max(64, (int)std::lround(H * 1000.0f));
+    Canvas c(w, h);
+    auto mx = [&](float x) { return (x + W * 0.5f) * 1000.0f; };
+    auto my = [&](float y) { return ((cy + H * 0.5f) - y) * 1000.0f; };
+
+    // Painted metal with a soft vertical gradient and fine grain.
+    for (int y = 0; y < h; y++) {
+        float k = 1.0f - 0.10f * ((float)y / (float)h);
+        for (int x = 0; x < w; x++) {
+            int n = (int)(((unsigned)x * 73856093u ^ (unsigned)y * 19349663u) % 9u) - 4;
+            int i = (y * w + x) * 4;
+            c.px[i] = (unsigned char)std::clamp((int)((float)base.r * k) + n, 0, 255);
+            c.px[i + 1] = (unsigned char)std::clamp((int)((float)base.g * k) + n, 0, 255);
+            c.px[i + 2] = (unsigned char)std::clamp((int)((float)base.b * k) + n, 0, 255);
+            c.px[i + 3] = 255;
+        }
+    }
+    // Panel edge highlight and shadow.
+    c.rect(0.0f, 0.0f, (float)w, 4.0f, {210, 212, 208}, 0.75f);
+    c.rect(0.0f, (float)h - 5.0f, (float)w, (float)h, {46, 48, 48}, 0.9f);
+    c.rect(0.0f, 0.0f, 4.0f, (float)h, {58, 60, 60}, 0.8f);
+    c.rect((float)w - 4.0f, 0.0f, (float)w, (float)h, {58, 60, 60}, 0.8f);
+
+    // Gauge cluster edge (dials and lamps) and the button/knob field.
+    float gauge_xmax = -W * 0.5f + 0.06f;
+    for (int i = 0; i < def.dial_count; i++) {
+        const cabdata::Dial& d = def.dials[i];
+        if (!d.panel) gauge_xmax = std::max(gauge_xmax, d.panel_pos[0] + d.radius + 0.02f);
+    }
+    for (int i = 0; i < def.lamp_count; i++) {
+        const cabdata::Lamp& lp = def.lamps[i];
+        if (!lp.panel) gauge_xmax = std::max(gauge_xmax, lp.panel_pos[0] + lp.radius + 0.02f);
+    }
+    float bx0 = 1e9f, bx1 = -1e9f, by0 = 1e9f, by1 = -1e9f;
+    for (int i = 0; i < def.part_count; i++) {
+        const cabdata::Part& pt = def.parts[i];
+        if (std::strcmp(pt.mesh, "cylinder") != 0) continue;
+        if (pt.radius <= 0.0f || pt.radius > 0.03f) continue;
+        if (std::fabs(pt.pos[2] - (front_z - 0.01f)) > 0.035f) continue;
+        if (pt.pos[0] < gauge_xmax) continue;
+        bx0 = std::min(bx0, pt.pos[0] - pt.radius);
+        bx1 = std::max(bx1, pt.pos[0] + pt.radius);
+        by0 = std::min(by0, pt.pos[1] - pt.radius);
+        by1 = std::max(by1, pt.pos[1] + pt.radius);
+    }
+    if (bx1 < bx0) {
+        bx0 = 0.22f;
+        bx1 = 0.90f;
+        by0 = cy - 0.07f;
+        by1 = cy + 0.05f;
+    }
+
+    // Section seams: one strip between the gauges and the centre card, one
+    // between the centre card and the button field.
+    const float sx_a = gauge_xmax + 0.035f;
+    const float sx_b = sx_a + 0.050f;
+    for (float sx : {sx_a, sx_b}) {
+        c.rect(mx(sx) - 2.0f, 0.0f, mx(sx) + 1.0f, (float)h, {66, 68, 68}, 0.85f);
+        c.rect(mx(sx) + 1.0f, 0.0f, mx(sx) + 3.0f, (float)h, {200, 202, 198}, 0.6f);
+    }
+
+    // Screws along the top and bottom edges.
+    for (int k = 0; k <= 8; k++) {
+        float sx = -W * 0.5f + 0.085f + (W - 0.17f) * (float)k / 8.0f;
+        screw(c, mx(sx), my(cy + H * 0.5f - 0.030f));
+        screw(c, mx(sx), my(cy - H * 0.5f + 0.030f));
+    }
+
+    // Dial recesses.
+    for (int i = 0; i < def.dial_count; i++) {
+        const cabdata::Dial& d = def.dials[i];
+        if (d.panel) continue;
+        float r = d.radius * 1000.0f;
+        draw_recess(c, mx(d.panel_pos[0]), my(d.panel_pos[1]), r * 1.32f, r * 1.02f);
+    }
+
+    // Lamp bezels with printed captions where the panel face has room for
+    // them (class158, class390 and class08 carry the lamp row on the hood
+    // above the panel face, so nothing is painted there).
+    static const char* LAMP_CAPTION[4] = {"POWER", "CAUTION", "FAULT", "AWS"};
+    for (int i = 0; i < def.lamp_count; i++) {
+        const cabdata::Lamp& lp = def.lamps[i];
+        if (lp.panel) continue;
+        float lx = mx(lp.panel_pos[0]);
+        float ly = my(lp.panel_pos[1]);
+        float lr = lp.radius * 1000.0f;
+        float ring_r = lr + 10.0f;
+        if (ly - ring_r < 8.0f || lx - ring_r < 8.0f || lx + ring_r > (float)w - 8.0f) continue;
+        c.ring(lx, ly, ring_r, 2.5f, {40, 42, 44}, 0.9f);
+        c.ring(lx, ly, lr + 7.0f, 1.5f, {212, 214, 208}, 0.5f);
+        // Caption below the lamp, only if it stays inside the panel and clear
+        // of the dial recesses.
+        std::string cap = LAMP_CAPTION[std::clamp(lp.kind, 0, 3)];
+        const float ccap = 10.0f;
+        float tw = stroke_text_width(cap, ccap);
+        float base_y = ly + ring_r + 14.0f;
+        if (base_y + 2.0f > (float)h - 10.0f) continue;
+        bool clear = true;
+        for (int k = 0; k < def.dial_count; k++) {
+            const cabdata::Dial& d = def.dials[k];
+            if (d.panel) continue;
+            float dcx = mx(d.panel_pos[0]);
+            float dcy = my(d.panel_pos[1]);
+            float near_x = std::clamp(dcx, lx - tw * 0.5f, lx + tw * 0.5f);
+            float dx = near_x - dcx;
+            float dy = (base_y - ccap * 0.5f) - dcy;
+            float rr = d.radius * 1000.0f * 1.32f + 6.0f;
+            if (dx * dx + dy * dy < rr * rr) clear = false;
+        }
+        if (!clear) continue;
+        c.text(cap, lx - tw * 0.5f, base_y, ccap, 1.6f, {36, 40, 44}, 0.92f);
+    }
+
+    // Vent grille in the strip right of the button field.
+    float vx0 = bx1 + 0.035f;
+    float vx1 = W * 0.5f - 0.035f;
+    if (vx1 - vx0 >= 0.035f) {
+        int cols = std::max(1, (int)((vx1 - vx0) / 0.045f));
+        float sw = (vx1 - vx0) / (float)cols;
+        for (int r = 0; r < 6; r++) {
+            float vy = cy - 0.090f + 0.026f * (float)r;
+            if (vy + 0.008f > cy + H * 0.5f - 0.040f || vy - 0.008f < cy - H * 0.5f + 0.045f) continue;
+            for (int col = 0; col < cols; col++) {
+                float x0 = vx0 + sw * (float)col + 0.005f;
+                float x1 = vx0 + sw * (float)(col + 1) - 0.005f;
+                if (x1 - x0 < 0.012f) continue;
+                c.round_rect(mx(x0), my(vy + 0.005f), mx(x1), my(vy - 0.005f), 2.0f, {40, 42, 44}, 0.95f);
+                c.rect(mx(x0), my(vy - 0.0065f), mx(x1), my(vy - 0.0085f), {212, 214, 208}, 0.45f);
+            }
+        }
+    }
+
+    // Maximum speed bar above the button field.
+    const float bar_y1 = by1 + 0.028f;
+    float bar_y0 = by1 + 0.064f;
+    float bar_top = cy + H * 0.5f - 0.012f;
+    if (bar_y0 > bar_top) bar_y0 = bar_top;
+    const float bar_x0 = std::max(bx0 - 0.020f, sx_b + 0.015f);
+    const float bar_x1 = std::min(bx1 + 0.020f, W * 0.5f - 0.030f);
+    if (bar_x1 - bar_x0 >= 0.20f && bar_y0 - bar_y1 >= 0.018f) {
+        c.round_rect(mx(bar_x0), my(bar_y0), mx(bar_x1), my(bar_y1), 5.0f, {80, 84, 86}, 1.0f);
+        c.rect(mx(bar_x0) + 4.0f, my(bar_y0) + 2.0f, mx(bar_x1) - 4.0f, my(bar_y0) + 4.0f, {156, 160, 160}, 0.7f);
+        std::string bar = "MAX SPEED " + max_mph + " MPH";
+        float cap = std::min(20.0f, (bar_y0 - bar_y1) * 1000.0f * 0.56f);
+        float tw = stroke_text_width(bar, cap);
+        float maxw = (bar_x1 - bar_x0) * 1000.0f - 22.0f;
+        if (tw > maxw) {
+            cap *= maxw / tw;
+            tw = maxw;
+        }
+        c.text(bar, mx((bar_x0 + bar_x1) * 0.5f) - tw * 0.5f, my((bar_y0 + bar_y1) * 0.5f) + cap * 0.5f, cap,
+               std::max(cap * 0.12f, 2.0f), {240, 240, 232}, 1.0f);
+    }
+
+    // Printed cab card between the gauge cluster and the button field.
+    const float cx0 = sx_b + 0.022f;
+    const float cx1 = bx0 - 0.040f;
+    if (cx1 - cx0 >= 0.13f) {
+        float half_h = 0.080f;
+        float y0 = cy - half_h;
+        float y1 = cy + half_h;
+        if (y1 > cy + H * 0.5f - 0.040f) {
+            y1 = cy + H * 0.5f - 0.040f;
+            y0 = y1 - 2.0f * half_h;
+        }
+        if (y0 < cy - H * 0.5f + 0.045f) y0 = cy - H * 0.5f + 0.045f;
+        c.round_rect(mx(cx0), my(y1), mx(cx1), my(y0), 5.0f, {206, 204, 192}, 1.0f);
+        c.round_rect(mx(cx0) + 3.0f, my(y1) + 3.0f, mx(cx1) - 3.0f, my(y0) - 3.0f, 3.0f, {236, 234, 222}, 1.0f);
+        c.rect(mx(cx0) + 3.0f, my(y1) + 3.0f, mx(cx1) - 3.0f, my(y1) + 25.0f, {52, 58, 64}, 1.0f);
+        float tcap = std::min(15.0f, (cx1 - cx0) * 1000.0f * 0.16f);
+        float ttw = stroke_text_width(title, tcap);
+        float tmax = (cx1 - cx0) * 1000.0f - 20.0f;
+        if (ttw > tmax) {
+            tcap *= tmax / ttw;
+            ttw = tmax;
+        }
+        c.text(title, mx((cx0 + cx1) * 0.5f) - ttw * 0.5f, my(y1) + 20.0f, tcap, std::max(tcap * 0.12f, 1.8f), {244, 242, 232}, 1.0f);
+        float ty = my(y1) + 50.0f;
+        for (int i = 0; i < def.lever_count; i++) {
+            std::string k = def.levers[i].key ? def.levers[i].key : "";
+            for (char& ch : k) ch = (char)std::toupper((unsigned char)ch);
+            float tw = stroke_text_width(k, 13.0f);
+            float kmax = (cx1 - cx0) * 1000.0f - 26.0f;
+            float kc = 13.0f;
+            if (tw > kmax) {
+                kc *= kmax / tw;
+                tw = kmax;
+            }
+            c.text(k, mx(cx0) + 13.0f, ty, kc, 2.0f, {34, 38, 44}, 0.95f);
+            c.rect(mx(cx0) + 13.0f, ty + 8.0f, mx(cx1) - 13.0f, ty + 9.5f, {128, 130, 126}, 0.55f);
+            ty += 30.0f;
+        }
+    }
+    return c.to_image();
+}
+
+
 // ------------------------------------------------------------ mesh helpers ---
 // Rotation helpers in radians (Rust Quat::from_rotation_* takes radians).
 Basis rrx(float rad) { return rot_x(rad * 57.29577951308232f); }
@@ -1031,6 +1238,56 @@ CabData build_cab(const std::string& id) {
             panel_mat = mb.mat_tex("cab_panel", 0.05f, 0.62f, 1.0f, 1.0f, 1.0f, 0.34f, false, pimg);
         }
     }
+    // Painted instrument panel texture for the generic cabs: covers the front
+    // face of the main panel_dark box (the panel the dials are mounted on).
+    int gpanel_pi = -1;
+    int gpanel_mat = -1;
+    if (!is_hst) {
+        for (int pi = 0; pi < def->part_count; pi++) {
+            const cabdata::Part& pt = def->parts[pi];
+            if (std::strcmp(pt.mesh, "box") != 0) continue;
+            if (std::strcmp(pt.material, "panel_dark") != 0) continue;
+            if (std::fabs(pt.pos[0]) > 0.05f || pt.size[0] < 1.5f || pt.size[1] < 0.3f || pt.size[1] > 0.55f) continue;
+            gpanel_pi = pi;
+            break;
+        }
+        if (gpanel_pi >= 0) {
+            const cabdata::Part& pt = def->parts[gpanel_pi];
+            // Lift the dark panel colour to painted-metal grey so the print reads.
+            float mr = 0.24f, mg = 0.25f, mbv = 0.25f;
+            for (int i = 0; i < def->mat_count; i++) {
+                if (std::strcmp(def->mats[i].name, "panel_dark") == 0) {
+                    mr = def->mats[i].r;
+                    mg = def->mats[i].g;
+                    mbv = def->mats[i].b;
+                }
+            }
+            RGB base{(int)((mr * 0.35f + 0.40f) * 255.0f), (int)((mg * 0.35f + 0.40f) * 255.0f),
+                     (int)((mbv * 0.35f + 0.40f) * 255.0f)};
+            // Card title: the cab title in capitals without "driving cab".
+            std::string title = def->title ? def->title : "";
+            size_t br = title.find('(');
+            if (br != std::string::npos) title = title.substr(0, br);
+            while (!title.empty() && title.back() == ' ') title.pop_back();
+            for (const char* tail : {" driving cab", " cab"}) {
+                size_t tl = std::strlen(tail);
+                if (title.size() > tl && title.compare(title.size() - tl, tl, tail) == 0) {
+                    title = title.substr(0, title.size() - tl);
+                    break;
+                }
+            }
+            for (char& ch : title) {
+                if (ch >= 'a' && ch <= 'z') ch = (char)(ch - 'a' + 'A');
+            }
+            const char* mph = "75";
+            if (std::strcmp(id.c_str(), "class158") == 0) mph = "90";
+            else if (std::strcmp(id.c_str(), "class390") == 0) mph = "125";
+            else if (std::strcmp(id.c_str(), "class08") == 0) mph = "15";
+            Img gimg = generic_panel_image(*def, pt.pos[1], pt.size[0], pt.size[1], pt.pos[2] - pt.size[2] * 0.5f, base,
+                                           title, mph);
+            gpanel_mat = mb.mat_tex("cab_panel", 0.08f, 0.62f, 1.0f, 1.0f, 1.0f, 0.24f, false, gimg);
+        }
+    }
     int tex_counter = 0;
 
     // ---- static parts (spawn_hst_cab / spawn_generic_cab part loop) --------
@@ -1115,6 +1372,12 @@ CabData build_cab(const std::string& id) {
             spawn_seat(mb, seat_mat, frame_mat, V3(part.pos[0], part.pos[1], part.pos[2]));
         } else {
             mb.box(xf_pos, V3(part.size[0], part.size[1], part.size[2]), m, xf_b);
+            if (pi == gpanel_pi && gpanel_mat >= 0) {
+                // Painted panel face, 1.5 mm in front of the box face; the
+                // dials, lamps, knobs and labels sit in front of it.
+                V3 qp(part.pos[0], part.pos[1], part.pos[2] - part.size[2] * 0.5f - 0.0015f);
+                emit_quad_uv(mb, gpanel_mat, qp, Basis(), part.size[0], part.size[1]);
+            }
         }
     }
 

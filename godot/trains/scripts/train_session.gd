@@ -147,7 +147,19 @@ func _update_sound(dt: float) -> void:
 		return
 	var s_loco: float = clampf(sim.get_s_front() - sim.loco_center_offset(), 0.0, path.length)
 	var loco_pos: Vector3 = path.sample(s_loco)["pos"]
-	sound.update_sound(dt, sim.get_s_front(), sim.speed_kmh(), sim.get_throttle(), sim.get_brake(), loco_pos)
+	# Bogie positions for the 3D rolling, clack and squeal layers: the front
+	# and rear bogie of every vehicle, at wheel height.
+	var wheels: Array = []
+	var nv: int = int(info.get("vehicles", []).size())
+	for i in range(nv):
+		var half_len: float = float(info["vehicles"][i].get("length_m", 20.0)) * 0.5
+		var car_s: float = sim.car_s(i)
+		var bogie: float = clampf(half_len * 0.62, 2.0, 7.5)
+		for k in range(2):
+			var sb: float = clampf(car_s + (bogie if k == 0 else -bogie), 0.0, path.length)
+			var bp: Vector3 = path.sample(sb)["pos"]
+			wheels.append({"s": sb, "pos": bp + Vector3(0.0, 0.6, 0.0), "car": i, "front": k == 0})
+	sound.update_sound(dt, sim.get_s_front(), sim.speed_kmh(), sim.get_throttle(), sim.get_brake(), loco_pos, wheels)
 
 
 # Re-place the train, camera and UI right now (used by the proof after a
