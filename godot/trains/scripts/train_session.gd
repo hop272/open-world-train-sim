@@ -1,12 +1,20 @@
 extends Node3D
 # One drivable train in the scene: driving controls, physics along the track
-# path, 3D cab, HUD, minimap and camera views.
+# path, 3D cab, HUD, minimap, camera views and cab sound.
 #
 # Plug-in: add a Node3D with this script, then call
-#     session.setup(train_core, train_index, track_path)
+#     session.setup(train_core, train_index, track_path, store)
 # See godot/trains/README.md.
+#
+# Keys: W/S throttle, D/A brake, R reverser, E emergency, H headlight,
+# Space horn (one chime), C camera, 1 cab, 2 chase, 3 side, F3 FPS counter,
+# F12 hide HUD, V look straight ahead (cab mouse look: hold right button).
 
 const CAMERA_MODES := ["chase", "cab", "side"]
+const CAMERA_NAMES := {"chase": "Chase", "cab": "Cab", "side": "Side"}
+const BASE_MOUSE_SENSITIVITY := 0.0026
+const CAB_PITCH_DEFAULT := -0.02
+const REVERSER_KEYS := ["Forward", "Neutral", "Reverse"]
 
 var core
 var sim
@@ -16,22 +24,31 @@ var hud
 var minimap
 var cam: Camera3D
 var info := {}
+var store
 var train_index := 1
 var camera_mode := "chase"
 var input_enabled := true
 var lights_on := true
-var horn := false
 var clock_s := 43200.0  # 12:00:00 clock shown on the HUD
+var elapsed_s := 0.0
+var sound
+# Driver's head in cab view (radians): look_yaw positive turns right,
+# look_pitch positive looks up (the Rust mode's cab_yaw / cab_pitch).
+var look_yaw := 0.0
+var look_pitch := CAB_PITCH_DEFAULT
+var look_yaw_limit := deg_to_rad(70.0)
+var look_pitch_limit := deg_to_rad(35.0)
+var look_base_yaw := 0.0     # radians, from the cab's start direction
+var look_base_pitch := 0.0   # radians, positive looks down
 var _cam_index := 0
 var _headlight: SpotLight3D
-var _horn_player: AudioStreamPlayer
-var _horn_stream: AudioStreamWAV
 
 
-func setup(core_obj, index: int, track_path) -> void:
+func setup(core_obj, index: int, track_path, store_obj = null) -> void:
 	core = core_obj
 	train_index = index
 	path = track_path
+	store = store_obj
 	info = core.train_info(index)
 	sim = core.new_sim(index)
 	sim.set_s_front(minf(path.length - 10.0, sim.consist_length() + 60.0))
@@ -42,6 +59,15 @@ func setup(core_obj, index: int, track_path) -> void:
 	rig = load(dir + "/train_rig.gd").new()
 	add_child(rig)
 	rig.setup(core, index)
+
+	# Cab look limits from the cab description (degrees).
+	look_base_yaw = deg_to_rad(float(rig.cab_info.get("start_yaw", 0.0)))
+	var start_pitch: float = float(rig.cab_info.get("start_pitch", 0.0))
+	if str(rig.cab_info.get("id", "")) != "hst":
+		start_pitch += 7.0
+	look_base_pitch = deg_to_rad(start_pitch)
+	look_yaw_limit = deg_to_rad(maxf(5.0, float(rig.cab_info.get("limit_yaw", 70.0))))
+	look_pitch_limit = deg_to_rad(maxf(5.0, float(rig.cab_info.get("limit_pitch", 35.0))))
 
 	cam = Camera3D.new()
 	cam.fov = 62.0
@@ -60,11 +86,13 @@ func setup(core_obj, index: int, track_path) -> void:
 	ui_layer.add_child(minimap)
 	hud.visible = true
 	minimap.set_route(path.minimap_points(), null, path.length)
+	if store != null:
+		hud.show_fps = bool(store.settings.get("show_fps", false))
 
 	if rig.cab != null:
 		rig.cab.set_lamps(true, false, false, true)
 
-	# Headlight beam on the leading vehicle (H key) and horn tone (Space).
+	# Headlight beam on the leading vehicle (H key).
 	var front_len: float = 10.0
 	if not info.is_empty() and int(info["vehicles"].size()) > 0:
 		front_len = float(info["vehicles"][0]["length_m"]) * 0.5
@@ -78,35 +106,14 @@ func setup(core_obj, index: int, track_path) -> void:
 	rig.lead_vehicle.add_child(_headlight)
 	_headlight.position = Vector3(0.0, 1.55, front_len + 0.35)
 	_headlight.rotation_degrees = Vector3(-2.0, 180.0, 0.0)
-	_horn_stream = _make_horn_stream()
-	_horn_player = AudioStreamPlayer.new()
-	_horn_player.stream = _horn_stream
-	_horn_player.volume_db = -6.0
-	add_child(_horn_player)
+
+	# Cab sound: the Rust Open World sounds (loops + horn + rail joints).
+	sound = load(dir + "/cab_sound.gd").new()
+	sound.name = "CabSound"
+	add_child(sound)
+	sound.setup(store, info, sim.loco_center_offset())
 	_place()
-
-
-func _make_horn_stream() -> AudioStreamWAV:
-	# Two-tone diesel horn (about 311 Hz + 370 Hz) built in code.
-	var rate := 22050
-	var dur := 0.8
-	var n: int = int(rate * dur)
-	var data := PackedByteArray()
-	data.resize(n * 2)
-	for i in range(n):
-		var t: float = float(i) / float(rate)
-		var env: float = clampf(t / 0.025, 0.0, 1.0) * clampf((dur - t) / 0.04, 0.0, 1.0)
-		var s: float = (sin(TAU * 311.0 * t) * 0.5 + sin(TAU * 370.0 * t) * 0.4 + sin(TAU * 622.0 * t) * 0.15) * 0.5 * env
-		data.encode_s16(i * 2, int(clampf(s, -1.0, 1.0) * 32767.0))
-	var st := AudioStreamWAV.new()
-	st.format = AudioStreamWAV.FORMAT_16_BITS
-	st.mix_rate = rate
-	st.stereo = false
-	st.data = data
-	st.loop_mode = AudioStreamWAV.LOOP_FORWARD
-	st.loop_begin = 0
-	st.loop_end = n
-	return st
+	_update_sound(0.0)
 
 
 func _process(delta: float) -> void:
@@ -114,6 +121,7 @@ func _process(delta: float) -> void:
 		return
 	var dt: float = minf(delta, 0.1)
 	clock_s = fposmod(clock_s + dt, 86400.0)
+	elapsed_s += dt
 	var sf: float = sim.get_s_front()
 	var smp: Dictionary = path.sample(sf)
 	sim.step(dt, float(smp["grade"]), path.speed_limit_for(sf, sim.consist_length()))
@@ -123,6 +131,7 @@ func _process(delta: float) -> void:
 	_place()
 	_update_camera()
 	_push_ui()
+	_update_sound(dt)
 
 
 func _place() -> void:
@@ -131,8 +140,14 @@ func _place() -> void:
 	rig.set_cab_visible(camera_mode == "cab")
 	if _headlight != null:
 		_headlight.visible = lights_on
-	if _horn_player != null and bool(_horn_player.playing) != horn:
-		_horn_player.playing = horn
+
+
+func _update_sound(dt: float) -> void:
+	if sound == null or sim == null:
+		return
+	var s_loco: float = clampf(sim.get_s_front() - sim.loco_center_offset(), 0.0, path.length)
+	var loco_pos: Vector3 = path.sample(s_loco)["pos"]
+	sound.update_sound(dt, sim.get_s_front(), sim.speed_kmh(), sim.get_throttle(), sim.get_brake(), loco_pos)
 
 
 # Re-place the train, camera and UI right now (used by the proof after a
@@ -143,17 +158,42 @@ func refresh_view() -> void:
 	_place()
 	_update_camera()
 	_push_ui()
+	_update_sound(0.0)
+
+
+# --- mouse look in the cab ---------------------------------------------------
+
+func _apply_look(dx: float, dy: float) -> void:
+	var sens: float = BASE_MOUSE_SENSITIVITY
+	if store != null:
+		sens *= clampf(float(store.settings.get("mouse_sensitivity", 1.0)), 0.2, 4.0)
+	look_yaw = clampf(look_yaw + dx * sens, -look_yaw_limit, look_yaw_limit)
+	look_pitch = clampf(look_pitch - dy * sens, -look_pitch_limit, look_pitch_limit)
+
+
+# V: look straight ahead again (back to the forward view).
+func reset_look() -> void:
+	look_yaw = 0.0
+	look_pitch = CAB_PITCH_DEFAULT
+
+
+func look_forward() -> bool:
+	return absf(look_yaw) < 0.0001 and absf(look_pitch - CAB_PITCH_DEFAULT) < 0.0001
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	if not input_enabled:
 		return
+	if event is InputEventMouseMotion:
+		var mm: InputEventMouseMotion = event
+		if camera_mode == "cab" and (mm.button_mask & MOUSE_BUTTON_MASK_RIGHT) != 0:
+			_apply_look(mm.relative.x, mm.relative.y)
+		return
 	if event is InputEventKey:
 		var k: InputEventKey = event
 		if k.keycode == KEY_SPACE:
-			horn = k.pressed
-			if _horn_player != null:
-				_horn_player.playing = horn
+			if k.pressed and not k.echo and sound != null:
+				sound.play_horn()
 			return
 		if not k.pressed or k.echo:
 			return
@@ -174,21 +214,43 @@ func _unhandled_input(event: InputEvent) -> void:
 				lights_on = not lights_on
 			KEY_C:
 				_cam_index = (_cam_index + 1) % CAMERA_MODES.size()
-				camera_mode = CAMERA_MODES[_cam_index]
+				_set_camera(CAMERA_MODES[_cam_index])
 			KEY_1:
 				_cam_index = 1
-				camera_mode = "cab"
+				_set_camera("cab")
 			KEY_2:
 				_cam_index = 0
-				camera_mode = "chase"
+				_set_camera("chase")
 			KEY_3:
 				_cam_index = 2
-				camera_mode = "side"
+				_set_camera("side")
+			KEY_V:
+				reset_look()
 			KEY_F3:
-				hud.toggle_fps()
+				toggle_fps()
 			KEY_F12:
 				hud.visible = not hud.visible
 				minimap.visible = hud.visible
+
+
+# F3 and the Options dialog share this: toggle the FPS counter and remember it.
+func toggle_fps() -> void:
+	if hud == null:
+		return
+	hud.toggle_fps()
+	if store != null:
+		store.settings["show_fps"] = hud.show_fps
+		store.save_settings()
+
+
+func _set_camera(mode: String) -> void:
+	camera_mode = mode
+	_cam_index = CAMERA_MODES.find(mode)
+	if _cam_index < 0:
+		_cam_index = 0
+	if store != null:
+		store.settings["camera_mode"] = CAMERA_NAMES.get(mode, "Chase")
+		store.save_settings()
 
 
 func set_camera_mode(mode: String) -> void:
@@ -207,8 +269,10 @@ func _update_camera() -> void:
 		ll = float(info["vehicles"][0]["length_m"])
 	if camera_mode == "cab":
 		var eye: Vector3 = rig.cab_eye_global()
-		var yaw: float = deg_to_rad(float(rig.cab_info.get("start_yaw", 0)))
-		var pitch: float = deg_to_rad(float(rig.cab_info.get("start_pitch", 0)) + (0.0 if str(rig.cab_info.get("id", "")) == "hst" else 7.0))
+		# Head angles on top of the cab's start direction; the cab eye point
+		# itself is not moved.
+		var yaw: float = look_base_yaw - look_yaw
+		var pitch: float = look_base_pitch - look_pitch
 		var b: Basis = lt.basis * Basis.from_euler(Vector3(-pitch, PI + yaw, 0.0))
 		cam.global_transform = Transform3D(b, eye)
 		cam.fov = 64.0
@@ -280,6 +344,56 @@ func _next_limit_ahead(sf: float, cur: float) -> Variant:
 	return null
 
 
+# --- saves -------------------------------------------------------------------
+
+# Snapshot of the driving state in the Rust save.ron layout (version 2).
+func save_snapshot(point_id: String, route_name: String, route_index: int) -> Dictionary:
+	var rv: int = sim.get_reverser()
+	return {
+		"version": 2,
+		"route_name": route_name,
+		"route_index": route_index,
+		"train_name": str(info["name"]),
+		"train_index": train_index,
+		"start_point": point_id,
+		"s_front": sim.get_s_front(),
+		"speed_mps": sim.get_speed_mps(),
+		"throttle": sim.get_throttle(),
+		"brake": sim.get_brake(),
+		"reverser": REVERSER_KEYS[clampi(rv, 0, 2)],
+		"camera_mode": CAMERA_NAMES.get(camera_mode, "Chase"),
+		"chase_yaw": 0.0,
+		"chase_pitch": 0.30,
+		"chase_distance": 27.0,
+		"cab_yaw": look_yaw,
+		"cab_pitch": look_pitch,
+		"free_yaw": 0.0,
+		"free_pitch": 0.0,
+		"drive_mode": "Explore",
+		"in_game_time_s": elapsed_s,
+		"brake_command": float(clampi(sim.get_brake(), 0, 5)) / 5.0,
+		"time_of_day": fposmod(clock_s / 3600.0, 24.0),
+		"weather": "Clear",
+	}
+
+
+# Put the session back into a saved state (Resume).
+func apply_save(d: Dictionary) -> void:
+	if sim == null: return
+	sim.set_s_front(clampf(float(d.get("s_front", 0.0)), 0.0, path.length))
+	sim.set_speed_mps(clampf(float(d.get("speed_mps", 0.0)), 0.0, 149.0))
+	sim.set_throttle(clampi(int(d.get("throttle", 0)), 0, 8))
+	sim.set_brake(clampi(int(d.get("brake", 0)), 0, 5))
+	var rev: String = str(d.get("reverser", "Forward"))
+	sim.set_reverser(maxi(0, REVERSER_KEYS.find(rev)))
+	elapsed_s = maxf(0.0, float(d.get("in_game_time_s", 0.0)))
+	clock_s = fposmod(float(d.get("time_of_day", 12.0)), 24.0) * 3600.0
+	look_yaw = clampf(float(d.get("cab_yaw", 0.0)), -look_yaw_limit, look_yaw_limit)
+	look_pitch = clampf(float(d.get("cab_pitch", CAB_PITCH_DEFAULT)), -look_pitch_limit, look_pitch_limit)
+	set_camera_mode(str(d.get("camera_mode", "Chase")).to_lower())
+	refresh_view()
+
+
 # --- helpers for the proof scene and the merged game -----------------------
 
 # Drive the train forward by a number of simulated seconds (no rendering).
@@ -288,9 +402,11 @@ func simulate(seconds: float) -> void:
 		return
 	var steps: int = int(seconds / 0.05)
 	clock_s = fposmod(clock_s + seconds, 86400.0)
+	elapsed_s += seconds
 	for i in range(steps):
 		var sf: float = sim.get_s_front()
 		var smp: Dictionary = path.sample(sf)
 		sim.step(0.05, float(smp["grade"]), path.speed_limit_for(sf, sim.consist_length()))
 	_place()
 	_push_ui()
+	_update_sound(0.0)

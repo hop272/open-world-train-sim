@@ -12,6 +12,8 @@
 #include <godot_cpp/classes/base_material3d.hpp>
 #include <godot_cpp/classes/geometry_instance3d.hpp>
 #include <godot_cpp/classes/engine.hpp>
+#include <godot_cpp/classes/image.hpp>
+#include <godot_cpp/classes/image_texture.hpp>
 #include <godot_cpp/classes/label3d.hpp>
 #include <godot_cpp/classes/mesh_instance3d.hpp>
 #include <godot_cpp/classes/node3d.hpp>
@@ -25,7 +27,9 @@
 #include <godot_cpp/variant/basis.hpp>
 #include <godot_cpp/variant/color.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
+#include <godot_cpp/variant/packed_byte_array.hpp>
 #include <godot_cpp/variant/packed_float32_array.hpp>
+#include <godot_cpp/variant/packed_vector2_array.hpp>
 #include <godot_cpp/variant/packed_int32_array.hpp>
 #include <godot_cpp/variant/packed_string_array.hpp>
 #include <godot_cpp/variant/packed_vector3_array.hpp>
@@ -114,6 +118,73 @@ MeshInstance3D* mesh_instance(const tcore::MeshData& md, const String& name = St
     MeshInstance3D* mi = memnew(MeshInstance3D);
     if (!name.is_empty()) mi->set_name(name);
     mi->set_mesh(to_mesh(md));
+    return mi;
+}
+
+// Textured quad for a painted dial face (the Rust dial_face_image laid on the
+// dial). Local X/Y span the face, UVs read left to right for the driver.
+MeshInstance3D* face_instance(const tcore::CabFace& f) {
+    float R = f.radius;
+    PackedVector3Array verts;
+    PackedVector3Array normals;
+    PackedVector2Array uvs;
+    PackedInt32Array idx;
+    verts.resize(4);
+    normals.resize(4);
+    uvs.resize(4);
+    verts.set(0, Vector3(-R, R, 0));
+    verts.set(1, Vector3(R, R, 0));
+    verts.set(2, Vector3(R, -R, 0));
+    verts.set(3, Vector3(-R, -R, 0));
+    for (int k = 0; k < 4; k++) normals.set(k, Vector3(0, 0, -1));
+    // u grows toward local -X (the driver's right) so the painted captions read
+    // the same way round as in the Rust mode.
+    uvs.set(0, Vector2(1, 0));
+    uvs.set(1, Vector2(0, 0));
+    uvs.set(2, Vector2(0, 1));
+    uvs.set(3, Vector2(1, 1));
+    idx.resize(6);
+    idx.set(0, 0);
+    idx.set(1, 1);
+    idx.set(2, 2);
+    idx.set(3, 0);
+    idx.set(4, 2);
+    idx.set(5, 3);
+    Array arrays;
+    arrays.resize(Mesh::ARRAY_MAX);
+    arrays[Mesh::ARRAY_VERTEX] = verts;
+    arrays[Mesh::ARRAY_NORMAL] = normals;
+    arrays[Mesh::ARRAY_TEX_UV] = uvs;
+    arrays[Mesh::ARRAY_INDEX] = idx;
+    Ref<ArrayMesh> mesh;
+    mesh.instantiate();
+    mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
+
+    Ref<Image> img;
+    img.instantiate();
+    PackedByteArray bytes;
+    bytes.resize((int)f.rgba.size());
+    memcpy(bytes.ptrw(), f.rgba.data(), f.rgba.size());
+    img->set_data(f.size, f.size, false, Image::FORMAT_RGBA8, bytes);
+    img->generate_mipmaps();
+    Ref<ImageTexture> tex = ImageTexture::create_from_image(img);
+
+    Ref<StandardMaterial3D> mat;
+    mat.instantiate();
+    mat->set_albedo(Color(1, 1, 1, 1));
+    mat->set_texture(BaseMaterial3D::TEXTURE_ALBEDO, tex);
+    // Unshaded, like the Rust face material (albedo plus 0.55 emission):
+    // the painted ink stays bright and the dial face stays dark at any light.
+    mat->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
+    mat->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
+    mat->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
+    mat->set_texture_filter(BaseMaterial3D::TEXTURE_FILTER_LINEAR_WITH_MIPMAPS);
+    mesh->surface_set_material(0, mat);
+
+    MeshInstance3D* mi = memnew(MeshInstance3D);
+    mi->set_name(String("DialFace_") + String::utf8(f.key.c_str()));
+    mi->set_mesh(mesh);
+    mi->set_transform(Transform3D(gb(f.basis), v3(f.pivot)));
     return mi;
 }
 
@@ -235,6 +306,7 @@ public:
         if (data.id.empty()) return;
         MeshInstance3D* statics = mesh_instance(data.statics, "Interior");
         add_child(statics);
+        for (const auto& f : data.faces) add_child(face_instance(f));
         for (const auto& l : data.labels) add_text(this, l, 1.0f);
         for (const auto& lt : data.lights) {
             OmniLight3D* light = memnew(OmniLight3D);
@@ -302,7 +374,10 @@ public:
                 double val = value_for(d.value_kind, throttle_n, brake_n, rev, speed_kmh, pipe_psi, cyl_psi, main_psi, amps, fuel_pct, load_pct);
                 double frac = d.vmax > d.vmin ? (val - d.vmin) / (d.vmax - d.vmin) : 0.0;
                 frac = frac < 0.0 ? 0.0 : (frac > 1.0 ? 1.0 : frac);
-                float ang = (float)(d.from_deg + (d.to_deg - d.from_deg) * frac);
+                // Same angle rule as the Rust mode (sweep always clockwise
+                // from from_deg to to_deg), so the needle matches the painted
+                // tick arc.
+                float ang = tcore::dial_angle_degrees(d.from_deg, d.to_deg, (float)frac);
                 // Compose the dial basis with a rotation about its local Z.
                 tcore::Basis lr = tcore::rot_z(ang);
                 tcore::Basis bb = d.basis;

@@ -84,6 +84,8 @@ class Parser:
             v = self.tuple_or_dict()
             if isinstance(v, dict) and set(v.keys()) == {"0"}:
                 v = v["0"]
+            if isinstance(v, list) and len(v) == 1:
+                v = v[0]
             return v
         if ident == "None":
             return None

@@ -100,18 +100,51 @@ written before that and the runtime loads the `.so` normally.
 6. Keys: `W`/`S` throttle up/down (with the brake released first, as a driver
    would), `D` brake apply, `A` brake release, `R` reverser (only when
    stopped), `Space` horn, `E` emergency brake, `H` lights, `C` camera,
-   `1` cab, `2` chase, `3` side, `F12` hide HUD. Set `input_enabled = false`
-   when the game wants to drive the train itself: `sim.set_throttle(n)`,
-   `sim.set_brake(n)`, `sim.set_reverser(0 forward / 1 neutral / 2 reverse)`.
+   `1` cab, `2` chase, `3` side, `V` reset the cab look to forward, `F3` FPS
+   counter (saved in settings), `F12` hide HUD. In the cab, hold the right
+   mouse button and drag to look around (limits from `cab.ron`). Set
+   `input_enabled = false` when the game wants to drive the train itself:
+   `sim.set_throttle(n)`, `sim.set_brake(n)`,
+   `sim.set_reverser(0 forward / 1 neutral / 2 reverse)`.
    Start menu: mouse (route, activity, locomotive/consist, starting at,
    heading to, time, weather, Start), or arrow keys/Enter to pick and start;
-   `Esc` goes back to the menu, `F3` shows FPS, `F9` resumes/replays.
+   `Esc` goes back to the menu, `F1` key commands, `F2` Options (quality,
+   master volume, camera, FPS counter, mouse sensitivity, speed limit
+   enforce), `F9` resumes from the save. The menu remembers the last choices
+   and shows the save summary (route / train / km / time) when a save exists.
 7. In the merged project (`godot/`): copy `trains/` and `ui/` into `godot/`.
    Proof-only files that can be removed from a merged copy:
    `trains/project.godot`, `trains/proof/` and the `trains/ui` symlink (the
    real `ui/` folder is `res://ui`). The merged project keeps its own main
    scene and data/lineside/native folders; `trains/` and `ui/` need nothing
    else from them.
+
+## Cab, sound, settings and saves (Rust Open World parity)
+
+- Painted dial faces: `cab_faces.cpp` paints each gauge face (dark hub,
+  rings, ticks, numbers, captions) with the same stroke font and layout as
+  the Rust `dial_face_image` (512x512 RGBA), shown on an unshaded alpha quad
+  behind the needles. The cab interior is built mirrored in X so the Godot
+  cab camera shows it as the Rust view does (driver on the left).
+- Cab sound (`scripts/cab_sound.gd`): the eight Rust WAVs in
+  `assets/sounds/` (aws, idle, load, hum, wind, squeal, horn, clack). Idle,
+  load (engine), wind, squeal, hum and AWS levels and pitches follow the Rust
+  formulas and are multiplied by the master volume; horn is a 1.8 s one-shot
+  on `Space`; the rail clack fires every 18 m. Loops are 2D players; horn and
+  clack are 3D players at the locomotive.
+- Mouse look: hold the right mouse button and drag in the cab; limits come
+  from `cab.ron`; `V` returns to the forward view.
+- Settings and saves (`scripts/app_store.gd`) use the Rust folder layout:
+  config dir `LINUX_TRAINSIM_CONFIG_DIR` (else `$XDG_CONFIG_HOME/linux-trainsim`,
+  else `~/.config/linux-trainsim`) with `settings.ron` and `save.ron`
+  (version 2); data dir `LINUX_TRAINSIM_OPENWORLD_DIR` (else
+  `$XDG_DATA_HOME/linux-trainsim/openworld`, else
+  `~/.local/share/linux-trainsim/openworld`) with `map/last_area.txt`.
+  The session saves every 10 s, on Back and on window close; `F9` or the
+  menu goes back to the saved place, train, camera and speed.
+- Quality from `settings.ron`: Medium = the default look; Low = glow, SSR and
+  SSAO off, 140 m sun shadow, 3D at 67 %; High = wider and stronger SSAO,
+  96 SSR steps, 450 m sun shadow.
 
 For steps that belong to the game (scoring, missions, signals), read from the
 session: `session.sim` (speed, notches, gauges, traction/brake force,
@@ -171,12 +204,19 @@ stopping distance, speeding flag, auto-brake flag), `session.cam`,
 ## Proof (software rendering, no GPU)
 
 The proof run lives in the main project (`godot/core/main.gd`). With
-`OW_GAME_SHOTS=<dir>` it opens the start menu, presses Start on the real
-Stirling – Dunblane point with the HST 43159, simulates throttle and brake,
-and saves sixteen frames (start menu, HST chase/side/cab at Stirling, cab and
-chase along the cutting, cutting outside, three level-crossing views, all
-Stirling platforms, footbridge, name board) and, when `OW_DEBUG_POINT=tuebingen`
-is set, the Tuebingen yard turnouts and yard overhead. It then quits.
+`OW_GAME_SHOTS=<dir>` it opens the start menu (01 start menu, 01b Options
+dialog), presses Start on the real Stirling – Dunblane point with the HST
+43159, simulates throttle and brake and saves frames for the HST
+chase/side/cab at Stirling, the cab at about 60 km/h (05), the cab braking
+(17), the cab after a right-drag mouse look (18) and the FPS counter on (19),
+and the other four cabs with painted dials (20, one frame per cab). It also
+checks the sound levels and the capture audio on the master bus (standstill,
+about 60 km/h under power, at speed, horn, braking), the `V` reset to the
+forward view, `F3` saved in settings.ron, settings.ron / save.ron /
+last_area.txt written and read back, and a resume from save. Then it
+simulates the cutting, level crossings and stations and, when
+`OW_DEBUG_POINT=tuebingen` is set, the Tuebingen yard turnouts and yard
+overhead. It then quits.
 
 Under a headless display use the repo script:
 
@@ -193,25 +233,33 @@ renderer on software Vulkan.
 ## What is ready and what is not
 
 Ready and seen in proof frames: all five consists with liveries, windows,
-lights, bogies and wheels; 3D cabs from `cab.ron` with moving needles, levers
-and lamps; HUD and minimap in the Rust Open World look; throttle/brake/
+lights, bogies and wheels; 3D cabs from `cab.ron` with Rust painted dial
+faces (dark hub, rings, ticks, numbers, captions per dial), moving needles,
+levers and lamps, built mirrored in X like the Rust cab view; cab sound with
+the eight Rust WAVs (idle, load, wind, squeal, hum, AWS, horn one-shot, rail
+clack) and master volume; cab look with the right mouse button and `V` reset;
+HUD and minimap in the Rust Open World look; F3 FPS counter; throttle/brake/
 reverser, speed limits and the speed limit assist; start menu in the Rust
-Open World look; horn sound (two-tone WAV) and headlight beam; sky, sun with
-soft shadows, fill light, glow, SSR, SSAO, fog, ACES tonemap and procedural
-PBR textures.
+Open World look with memory of the last choices, Options dialog and resume
+(F9); settings.ron, save.ron and last_area.txt in the Rust folder layout;
+horn sound (two-tone WAV) and headlight beam; sky, sun with soft shadows, fill
+light, glow, SSR, SSAO, fog, ACES tonemap and procedural PBR textures;
+quality levels Low / Medium / High.
 
 Not in yet (gaps against the Rust game):
 
 - The models are rebuilt in C++ from the same catalog, livery colours and
   `cab.ron` data, not copied line for line from the Rust model builders
   (`hst_power_car.rs`, `hst_cab.rs`, `cabview.rs`, ...), so body and cab
-  details are simpler: cab instruments are plain faces, tick marks, needles
-  and labels without the Rust painted panel/dial textures, and grilles,
-  roof gear and underframe parts are reduced.
-- Sound: only the horn. No engine, rolling or brake sound.
-- Cab view: fixed to the leading vehicle's cab, no mouse look. The view
-  stays in the leading cab when the train is reversed. Readouts are on the HUD,
-  not in a separate cab bar.
+  details are simpler: the cab panel is plain painted metal, not the Rust
+  painted panel texture, and grilles, roof gear and underframe parts are
+  reduced.
+- Sound: the WAVs, levels and formulas match the Rust mix, but the engine
+  loops play as 2D players (no 3D falloff with camera distance for the
+  loops).
+- Cab view: fixed to the leading vehicle's cab. The view stays in the leading
+  cab when the train is reversed. Readouts are on the HUD, not in a separate
+  cab bar.
 - Rust extras such as missions/scoring, freight loading, doors and the
   launcher's other screens are outside this folder.
 - The real-track path through `OWWorld` is wired in `TrackSource.build()` and

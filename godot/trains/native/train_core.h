@@ -280,6 +280,18 @@ struct CabDyn {
     float lamp_radius = 0.016f;
 };
 
+// Painted instrument face (RGBA texture) laid on one dial: ported from the
+// Rust Open World mode's dial_face_image (main-rc 110c67de).
+struct CabFace {
+    std::string key;
+    V3 pivot;               // quad centre in cab space
+    Basis basis;            // quad frame: X/Y in the face, Z out of the panel
+    float radius = 0.05f;   // dial radius (quad is radius * 2 square)
+    int size = 512;
+    bool amber = false;
+    std::vector<unsigned char> rgba;
+};
+
 struct CabData {
     std::string id, title;
     V3 eye_point{0, 3.0f, 0};
@@ -290,8 +302,20 @@ struct CabData {
     std::vector<LabelDef> labels;
     std::vector<CabLightDef> lights;
     std::vector<CabReadout> readouts;
+    std::vector<CabFace> faces;
 };
 
 CabData build_cab(const std::string& id);
+
+// Paint one dial face into an RGBA buffer (size x size), the same look as the
+// Rust mode's painted gauge faces.
+void paint_dial_face(const char* label, const char* unit, const char* label_left, const char* label_right, float dmin,
+                     float dmax, float major_step, float minor_step, float from_deg, float to_deg, bool amber, int size,
+                     std::vector<unsigned char>& rgba);
+
+// Dial needle angle in degrees clockwise from 12 o'clock, the Rust
+// OpenRails-style convention: the sweep always runs clockwise from
+// from_deg to to_deg.
+float dial_angle_degrees(float from_deg, float to_deg, float fraction);
 
 }  // namespace tcore

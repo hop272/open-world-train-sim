@@ -8,7 +8,14 @@ extends Node3D
 ## along those tracks with HUD, minimap, cab view and camera views.
 ##
 ## Keys after START DRIVING: W/S throttle, D/A brake, R reverser, Space horn,
-## E emergency, H lights, C camera, 1 cab, 2 chase, 3 side, F12 hide HUD.
+## E emergency, H lights, C camera, 1 cab, 2 chase, 3 side, F3 FPS counter,
+## F12 hide HUD. In the cab: hold right mouse button to look around, V looks
+## straight ahead again.
+##
+## Settings and saves (res://trains/scripts/app_store.gd): settings.ron and
+## save.ron in the same user config folder as the Rust mode
+## ($LINUX_TRAINSIM_CONFIG_DIR or $XDG_CONFIG_HOME/linux-trainsim or
+## $HOME/.config/linux-trainsim), last_area.txt in the open world data folder.
 ##
 ## Proof run (saves PNG frames and quits):
 ##   OW_CACHE=<cache> OW_GAME_SHOTS=<dir> godot --path godot
@@ -18,16 +25,20 @@ extends Node3D
 
 const TrainEnv = preload("res://trains/scripts/train_env.gd")
 const TrackSource = preload("res://trains/scripts/track_source.gd")
+const AppStore = preload("res://trains/scripts/app_store.gd")
 
 var core
 var session
 var path
 var world: Node3D
 var menu
+var store
 var _menu_layer: CanvasLayer
 var _env_done := false
+var _env_nodes := {}
 var _proof_cam: Camera3D
 var _active_point := {}
+var _autosave_t := 0.0
 
 
 func _ready() -> void:
@@ -40,6 +51,7 @@ func _ready() -> void:
 		get_tree().quit(1)
 		return
 	core = ClassDB.instantiate("TrainCore")
+	store = AppStore.new()
 	var shots := OS.get_environment("OW_GAME_SHOTS")
 	if shots != "":
 		await _run_proof(shots)
@@ -51,8 +63,23 @@ func _ready() -> void:
 # ---------------------------------------------------------------- environment --
 func _ensure_env() -> void:
 	if not _env_done:
-		TrainEnv.install(self)
+		_env_nodes = TrainEnv.install(self)
+		TrainEnv.apply_quality(_env_nodes, str(store.settings.get("quality", "Medium")))
 		_env_done = true
+
+
+func _process(delta: float) -> void:
+	# Autosave every 10 s while driving.
+	if session != null and _menu_layer != null and not _menu_layer.visible:
+		_autosave_t += delta
+		if _autosave_t >= 10.0:
+			_autosave_t = 0.0
+			_save_session_now()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		_save_session_now()
 
 
 func _texture(name: String) -> ImageTexture:
@@ -142,18 +169,64 @@ func _open_menu() -> void:
 		menu = load("res://ui/start_menu.gd").new()
 		_menu_layer.add_child(menu)
 		menu.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-		menu.setup(core, TrackSource.all_points())
+		menu.setup(core, TrackSource.all_points(), {}, store)
 		menu.start_requested.connect(_on_start_requested)
 		menu.back_requested.connect(_on_back_requested)
+		menu.options_changed.connect(_on_options_changed)
+		menu.resume_requested.connect(_on_resume_requested)
 	_menu_layer.visible = true
+
+
+func _on_options_changed() -> void:
+	# Apply the changed settings right away (menu and driving session).
+	TrainEnv.apply_quality(_env_nodes, str(store.settings.get("quality", "Medium")))
+	if session != null:
+		session.store = store
+		session.input_enabled = true
+		if session.hud != null:
+			session.hud.show_fps = bool(store.settings.get("show_fps", false))
+			session.hud.queue_redraw()
+		session.sim.set_enforce_speed_limit(bool(store.settings.get("enforce_speed_limit", true)))
+		if menu != null:
+			menu.queue_redraw()
 
 
 func _on_back_requested() -> void:
 	if session == null:
+		_save_session_now()
 		get_tree().quit()
 		return
+	_save_session_now()
 	_stop_drive()
+	store.reload_save()
 	_open_menu()
+	if menu != null:
+		menu.queue_redraw()
+
+
+# Write save.ron for the running session (last train, route, start point and
+# driving state), in the same file layout as the Rust mode.
+func _save_session_now() -> void:
+	if session == null or _active_point.is_empty() or store == null:
+		return
+	var d: Dictionary = session.save_snapshot(str(_active_point.get("id", "")), str(_active_point.get("name", "")), int(store.settings.get("selected_route", 0)))
+	store.write_save(d)
+
+
+func _on_resume_requested() -> void:
+	if store == null or store.save.is_empty():
+		return
+	var d: Dictionary = store.save.duplicate(true)
+	var point := _find_point(str(d.get("start_point", "")))
+	if point.is_empty():
+		for p in TrackSource.all_points():
+			if str(p.get("name", "")) == str(d.get("route_name", "")):
+				point = p
+				break
+	if point.is_empty():
+		print("[game] saved session route is not in this build: %s" % str(d.get("route_name", "")))
+		return
+	_start_drive(point, clampi(int(d.get("train_index", 1)), 0, core.train_count() - 1), d)
 
 
 func _stop_drive() -> void:
@@ -173,6 +246,15 @@ func _on_start_requested(train_index: int, point_id: String) -> void:
 	var point := _find_point(point_id)
 	if point.is_empty():
 		return
+	# Remember the last train, route and start point in settings.ron.
+	if store != null:
+		store.settings["selected_train"] = train_index
+		store.settings["selected_start"] = str(point.get("id", ""))
+		store.save_settings()
+	_start_drive(point, train_index, {})
+
+
+func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) -> void:
 	if _menu_layer != null:
 		_menu_layer.visible = false
 	_stop_drive()
@@ -189,6 +271,7 @@ func _on_start_requested(train_index: int, point_id: String) -> void:
 		print("[game] could not build %s: %s" % [str(point.get("name", "")), note])
 		if _menu_layer != null:
 			_menu_layer.visible = true
+		_active_point = {}
 		return
 	if world != null:
 		_dress_world(world)
@@ -203,15 +286,26 @@ func _on_start_requested(train_index: int, point_id: String) -> void:
 			print("[game] lineside:\n", ln)
 	session = load("res://trains/scripts/train_session.gd").new()
 	add_child(session)
-	session.setup(core, train_index, path)
-	session.set_camera_mode("chase")
-	var sf: float = minf(path.length - 15.0, session.sim.consist_length() + 25.0)
-	session.sim.set_s_front(sf)
-	session.sim.set_speed_mps(0.0)
+	session.setup(core, train_index, path, store)
+	session.sim.set_enforce_speed_limit(bool(store.settings.get("enforce_speed_limit", true)))
 	session.input_enabled = true
 	session.lights_on = true
-	session.refresh_view()
-	print("[game] drive: %s on %s; path %.0f m; real world=%s" % [str(session.info["name"]), str(point.get("name", "")), path.length, str(world != null)])
+	_autosave_t = 0.0
+	if not load_save.is_empty():
+		# Resume: back to the saved place, controls, camera and look angles.
+		session.apply_save(load_save)
+		print("[game] resume: %s on %s at s=%.1f m, speed %.1f km/h, camera %s" % [str(session.info["name"]), str(point.get("name", "")), session.sim.get_s_front(), session.sim.speed_kmh(), session.camera_mode])
+	else:
+		var cam_mode: String = str(store.settings.get("camera_mode", "Chase")).to_lower()
+		session.set_camera_mode(cam_mode if ["chase", "cab", "side"].has(cam_mode) else "chase")
+		var sf: float = minf(path.length - 15.0, session.sim.consist_length() + 25.0)
+		session.sim.set_s_front(sf)
+		session.sim.set_speed_mps(0.0)
+		session.refresh_view()
+	# Remember the last route area for the open world map, and write the save.
+	store.save_last_area(point)
+	_save_session_now()
+	print("[game] drive: %s on %s; path %.0f m; real world=%s; camera=%s" % [str(session.info["name"]), str(point.get("name", "")), path.length, str(world != null), session.camera_mode])
 
 
 func _find_point(id: String) -> Dictionary:
@@ -262,6 +356,66 @@ func _cam(eye: Vector3, look: Vector3, fov: float = 60.0, up: Vector3 = Vector3.
 	return _proof_cam
 
 
+# --- proof helpers: cab sound, input events ------------------------------------
+func _sound_report(tag: String) -> void:
+	if session == null or session.sound == null:
+		return
+	var lv: Dictionary = session.sound.last_levels
+	var db: Dictionary = session.sound.applied_db()
+	print("[proof] sound %s: kmh=%.1f throttle=%d brake=%d master=%.2f | idle %.3f (%.1f dB) load %.3f (%.1f dB) wind %.3f (%.1f dB) squeal %.3f (%.1f dB) hum %.3f (%.1f dB) | engine pitch %.2f wind pitch %.2f squeal pitch %.2f | clacks=%d horn_playing=%s" % [
+		tag, session.sim.speed_kmh(), session.sim.get_throttle(), session.sim.get_brake(), float(lv.get("master", 0.0)),
+		float(lv.get("idle", 0.0)), float(db.get("idle", -80.0)), float(lv.get("load", 0.0)), float(db.get("load", -80.0)),
+		float(lv.get("wind", 0.0)), float(db.get("wind", -80.0)), float(lv.get("squeal", 0.0)), float(db.get("squeal", -80.0)),
+		float(lv.get("hum", 0.0)), float(db.get("hum", -80.0)), float(lv.get("engine_speed", 1.0)), float(lv.get("wind_speed", 1.0)),
+		float(lv.get("squeal_speed", 1.0)), int(session.sound.clack_count),
+		str(session.sound._horn != null and session.sound._horn.playing)])
+
+
+# Measure the mixed output on the Master bus (Dummy audio driver still mixes).
+func _sound_rms(cap: AudioEffectCapture, tag: String) -> void:
+	cap.clear_buffer()
+	await get_tree().create_timer(0.45).timeout
+	var n: int = cap.get_frames_available()
+	var arr: PackedVector2Array = cap.get_buffer(mini(n, 60000))
+	if arr.size() == 0:
+		print("[proof] sound capture %s: no audio frames from the Dummy output (players only)" % tag)
+		return
+	var sum := 0.0
+	var peak := 0.0
+	for v in arr:
+		sum += v.x * v.x + v.y * v.y
+		peak = maxf(peak, maxf(absf(v.x), absf(v.y)))
+	var rms: float = sqrt(sum / float(arr.size() * 2))
+	print("[proof] sound capture %s: frames=%d rms=%.4f peak=%.3f" % [tag, arr.size(), rms, peak])
+
+
+# Hold the right mouse button and move the mouse in steps, as a player does.
+func _mouse_drag(delta: Vector2) -> void:
+	var steps := 6
+	for i in range(steps):
+		var ev := InputEventMouseMotion.new()
+		ev.button_mask = MOUSE_BUTTON_MASK_RIGHT
+		ev.relative = delta / float(steps)
+		ev.position = Vector2(640.0, 360.0) + delta * (float(i + 1) / float(steps))
+		Input.parse_input_event(ev)
+		await _frames(1)
+
+
+func _press_key(keycode: int) -> void:
+	var ev := InputEventKey.new()
+	ev.keycode = keycode
+	ev.physical_keycode = keycode
+	ev.pressed = true
+	Input.parse_input_event(ev)
+	await _frames(2)
+	var up := InputEventKey.new()
+	up.keycode = keycode
+	up.physical_keycode = keycode
+	up.pressed = false
+	Input.parse_input_event(up)
+	await _frames(1)
+
+
 func _path_s_near(x: float, z: float) -> float:
 	var best := 1e20
 	var bs := 0.0
@@ -285,6 +439,28 @@ func _run_proof(dir: String) -> void:
 	await _frames(2)
 	await _save(dir, "01_start_menu.png")
 	print("[proof] menu: train=%d point=%s; menu points=%s" % [menu.get_selected_train(), str(menu.get_selected_point().get("name", "")), str(TrackSource.all_points().map(func(p): return p["id"]))])
+
+	# ---- Settings (Options dialog, F2): change, save to settings.ron, frame ----
+	menu.open_options()
+	await _frames(2)
+	menu._opt_step(1, 1)  # Sound volume 80 % -> 85 %
+	menu._opt_step(3, 1)  # FPS counter off -> on
+	await _frames(2)
+	await _save(dir, "01b_options_dialog.png")
+	var stxt: String = FileAccess.get_file_as_string(store.settings_path())
+	print("[proof] options: path=%s master_volume=%.2f show_fps=%s; settings.ron has show_fps: true -> %s" % [store.settings_path(), float(store.settings["master_volume"]), str(store.settings["show_fps"]), str(stxt.contains("show_fps: true"))])
+	menu._opt_step(0, 1)  # Medium -> High
+	var hi_ok: bool = (_env_nodes["env"].environment as Environment).ssr_enabled and (_env_nodes["env"].environment as Environment).ssr_max_steps == 96
+	menu._opt_step(0, 1)  # High -> Low
+	var low_env: Environment = _env_nodes["env"].environment
+	print("[proof] quality High ok=%s; Low: glow=%s ssr=%s ssao=%s shadow_max=%.0f scale=%.2f" % [str(hi_ok), str(low_env.glow_enabled), str(low_env.ssr_enabled), str(low_env.ssao_enabled), (_env_nodes["sun"] as DirectionalLight3D).directional_shadow_max_distance, get_viewport().scaling_3d_scale])
+	menu._opt_step(0, 1)  # Low -> Medium
+	menu._opt_step(1, -1)  # Sound back to 80 %
+	menu._opt_step(3, 1)  # FPS counter back off for now
+	menu.close_options()
+	var stxt2: String = FileAccess.get_file_as_string(store.settings_path())
+	print("[proof] options restored: quality=%s master_volume=%.2f show_fps=%s; settings.ron has show_fps: false -> %s" % [str(store.settings["quality"]), float(store.settings["master_volume"]), str(store.settings["show_fps"]), str(stxt2.contains("show_fps: false"))])
+	await _frames(1)
 
 	# Flow check through the menu signal: the default real pin (Stirling - Dunblane).
 	menu.start_requested.emit(1, "stirling_dunblane")
@@ -341,20 +517,40 @@ func _run_proof(dir: String) -> void:
 	await _save(dir, "04_hst_at_platform.png")
 
 	# ---- Drive test: throttle then brake (simulated), report speed and distance ----
+	var cap := AudioEffectCapture.new()
+	cap.buffer_length = 2.0
+	AudioServer.add_bus_effect(0, cap)
 	session.set_camera_mode("cab")
 	session.sim.set_s_front(st_path_s + 40.0)
 	session.sim.set_speed_mps(0.0)
 	session.sim.set_throttle(0)
 	session.sim.set_brake(0)
 	session.sim.set_reverser(0)
+	session.reset_look()
 	session.simulate(2.0)
+	session.refresh_view()
+	_sound_report("standstill")
+	await _sound_rms(cap, "standstill")
 	var s0: float = session.sim.get_s_front()
 	session.sim.set_throttle(6)
-	session.simulate(40.0)
+	# Step up to about 60 km/h under power first, then on to the 40 s mark.
+	var t_acc := 0.0
+	while session.sim.speed_kmh() < 60.0 and t_acc < 39.0:
+		session.simulate(1.0)
+		t_acc += 1.0
+	session.refresh_view()
+	_sound_report("about 60 km/h under power")
+	await _sound_rms(cap, "about 60 km/h under power")
+	if 40.0 - t_acc > 0.0:
+		session.simulate(40.0 - t_acc)
 	var s1: float = session.sim.get_s_front()
 	var v1: float = session.sim.speed_kmh()
 	session.refresh_view()
 	await _save(dir, "05_hst_43159_cab_hud_minimap.png")
+	_sound_report("at speed after throttle 6 for 40 s")
+	var horn_ok: bool = session.sound.play_horn()
+	print("[proof] horn: played=%s horns=%d length=%.2f s volume=%.2f dB master=%.2f" % [str(horn_ok), int(session.sound.horn_count), float(session.sound._horn.stream.get_length()), float(session.sound._horn.volume_db), float(session.store.settings.get("master_volume", 0.8))])
+	await _sound_rms(cap, "horn")
 	session.sim.set_throttle(0)
 	session.sim.set_brake(3)
 	var vb0: float = session.sim.speed_kmh()
@@ -364,8 +560,88 @@ func _run_proof(dir: String) -> void:
 	print("[proof] drive HST: throttle 6 for 40 s: speed %.1f km/h, distance %.1f m (s %.1f -> %.1f); brake 3 for 18 s: speed %.1f -> %.1f km/h, distance %.1f m; clock %.0f s; next_limit=%s" % [
 		v1, s1 - s0, s0, s1, vb0, v2, s2 - s1, float(session.clock_s), str(session._next_limit_ahead(s2, path.speed_limit_for(s2, session.sim.consist_length())))])
 	session.sim.set_brake(5)
-	session.simulate(25.0)
-	print("[proof] drive HST: after brake 5 for 25 s: speed %.1f km/h, s=%.1f m" % [session.sim.speed_kmh(), session.sim.get_s_front()])
+	var t_brk := 0.0
+	while session.sim.speed_kmh() > 24.0 and t_brk < 80.0:
+		session.simulate(1.0)
+		t_brk += 1.0
+	session.refresh_view()
+	_sound_report("braking, brake 5")
+	await _sound_rms(cap, "braking, brake 5")
+	await _save(dir, "17_hst_cab_braking.png")
+	session.simulate(30.0)
+	print("[proof] drive HST: after brake 5 for %.0f s: speed %.1f km/h, s=%.1f m" % [t_brk + 30.0, session.sim.speed_kmh(), session.sim.get_s_front()])
+
+	# ---- Mouse look in the cab: hold right button and drag, frame, then V ----
+	session.input_enabled = true
+	session.refresh_view()
+	var yaw_before: float = session.look_yaw
+	await _mouse_drag(Vector2(260.0, -30.0))
+	session.refresh_view()
+	await _frames(2)
+	print("[proof] cab mouse look: before yaw %.1f deg; after right-drag: look_yaw %.1f deg, look_pitch %.1f deg (limits +-%.0f yaw, +-%.0f pitch)" % [rad_to_deg(yaw_before), rad_to_deg(session.look_yaw), rad_to_deg(session.look_pitch), rad_to_deg(session.look_yaw_limit), rad_to_deg(session.look_pitch_limit)])
+	await _save(dir, "18_hst_cab_mouse_look_right.png")
+	# V: back to the forward view.
+	await _press_key(KEY_V)
+	var look_reset: bool = session.look_forward()
+	session.refresh_view()
+	await _frames(2)
+	print("[proof] cab look reset (V): look_yaw %.2f deg, look_pitch %.2f rad, forward view=%s" % [rad_to_deg(session.look_yaw), session.look_pitch, str(look_reset)])
+	# F3: FPS counter on (saved in settings.ron), frame, then off again.
+	await _press_key(KEY_F3)
+	var fps_on: bool = session.hud.show_fps
+	await _frames(2)
+	await _save(dir, "19_hst_cab_fps_counter_on.png")
+	var stxt3: String = FileAccess.get_file_as_string(store.settings_path())
+	print("[proof] FPS counter F3: hud.show_fps=%s, settings.ron has show_fps: true -> %s" % [str(fps_on), str(stxt3.contains("show_fps: true"))])
+	await _press_key(KEY_F3)
+	print("[proof] FPS counter F3 again: hud.show_fps=%s" % str(session.hud.show_fps))
+	session.input_enabled = false
+
+	# ---- Save (save.ron) and resume from the menu signal ----
+	_save_session_now()
+	var sv_before: Dictionary = store.save.duplicate(true)
+	print("[proof] save.ron: path=%s version=%d route='%s' train='%s' train_index=%d start_point=%s s_front=%.1f throttle=%d brake=%d camera=%s in_game_time_s=%.1f summary='%s'" % [store.save_path(), int(sv_before.get("version", 0)), str(sv_before.get("route_name", "")), str(sv_before.get("train_name", "")), int(sv_before.get("train_index", -1)), str(sv_before.get("start_point", "")), float(sv_before.get("s_front", 0.0)), int(sv_before.get("throttle", 0)), int(sv_before.get("brake", 0)), str(sv_before.get("camera_mode", "")), float(sv_before.get("in_game_time_s", 0.0)), store.summary()])
+	var la_txt: String = FileAccess.get_file_as_string(store.last_area_path())
+	print("[proof] last_area.txt: path=%s text='%s'" % [store.last_area_path(), la_txt.strip_edges()])
+	# A new reader object (as on a fresh start) must see the same settings and save.
+	var fresh = AppStore.new()
+	var same_settings: bool = str(fresh.settings["quality"]) == str(store.settings["quality"]) and absf(float(fresh.settings["master_volume"]) - float(store.settings["master_volume"])) < 0.001 and str(fresh.settings["camera_mode"]) == str(store.settings["camera_mode"]) and bool(fresh.settings["show_fps"]) == bool(store.settings["show_fps"]) and int(fresh.settings["selected_train"]) == int(store.settings["selected_train"]) and str(fresh.settings["selected_start"]) == str(store.settings["selected_start"])
+	var same_save: bool = not fresh.save.is_empty() and int(fresh.save.get("train_index", -1)) == int(sv_before.get("train_index", -2)) and absf(float(fresh.save.get("s_front", -1.0)) - float(sv_before.get("s_front", -2.0))) < 0.01 and str(fresh.save.get("start_point", "")) == str(sv_before.get("start_point", "x"))
+	print("[proof] reload from disk: settings equal=%s (quality=%s volume=%.2f camera=%s fps=%s train=%d start=%s); save equal=%s summary='%s'" % [str(same_settings), str(fresh.settings["quality"]), float(fresh.settings["master_volume"]), str(fresh.settings["camera_mode"]), str(fresh.settings["show_fps"]), int(fresh.settings["selected_train"]), str(fresh.settings["selected_start"]), str(same_save), fresh.summary()])
+	var prev_s: float = session.sim.get_s_front()
+	menu.resume_requested.emit()
+	await _frames(3)
+	if session == null or world == null or path == null:
+		print("[proof] FAILED: Resume did not rebuild the saved session")
+		get_tree().quit(1)
+		return
+	_freeze()
+	print("[proof] resume: %s on %s; s_front %.1f -> %.1f m, speed %.1f km/h, throttle %d, brake %d, camera=%s, look yaw %.1f deg, world=%s (from save.ron, start_point=%s)" % [str(session.info["name"]), str(_active_point.get("name", "")), prev_s, session.sim.get_s_front(), session.sim.speed_kmh(), session.sim.get_throttle(), session.sim.get_brake(), session.camera_mode, rad_to_deg(session.look_yaw), str(world != null), str(store.save.get("start_point", ""))])
+
+	# ---- Painted cab dials on the other trains: one cab frame each ----
+	var other_names: Array = []
+	for ti in [0, 2, 3, 4]:
+		var ns = load("res://trains/scripts/train_session.gd").new()
+		add_child(ns)
+		ns.setup(core, ti, path, store)
+		ns.set_process(false)
+		ns.input_enabled = false
+		ns.sim.set_s_front(st_path_s + 40.0)
+		ns.sim.set_speed_mps(0.0)
+		ns.sim.set_throttle(0)
+		ns.sim.set_brake(0)
+		ns.sim.set_reverser(0)
+		ns.set_camera_mode("cab")
+		ns.refresh_view()
+		var cfname: String = "20_cab_%s.png" % str(ns.info.get("cab", "train"))
+		await _save(dir, cfname)
+		other_names.append("%s (%s)" % [str(ns.info.get("cab", "?")), str(ns.info.get("name", ""))])
+		ns.queue_free()
+		await _frames(2)
+	print("[proof] other cab dial frames: %s" % str(other_names))
+	session.refresh_view()
+
+	# ---- Cut frames continue from the resumed session (world rebuilt above) ----
 
 	# ---- Cutting at Cornton (world route s ~ 2440-2520): cab, chase, outside ----
 	var cut_s: float = 2440.0 - first_s

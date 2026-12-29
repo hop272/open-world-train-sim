@@ -19,7 +19,7 @@ fi
 mkdir -p "$HERE/bin"
 "$CXX" -std=c++17 -O2 -fPIC -shared -Wall \
     -I"$HERE" -I"$GODOT_CPP/include" -I"$GODOT_CPP/gen/include" -I"$GODOT_CPP/gdextension" \
-    "$HERE/train_core.cpp" "$HERE/train_models.cpp" "$HERE/train_cabs.cpp" "$HERE/train_extension.cpp" \
+    "$HERE/train_core.cpp" "$HERE/train_models.cpp" "$HERE/train_cabs.cpp" "$HERE/cab_faces.cpp" "$HERE/train_extension.cpp" \
     "$GODOT_CPP/bin/libgodot-cpp.linux.$TARGET.x86_64.a" \
     -o "$HERE/bin/libtrain_core.linux.$TARGET.x86_64.so" -lpthread -ldl -lm
 echo "built $HERE/bin/libtrain_core.linux.$TARGET.x86_64.so"

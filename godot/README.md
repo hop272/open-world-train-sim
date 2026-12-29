@@ -14,7 +14,7 @@ code, no Rust, no Bevy.
 | `scenarios/*.json` | data | Start points and corridor sizes (`tuebingen`, `stirling`). Place data lives here, not in code. |
 | `tools/` | world core | `ow_fetch.py` (OSM + DEM cache), `build_native.sh`, `get_godot_cpp.sh`, `proof_linux.sh` (Xvfb + llvmpipe), `make_textures.py`. |
 | `data/`, `lineside/` | branch `godot-lineside` (copied, not merged) | C++ OSM/DEM readers and crossing/station mesh builders. Linked into `libow_native.so` through `native/src/ow_lineside_bridge.cpp`. |
-| `trains/`, `ui/` | branch `godot-trains` (copied, not merged) | Five trains in C++ (`trains/native/`), cabs, driving physics, HUD, track minimap, start menu with map, train env. |
+| `trains/`, `ui/` | branch `godot-trains` (copied, not merged) | Five trains in C++ (`trains/native/`), cabs with Rust painted dial faces, cab sound (Rust WAVs), driving physics, mouse look in the cab, HUD, track minimap, start menu with Options dialog and resume, settings.ron / save.ron, train env. |
 | `../packaging/` | lineside, updated here | `build_linux.sh` (working Linux folder with `libow_native.so` + train core), `build_windows.sh` (zip marked untested), `HOW_TO_RUN.md`. |
 
 ## Build, run, package
@@ -61,17 +61,27 @@ bash packaging/build_windows.sh                       # zip, UNTESTED
 ## What is ready and what is not
 
 Ready and checked with frames from this machine (software Vulkan, Mesa llvmpipe):
-start menu in the Rust Open World look (real start points only); real line load from
-the menu and from the scenario points; HST 43159 chase, side, cab (with HUD and
-minimap) at Stirling and cab/chase along the cutting, plus an outside view of the
-1:2.5 cutting slope; station "Stirling" with 8 platforms at real height and length,
-safety lines, 2 footbridges (deck, parapets, stairs with open railings) and 1 name
-board; level crossing "Ladysneuk Road" with deck flush (0.0000 m), rail strips across
-the deck and 4.23 % ramps; Tuebingen yard turnouts that join with 7 mapped buffer stops
-and no stop on a join; Linux package from `packaging/build_linux.sh` whose launcher
-produced the same 16 proof frames.
+start menu in the Rust Open World look (real start points only) with the Options dialog
+(quality Low/Medium/High, master volume, camera, FPS counter, mouse sensitivity, speed
+limit enforce); real line load from the menu and from the scenario points; HST 43159
+chase, side and cab at Stirling with Rust painted dial faces, HUD and minimap, the cab
+at about 60 km/h and braking, cab mouse look (right mouse button drag, `V` back to
+forward), FPS counter (F3), and the Class 66, 158, 390 and 08 cabs with painted dials;
+cab sound levels and capture on the master bus at standstill, about 60 km/h under power,
+at speed, horn and braking; settings.ron, save.ron and last_area.txt written in the
+Rust folder layout and read back, and a resume from save; cab/chase along the cutting
+plus an outside view of the 1:2.5 cutting slope; station "Stirling" with 8 platforms at
+real height and length, safety lines, 2 footbridges (deck, parapets, stairs with open
+railings) and 1 name board; level crossing "Ladysneuk Road" with deck flush (0.0000 m),
+rail strips across the deck and 4.23 % ramps; Tuebingen yard turnouts that join with 7
+mapped buffer stops and no stop on a join; Linux package from `packaging/build_linux.sh`
+whose launcher produced the same proof frames.
 
-Not ready / not verified: Windows package (untested, no DLLs in the zip); no GPU
+Not ready / not verified: Windows package (untested, no DLLs in the zip); the sound was
+checked with the Dummy audio driver and bus capture (no real sound card was heard); the
+cab panel is plain painted metal without the Rust painted panel texture; engine loops are
+2D players (horn and clack are 3D at the locomotive); the cab view stays in the leading cab
+when the train is reversed and readouts are on the HUD only; no GPU
 rendering was tested (software Vulkan only); bridges over the line, tunnel portals,
 signals and buildings are not drawn; the corridor is loaded once per start point (no
 streaming while driving yet); footbridge stairs are straight flights with open railings

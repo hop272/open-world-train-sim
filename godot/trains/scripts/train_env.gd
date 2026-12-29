@@ -194,3 +194,37 @@ static func install(parent: Node3D) -> Dictionary:
 	fill.shadow_enabled = false
 	parent.add_child(fill)
 	return {"env": we, "sun": sun, "sky": sky, "fill": fill}
+
+
+# Graphics quality setting (Options dialog): Low / Medium / High. Medium is
+# the normal look (the default); Low turns off glow, SSR and SSAO, shortens
+# the sun shadows and renders 3D at 67 %; High raises the SSAO radius/intensity and SSR steps and
+# lengthens the sun shadows.
+static func apply_quality(nodes: Dictionary, quality: String) -> void:
+	var q: String = quality if ["Low", "Medium", "High"].has(quality) else "Medium"
+	var we: WorldEnvironment = nodes.get("env", null)
+	var sun: DirectionalLight3D = nodes.get("sun", null)
+	if we != null and we.environment != null:
+		var env: Environment = we.environment
+		env.glow_enabled = q != "Low"
+		env.ssr_enabled = q != "Low"
+		env.ssao_enabled = q != "Low"
+		env.ssr_max_steps = 96 if q == "High" else 48
+		if q == "High":
+			env.ssao_radius = 1.9
+			env.ssao_intensity = 2.4
+	if sun != null:
+		if q == "Low":
+			sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+			sun.directional_shadow_max_distance = 140.0
+		else:
+			sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+			sun.directional_shadow_max_distance = 450.0 if q == "High" else 300.0
+	if we != null:
+		var vp: Viewport = we.get_viewport()
+		if vp != null:
+			if q == "Low":
+				vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+				vp.scaling_3d_scale = 0.67
+			else:
+				vp.scaling_3d_scale = 1.0

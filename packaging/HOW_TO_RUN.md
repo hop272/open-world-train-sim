@@ -55,9 +55,15 @@ and needs `OW_DEBUG_POINT=tuebingen` (or `all`) in the environment.
 OW_CACHE=/tmp/owcache godot --path godot
 ```
 
-The start menu opens. Pick a start point and a train, press **Start**.
-Keys: W/S throttle, A/D, R reverser, Space brake, E, H, C, 1/2/3 cameras, F12 screenshot
-(see `godot/trains/README.md`).
+The start menu opens. Pick a start point and a train, press **Start**. Menu keys:
+F1 key commands, F2 Options (quality, master volume, camera, FPS, mouse sensitivity,
+speed limit enforce), F9 resume from the save, Esc back. Driving keys: W/S throttle,
+D brake apply, A brake release, R reverser, Space horn, E emergency brake, H lights,
+C camera, 1 cab, 2 chase, 3 side, right mouse drag in the cab to look around, V reset
+the cab look to forward, F3 FPS counter, F12 hide HUD (see `godot/trains/README.md`).
+Settings and saves go to the Rust folders: `~/.config/linux-trainsim/settings.ron` and
+`save.ron`, and `~/.local/share/linux-trainsim/openworld/map/last_area.txt`
+(`LINUX_TRAINSIM_CONFIG_DIR` and `LINUX_TRAINSIM_OPENWORLD_DIR` override the roots).
 
 Proof frames from the real world without a display or GPU (Xvfb + Mesa llvmpipe).
 `proof_linux.sh` wraps any command and provides the software display:
@@ -72,12 +78,17 @@ OW_CACHE=/tmp/owcache OW_GAME_SHOTS=/tmp/gameshots \
   bash godot/tools/proof_linux.sh dist/open-world-train-sim-linux/open-world-train-sim
 ```
 
-With `OW_GAME_SHOTS=<dir>` the game saves sixteen PNG frames and quits: 01 start menu;
-02/03 HST 43159 chase and side at Stirling; 04 HST at the platform; 05 cab view with HUD
-and minimap at speed; 06/07 cutting cab and chase; 08 cutting outside; 09-11 level
-crossing "Ladysneuk Road" (flush deck, approach, wide); 12 all 8 Stirling platforms;
-13 footbridge; 14 name board; 15/16 junction turnouts and yard overhead (Tuebingen,
-only when `OW_DEBUG_POINT=tuebingen` is set).
+With `OW_GAME_SHOTS=<dir>` the game saves 24 PNG frames and quits: 01 start menu; 01b
+Options dialog; 02/03 HST 43159 chase and side at Stirling; 04 HST at the platform; 05
+cab view with painted dials, HUD and minimap at about 60 km/h; 17 cab braking; 18 cab
+after a right-drag mouse look; 19 FPS counter on; 20 the Class 66, 158, 390 and 08 cabs;
+06/07 cutting cab and chase; 08 cutting outside; 09-11 level crossing "Ladysneuk Road"
+(flush deck, approach, wide); 12 all 8 Stirling platforms; 13 footbridge; 14 name board;
+15/16 junction turnouts and yard overhead (Tuebingen, only when `OW_DEBUG_POINT=tuebingen`
+is set). The log also prints the cab sound levels at standstill, about 60 km/h under
+power, at speed, horn and braking, the audio capture RMS on the master bus, the `V` look
+reset, F3 saved in settings.ron, settings.ron / save.ron / last_area.txt read back, and a
+resume from save.
 
 ## 4. Linux package
 
@@ -120,3 +131,6 @@ zip lists the steps to build those DLLs on Windows and finish the package.
   ground; 3 on the Stirling corridor (Ladysneuk Road and 2 unnamed roads), 0 on the
   Tuebingen start.
 - Proof rendering used software Vulkan (Mesa llvmpipe) only; no GPU was tested.
+- Sound was checked with the Dummy audio driver and bus capture; no sound card was heard.
+- The cab panel is plain painted metal without the Rust painted panel texture; engine
+  loops are 2D players (horn and clack are 3D at the locomotive).

@@ -29,6 +29,29 @@ struct PanelFrame {
 
 static Basis euler_deg(float rx, float ry, float rz) { return rot_x(rx).mul(rot_y(ry)).mul(rot_z(rz)); }
 
+// The Rust Open World mode draws its view with screen right on +X (the asset
+// convention: "+X is the driver's right", the driver sits on the left).
+// Godot's cab camera looks along +Z without that mirror, so the cab interior
+// is built mirrored in X (M = diag(-1, 1, 1)) to read the same on screen.
+static V3 mirror_v(const V3& p) { return V3(-p.x, p.y, p.z); }
+static Basis mirror_b(const Basis& b) {
+    // M * B * M: keeps a proper rotation for the mirrored part frame.
+    Basis r;
+    r.x = V3(b.x.x, -b.x.y, -b.x.z);
+    r.y = V3(-b.y.x, b.y.y, b.y.z);
+    r.z = V3(-b.z.x, b.z.y, b.z.z);
+    return r;
+}
+static void mirror_mesh(MeshData& md) {
+    for (auto& s : md.surfaces) {
+        for (size_t k = 0; k + 5 < s.v.size(); k += 6) {
+            s.v[k] = -s.v[k];
+            s.v[k + 3] = -s.v[k + 3];
+        }
+        for (size_t k = 0; k + 2 < s.i.size(); k += 3) std::swap(s.i[k + 1], s.i[k + 2]);
+    }
+}
+
 static std::vector<V3> rounded_polygon(const std::vector<V3>& verts, float r, int segs) {
     // verts are (x, y) pairs in z=0; round the corners with radius r.
     std::vector<V3> out;
@@ -316,49 +339,28 @@ CabData build_cab(const std::string& id) {
             pos = V3(d.panel_pos[0], d.panel_pos[1], d.panel_offset);
             B = Basis();
         }
+        // The rim goes into the static builder (mirrored once at the end);
+        // the painted face and the needles are separate nodes with mirrored
+        // pivots and bases.
+        V3 pm = mirror_v(pos);
+        Basis Bm = mirror_b(B);
         bool amber = std::strcmp(d.face_style, "amber") == 0;
-        int face_m = amber ? mb.mat("dial_amber", 0.05f, 0.045f, 0.035f, 0.0f, 0.45f, 0.10f)
-                           : mb.mat("dial_face", 0.82f, 0.80f, 0.72f, 0.0f, 0.5f, 0.06f);
-        int tick_m = amber ? mb.mat("dial_tick_amber", 1.0f, 0.72f, 0.25f, 0.0f, 0.4f, 0.7f)
-                           : mb.mat("dial_tick", 0.06f, 0.06f, 0.06f, 0.0f, 0.5f, 0.0f);
-        int needle_m = amber ? mb.mat("needle_amber", 1.0f, 0.72f, 0.20f, 0.0f, 0.4f, 0.85f)
-                             : mb.mat("needle_white", 0.95f, 0.95f, 0.92f, 0.0f, 0.4f, 0.7f);
         float R = d.radius;
-        // Face disc (thin cylinder along the dial normal).
-        {
-            MeshBuilder fb;
-            fb.cyl(V3(0, 0, 0), R * 0.99f, 0.004f, fb.mat("f", 0.5f, 0.5f, 0.5f, 0.0f, 0.5f), 2, 28);
-            mb.add_override(fb, face_m, B, pos + B.apply(V3(0, 0, -0.002f)));
-        }
-        // Rim
+        // Bezel rim.
         mb.torus(pos + B.apply(V3(0, 0, -0.004f)), R, std::max(0.004f, R * 0.07f), 360.0f, dark_rim, B, 28, 6);
-        // Tick marks around the upper arc.
-        int major_n = std::max(2, (int)std::round((d.max - d.min) / std::max(1e-6f, d.major_step)));
-        int minor_n = (int)std::round((d.max - d.min) / std::max(1e-6f, d.minor_step));
-        bool draw_minor = minor_n <= 48;
-        int total = draw_minor ? minor_n : major_n;
-        for (int k = 0; k <= total; k++) {
-            float frac = (float)k / (float)total;
-            float val = d.min + (d.max - d.min) * frac;
-            bool is_major = std::fabs(std::fmod(val - d.min, d.major_step)) < d.minor_step * 0.25f || std::fabs(std::fmod(val - d.min, d.major_step) - d.major_step) < d.minor_step * 0.25f;
-            float ang = d.from_deg + (d.to_deg - d.from_deg) * frac;
-            float a = crad(ang);
-            V3 dir(-std::sin(a), std::cos(a), 0);
-            float r_out = R * 0.90f, r_in = R * (is_major ? 0.70f : 0.80f);
-            float w = is_major ? R * 0.075f : R * 0.04f;
-            float len = r_out - r_in;
-            V3 mid = dir * ((r_out + r_in) * 0.5f);
-            mb.box(pos + B.apply(mid + V3(0, 0, -0.008f)), V3(w, len, 0.004f), is_major ? tick_m : dark_rim, B.mul(rot_z(ang)));
-        }
-        // Labels around the dial.
-        if (d.label[0]) {
-            add_label(out.labels, d.label, pos + B.apply(V3(0, -R * 1.32f, -0.012f)), B.mul(rot_y(180.0f)), R * 0.24f, 0.9f, 0.9f, 0.85f, 0, 0, 0, 0.0f, 5.0f);
-        }
-        if (d.label_left[0]) {
-            add_label(out.labels, d.label_left, pos + B.apply(V3(-R * 1.05f, -R * 1.05f, -0.012f)), B.mul(rot_y(180.0f)), R * 0.22f, 0.9f, 0.9f, 0.85f, 0, 0, 0, 0.0f, 5.0f);
-        }
-        if (d.label_right[0]) {
-            add_label(out.labels, d.label_right, pos + B.apply(V3(R * 1.05f, -R * 1.05f, -0.012f)), B.mul(rot_y(180.0f)), R * 0.22f, 0.9f, 0.9f, 0.85f, 0, 0, 0, 0.0f, 5.0f);
+        // Painted face: the dial face texture carries the face, rings, ticks,
+        // numbers and captions (same image as the Rust mode).
+        {
+            CabFace face;
+            face.key = d.key;
+            face.pivot = pm + Bm.apply(V3(0, 0, -0.009f));
+            face.basis = Bm;
+            face.radius = R;
+            face.size = 512;
+            face.amber = amber;
+            paint_dial_face(d.label, d.unit, d.label_left, d.label_right, d.min, d.max, d.major_step, d.minor_step, d.from_deg, d.to_deg,
+                            amber, face.size, face.rgba);
+            out.faces.push_back(std::move(face));
         }
         // Needle(s): meshes with the pivot at the dial centre.
         int needles = d.has_value2 ? 2 : 1;
@@ -366,8 +368,8 @@ CabData build_cab(const std::string& id) {
             CabDyn dyn;
             dyn.kind = "needle";
             dyn.key = d.key;
-            dyn.pivot = pos + B.apply(V3(0, 0, -0.014f - 0.004f * nidx));
-            dyn.basis = B;
+            dyn.pivot = pm + Bm.apply(V3(0, 0, -0.014f - 0.004f * nidx));
+            dyn.basis = Bm;
             dyn.value_kind = nidx == 0 ? d.value : d.value2;
             dyn.has_value2 = d.has_value2;
             dyn.radius = R;
@@ -399,14 +401,18 @@ CabData build_cab(const std::string& id) {
             pos = V3(lv.pivot[0], lv.pivot[1], lv.pivot[2]);
             B = Basis();
         }
+        // Base collar in the static builder (mirrored once at the end); the
+        // moving handle is a separate node with a mirrored pivot and base.
         mb.cyl(pos - B.apply(V3(0, 0, lv.base_height * 0.5f)), lv.base_radius, lv.base_height, lever_base_m, 2, 16);
         CabDyn dyn;
         dyn.kind = "lever";
         dyn.key = lv.key;
-        dyn.pivot = pos;
-        dyn.basis = B;
+        dyn.pivot = mirror_v(pos);
+        dyn.basis = mirror_b(B);
         dyn.axis = lv.axis[0];
-        dyn.sweep_deg = lv.sweep_deg;
+        // A lever that swings in the panel plane mirrors its sweep; levers
+        // that swing fore and aft about X keep it.
+        dyn.sweep_deg = lv.axis[0] == 'z' ? -lv.sweep_deg : lv.sweep_deg;
         MeshBuilder lb;
         int lm = lb.mat(lv.material[0] ? lv.material : "lever_metal", 0.55f, 0.56f, 0.58f, 0.8f, 0.3f);
         int km = lb.mat(lv.knob_material[0] ? lv.knob_material : "knob_black", 0.03f, 0.03f, 0.035f, 0.05f, 0.4f);
@@ -429,6 +435,8 @@ CabData build_cab(const std::string& id) {
             pos = V3(lp.panel_pos[0], lp.panel_pos[1], lp.panel_offset);
             B = Basis();
         }
+        pos = mirror_v(pos);
+        B = mirror_b(B);
         CabDyn dyn;
         dyn.kind = "lamp";
         int kind = lp.kind;
@@ -465,6 +473,13 @@ CabData build_cab(const std::string& id) {
         cr.b = r.color[2];
         out.readouts.push_back(cr);
     }
+
+    // ---- mirror the cab in X (see mirror_v / mirror_b above) ----
+    mirror_mesh(mb.data);
+    for (auto& l : out.labels) l.pos = mirror_v(l.pos);  // label bases already read for the driver
+    for (auto& lt : out.lights) lt.pos = mirror_v(lt.pos);
+    out.eye_point = mirror_v(out.eye_point);
+    out.start_yaw = -out.start_yaw;
 
     out.statics = mb.data;
     return out;

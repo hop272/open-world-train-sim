@@ -168,4 +168,4 @@ func _draw() -> void:
 
 	# FPS counter, top right, off by default (F3).
 	if show_fps:
-		_txt(fr, Vector2(size.x - 12.0, 10.0 + fr.get_ascent(11.5)), "FPS %.0f" % maxf(_fps, 0.0), 11.5, HUD_DIM, HORIZONTAL_ALIGNMENT_RIGHT)
+		_txt(fr, Vector2(size.x - 92.0, 10.0 + fr.get_ascent(11.5)), "FPS %.0f" % maxf(_fps, 0.0), 11.5, HUD_DIM, HORIZONTAL_ALIGNMENT_RIGHT, 80.0)

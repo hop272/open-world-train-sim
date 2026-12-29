@@ -165,8 +165,8 @@ static const Light hst_lights[] = {
   { {0.000f, 3.150f, 4.950f}, {1.000f, 0.940f, 0.860f}, 140.00f, 3.50f, 0.120f },
 };
 static const Dial hst_dials[] = {
-  { "mr", "", "m.r.", "", value_from_name("MainResBar"), value_from_name(""), true, true, {-0.9400f, 0.0850f}, 0.0160f, 0.0800f, 0.000f, 14.000f, 0.500f, 2.000f, 225.00f, 135.00f, "bar", 0, "" },
-  { "bogie", "", "bogie 1", "bogie 2", value_from_name("BrakeCylBar"), value_from_name(""), true, true, {-0.7150f, 0.0850f}, 0.0160f, 0.0800f, 0.000f, 7.000f, 0.500f, 1.000f, 225.00f, 135.00f, "bar", 0, "" },
+  { "mr", "", "m.r.", "", value_from_name("MainResBar"), value_from_name("BrakeCylBar"), true, true, {-0.9400f, 0.0850f}, 0.0160f, 0.0800f, 0.000f, 14.000f, 0.500f, 2.000f, 225.00f, 135.00f, "bar", 0, "" },
+  { "bogie", "", "bogie 1", "bogie 2", value_from_name("BrakeCylBar"), value_from_name("BrakeCylBar"), true, true, {-0.7150f, 0.0850f}, 0.0160f, 0.0800f, 0.000f, 7.000f, 0.500f, 1.000f, 225.00f, 135.00f, "bar", 0, "" },
   { "brake_pipe", "air brake pipe", "", "", value_from_name("BrakePipeBar"), value_from_name(""), false, true, {-0.4500f, 0.0800f}, 0.0160f, 0.0950f, 0.000f, 7.000f, 0.500f, 1.000f, 225.00f, 135.00f, "bar", 0, "amber" },
   { "speed", "", "", "", value_from_name("SpeedMph"), value_from_name(""), false, true, {0.1600f, 0.0600f}, 0.0160f, 0.0880f, 0.000f, 150.000f, 5.000f, 10.000f, 225.00f, 135.00f, "mile/h", 0, "" },
   { "ammeter", "", "", "", value_from_name("Amps"), value_from_name(""), false, true, {0.3700f, 0.0750f}, 0.0160f, 0.0680f, 0.000f, 20.000f, 1.000f, 5.000f, 225.00f, 135.00f, "amps x 100", 0, "" },
@@ -347,7 +347,7 @@ static const Light class66_lights[] = {
 static const Dial class66_dials[] = {
   { "speed", "", "", "", value_from_name("SpeedMph"), value_from_name(""), false, false, {-0.5000f, 2.6700f}, 8.4250f, 0.0860f, 0.000f, 90.000f, 2.000f, 10.000f, 225.00f, 135.00f, "mph", 0, "" },
   { "brake_pipe", "air brake", "", "", value_from_name("BrakePipeBar"), value_from_name(""), false, false, {-0.8600f, 2.6600f}, 8.4250f, 0.0660f, 0.000f, 7.000f, 0.500f, 1.000f, 225.00f, 135.00f, "bar", 0, "amber" },
-  { "reservoir", "res / cyl", "", "", value_from_name("MainResBar"), value_from_name(""), true, false, {-0.7000f, 2.6700f}, 8.4250f, 0.0660f, 0.000f, 14.000f, 0.500f, 2.000f, 225.00f, 135.00f, "bar", 0, "" },
+  { "reservoir", "res / cyl", "", "", value_from_name("MainResBar"), value_from_name("BrakeCylBar"), true, false, {-0.7000f, 2.6700f}, 8.4250f, 0.0660f, 0.000f, 14.000f, 0.500f, 2.000f, 225.00f, 135.00f, "bar", 0, "" },
   { "amps", "", "", "", value_from_name("Amps"), value_from_name(""), false, false, {-0.3200f, 2.6600f}, 8.4250f, 0.0600f, 0.000f, 20.000f, 1.000f, 5.000f, 225.00f, 135.00f, "x100 A", 0, "" },
 };
 static const Lever class66_levers[] = {
@@ -530,7 +530,7 @@ static const Light class158_lights[] = {
 static const Dial class158_dials[] = {
   { "speed", "", "", "", value_from_name("SpeedMph"), value_from_name(""), false, false, {-0.4200f, 2.7000f}, 9.7750f, 0.0860f, 0.000f, 100.000f, 2.000f, 10.000f, 225.00f, 135.00f, "mph", 0, "" },
   { "brake_pipe", "brake pipe", "", "", value_from_name("BrakePipeBar"), value_from_name(""), false, false, {-0.8200f, 2.7000f}, 9.7750f, 0.0700f, 0.000f, 7.000f, 0.500f, 1.000f, 225.00f, 135.00f, "bar", 0, "amber" },
-  { "reservoir", "res / cyl", "", "", value_from_name("MainResBar"), value_from_name(""), true, false, {-0.6200f, 2.7000f}, 9.7750f, 0.0660f, 0.000f, 14.000f, 0.500f, 2.000f, 225.00f, 135.00f, "bar", 0, "" },
+  { "reservoir", "res / cyl", "", "", value_from_name("MainResBar"), value_from_name("BrakeCylBar"), true, false, {-0.6200f, 2.7000f}, 9.7750f, 0.0660f, 0.000f, 14.000f, 0.500f, 2.000f, 225.00f, 135.00f, "bar", 0, "" },
   { "amps", "", "", "", value_from_name("Amps"), value_from_name(""), false, false, {-0.2200f, 2.7000f}, 9.7750f, 0.0600f, 0.000f, 10.000f, 0.500f, 2.000f, 225.00f, 135.00f, "x100 A", 0, "" },
 };
 static const Lever class158_levers[] = {
@@ -719,7 +719,7 @@ static const Light class390_lights[] = {
 static const Dial class390_dials[] = {
   { "speed", "", "", "", value_from_name("SpeedMph"), value_from_name(""), false, false, {-0.4600f, 2.6750f}, 8.9750f, 0.0820f, 0.000f, 140.000f, 5.000f, 20.000f, 225.00f, 135.00f, "mph", 0, "" },
   { "brake_pipe", "brake pipe", "", "", value_from_name("BrakePipeBar"), value_from_name(""), false, false, {-0.8600f, 2.6750f}, 8.9750f, 0.0620f, 0.000f, 7.000f, 0.500f, 1.000f, 225.00f, 135.00f, "bar", 0, "amber" },
-  { "reservoir", "res / cyl", "", "", value_from_name("MainResBar"), value_from_name(""), true, false, {-0.6800f, 2.6750f}, 8.9750f, 0.0600f, 0.000f, 14.000f, 0.500f, 2.000f, 225.00f, 135.00f, "bar", 0, "" },
+  { "reservoir", "res / cyl", "", "", value_from_name("MainResBar"), value_from_name("BrakeCylBar"), true, false, {-0.6800f, 2.6750f}, 8.9750f, 0.0600f, 0.000f, 14.000f, 0.500f, 2.000f, 225.00f, 135.00f, "bar", 0, "" },
   { "amps", "", "", "", value_from_name("Amps"), value_from_name(""), false, false, {-0.2800f, 2.6750f}, 8.9750f, 0.0560f, 0.000f, 20.000f, 1.000f, 5.000f, 225.00f, 135.00f, "x100 A", 0, "" },
 };
 static const Lever class390_levers[] = {

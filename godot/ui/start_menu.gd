@@ -11,12 +11,16 @@ extends Control
 # Only real world start points are listed (OpenStreetMap + Copernicus DEM);
 # there are no built-in demo routes.
 #
-# Signals: start_requested(train_index: int, point_id: String), back_requested
-# API:     setup(core, points, route_points), select_train(i), select_point(i),
-#          get_selected_train(), get_selected_point(), can_start(), press_start()
+# Signals: start_requested(train_index: int, point_id: String), back_requested,
+#          options_changed, resume_requested
+# API:     setup(core, points, route_points, store), select_train(i), select_point(i),
+#          get_selected_train(), get_selected_point(), can_start(), press_start(),
+#          open_options(), close_options()
 
 signal start_requested(train_index: int, point_id: String)
 signal back_requested
+signal options_changed
+signal resume_requested
 
 const FONT_REGULAR := "res://ui/fonts/LiberationSans-Regular.ttf"
 const FONT_BOLD := "res://ui/fonts/LiberationSans-Bold.ttf"
@@ -74,6 +78,11 @@ var _scroll := 0
 var _type_buf := ""
 var _status := ""
 var _help_open := false
+var _store = null
+var _options_open := false
+var _opt_row := 0
+var _opt_hover := ""
+var _opt_rect := Rect2()
 # layout cache
 var _fields := {}
 var _buttons: Array = []
@@ -120,17 +129,55 @@ func _load_catalog() -> void:
 		_trains.append(_core.train_info(i))
 
 
-func setup(core_obj, points: Array, route_points: Dictionary = {}) -> void:
+func setup(core_obj, points: Array, route_points: Dictionary = {}, store_obj = null) -> void:
 	_core = core_obj
+	_store = store_obj
 	_load_catalog()
 	_points = points
 	_route_points = route_points
+	if _store != null:
+		# Last train, route and start point from settings.ron.
+		_train_idx = int(_store.settings.get("selected_train", _train_idx))
+		var want_start: String = str(_store.settings.get("selected_start", ""))
+		var route_i: int = int(_store.settings.get("selected_route", 0))
+		if route_i >= 0 and route_i < _points.size() and (want_start == "" or str(_points[route_i].get("id", "")) == want_start):
+			_point_idx = route_i
+		else:
+			for i in range(_points.size()):
+				if want_start != "" and str(_points[i].get("id", "")) == want_start:
+					_point_idx = i
+					break
+		_time_h = int(round(float(_store.settings.get("time_of_day", 12.0)))) % 24
+		var wi: int = WEATHERS.find(str(_store.settings.get("weather", "Clear")))
+		_weather_i = wi if wi >= 0 else 0
 	_train_idx = clampi(_train_idx, 0, maxi(0, _trains.size() - 1))
 	_point_idx = clampi(_point_idx, 0, maxi(0, _points.size() - 1))
 	_open_field = ""
 	_focused = ""
 	_status = ""
+	_options_open = false
 	queue_redraw()
+
+
+# Keep the last train, route and start point in settings.ron.
+func _remember() -> void:
+	if _store == null:
+		return
+	_store.settings["selected_train"] = _train_idx
+	_store.settings["selected_route"] = _point_idx
+	_store.settings["selected_activity"] = 0
+	_store.settings["selected_start"] = str(get_selected_point().get("id", ""))
+	_store.settings["time_of_day"] = float(_time_h)
+	_store.settings["weather"] = WEATHERS[_weather_i]
+	_store.save_settings()
+
+
+func _subtext() -> String:
+	if _store != null and not _store.save.is_empty():
+		return _store.summary()
+	if _store != null and _store.save_message != "":
+		return _store.save_message
+	return "No saved session yet."
 
 
 func set_route_points(point_id: String, geometry) -> void:
@@ -144,6 +191,7 @@ func select_train(i: int) -> void:
 	_train_idx = posmod(i, _trains.size())
 	_status = ""
 	_open_field = ""
+	_remember()
 	queue_redraw()
 
 
@@ -153,6 +201,7 @@ func select_point(i: int) -> void:
 	_point_idx = posmod(i, _points.size())
 	_status = ""
 	_open_field = ""
+	_remember()
 	queue_redraw()
 
 
@@ -297,6 +346,7 @@ func _pick(index: int) -> void:
 	_focused = ""
 	_type_buf = ""
 	_status = ""
+	_remember()
 	queue_redraw()
 
 
@@ -374,6 +424,114 @@ func _layout() -> void:
 
 
 # ------------------------------------------------------------- input --------
+# --- Options dialog (Rust Options look: title, white list, - value + rows) ---
+const OPT_QUALITIES := ["Low", "Medium", "High"]
+const OPT_CAMERAS := ["Chase", "Cab", "Side"]
+const OPT_ROWS := [
+	{"key": "quality", "caption": "Graphics quality"},
+	{"key": "master_volume", "caption": "Sound volume"},
+	{"key": "camera_mode", "caption": "Camera view"},
+	{"key": "show_fps", "caption": "FPS counter"},
+	{"key": "mouse_sensitivity", "caption": "Mouse sensitivity"},
+	{"key": "enforce_speed_limit", "caption": "Speed limit assist"},
+]
+
+
+func open_options() -> void:
+	_options_open = true
+	_opt_row = 0
+	_open_field = ""
+	_help_open = false
+	queue_redraw()
+
+
+func close_options() -> void:
+	_options_open = false
+	queue_redraw()
+
+
+func _opt_value(key: String) -> String:
+	if _store == null:
+		return ""
+	var s: Dictionary = _store.settings
+	match key:
+		"quality":
+			return str(s.get("quality", "Medium"))
+		"master_volume":
+			return "%d %%" % int(round(float(s.get("master_volume", 0.8)) * 100.0))
+		"camera_mode":
+			return str(s.get("camera_mode", "Chase"))
+		"show_fps":
+			return "On" if bool(s.get("show_fps", false)) else "Off"
+		"mouse_sensitivity":
+			return "%.2fx" % float(s.get("mouse_sensitivity", 1.0))
+		"enforce_speed_limit":
+			return "On" if bool(s.get("enforce_speed_limit", true)) else "Off"
+	return ""
+
+
+func _opt_step(row: int, delta: int) -> void:
+	if _store == null or row < 0 or row >= OPT_ROWS.size():
+		return
+	var key: String = str(OPT_ROWS[row]["key"])
+	var s: Dictionary = _store.settings
+	match key:
+		"quality":
+			var i: int = OPT_QUALITIES.find(str(s.get("quality", "Medium")))
+			s["quality"] = OPT_QUALITIES[posmod((i if i >= 0 else 1) + delta, OPT_QUALITIES.size())]
+		"master_volume":
+			s["master_volume"] = clampf(snappedf(float(s.get("master_volume", 0.8)) + 0.05 * float(delta), 0.05), 0.0, 1.0)
+		"camera_mode":
+			var i2: int = OPT_CAMERAS.find(str(s.get("camera_mode", "Chase")))
+			s["camera_mode"] = OPT_CAMERAS[posmod((i2 if i2 >= 0 else 0) + delta, OPT_CAMERAS.size())]
+		"show_fps":
+			s["show_fps"] = not bool(s.get("show_fps", false))
+		"mouse_sensitivity":
+			s["mouse_sensitivity"] = clampf(snappedf(float(s.get("mouse_sensitivity", 1.0)) + 0.1 * float(delta), 0.01), 0.2, 4.0)
+		"enforce_speed_limit":
+			s["enforce_speed_limit"] = not bool(s.get("enforce_speed_limit", true))
+	_store.save_settings()
+	options_changed.emit()
+	_opt_row = row
+	queue_redraw()
+
+
+func _options_panel() -> Rect2:
+	return Rect2((_w - 640.0) * 0.5, (_h - 372.0) * 0.5, 640.0, 372.0)
+
+
+func _opt_row_rects(row: int) -> Dictionary:
+	var p := _options_panel()
+	var lx: float = p.position.x + 16.0
+	var ly: float = p.position.y + 50.0
+	var lw: float = p.size.x - 32.0
+	var ry: float = ly + 3.0 + float(row) * 31.0
+	var rx1: float = lx + lw - 4.0
+	var plus := Rect2(rx1 - 22.0, ry + 4.0, 22.0, 22.0)
+	var val := Rect2(plus.position.x - 4.0 - 140.0, ry + 2.0, 140.0, 27.0)
+	var minus := Rect2(val.position.x - 4.0 - 22.0, ry + 4.0, 22.0, 22.0)
+	return {"minus": minus, "value": val, "plus": plus, "back": Rect2(p.end.x - 16.0 - 88.0, p.end.y - 16.0 - 26.0, 88.0, 26.0), "list": Rect2(lx, ly, lw, float(OPT_ROWS.size()) * 31.0 + 6.0)}
+
+
+# Returns "", "minus", "plus", "back", "row" or "panel" for a click at pos.
+func _opt_hit(pos: Vector2) -> Dictionary:
+	if not _options_open:
+		return {}
+	for i in range(OPT_ROWS.size()):
+		var rr := _opt_row_rects(i)
+		if (rr["minus"] as Rect2).has_point(pos):
+			return {"kind": "minus", "row": i}
+		if (rr["plus"] as Rect2).has_point(pos):
+			return {"kind": "plus", "row": i}
+		if (rr["value"] as Rect2).has_point(pos):
+			return {"kind": "plus", "row": i}
+	if (_opt_row_rects(0)["back"] as Rect2).has_point(pos):
+		return {"kind": "back"}
+	if _opt_row_rects(0)["list"] is Rect2 and (_opt_row_rects(0)["list"] as Rect2).has_point(pos):
+		return {"kind": "row"}
+	return {"kind": "panel"}
+
+
 func _hit(pos: Vector2) -> Dictionary:
 	# Open list rows first (they sit above everything).
 	if _open_field != "" and _list_rect.size.y > 0.0:
@@ -401,6 +559,10 @@ func _hit(pos: Vector2) -> Dictionary:
 
 func _id_of(h: Dictionary) -> String:
 	match str(h.get("kind", "")):
+		"minus":
+			return "opt_minus:%d" % int(h["row"])
+		"plus":
+			return "opt_plus:%d" % int(h["row"])
 		"row":
 			return "row:%d" % int(h["index"])
 		"field":
@@ -413,6 +575,29 @@ func _id_of(h: Dictionary) -> String:
 
 
 func _gui_input(event: InputEvent) -> void:
+	if _options_open:
+		if event is InputEventMouseMotion:
+			_layout()
+			var oh := _opt_hit((event as InputEventMouseMotion).position)
+			var oid := _id_of(oh) if oh.has("kind") else ""
+			if oid != _opt_hover:
+				_opt_hover = oid
+				queue_redraw()
+		elif event is InputEventMouseButton:
+			var omb: InputEventMouseButton = event
+			if omb.button_index != MOUSE_BUTTON_LEFT or not omb.pressed:
+				return
+			_layout()
+			var oh2 := _opt_hit(omb.position)
+			match str(oh2.get("kind", "")):
+				"minus":
+					_opt_step(int(oh2["row"]), -1)
+				"plus":
+					_opt_step(int(oh2["row"]), 1)
+				"back":
+					close_options()
+			accept_event()
+		return
 	if event is InputEventMouseMotion:
 		_layout()
 		var h := _hit((event as InputEventMouseMotion).position)
@@ -440,10 +625,12 @@ func _gui_input(event: InputEvent) -> void:
 				elif f == "time":
 					_time_h = (_time_h + 1) % 24
 					_open_field = ""
+					_remember()
 					queue_redraw()
 				elif f == "weather":
 					_weather_i = (_weather_i + 1) % WEATHERS.size()
 					_open_field = ""
+					_remember()
 					queue_redraw()
 			"button":
 				_trigger(str(h["id"]))
@@ -469,11 +656,13 @@ func _trigger(id: String) -> void:
 			_status = "Content: the world is built from the OpenStreetMap and Copernicus DEM cache (OW_CACHE)."
 			queue_redraw()
 		"options":
-			_status = "Options: not available in this build."
-			queue_redraw()
+			open_options()
 		"resume":
-			_status = "Resume/ Replay: no saved session yet."
-			queue_redraw()
+			if _store != null and not _store.save.is_empty():
+				resume_requested.emit()
+			else:
+				_status = _store.save_message if _store != null and _store.save_message != "" else "Resume/ Replay: no saved session yet."
+				queue_redraw()
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
@@ -483,6 +672,22 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	if not k.pressed or k.echo:
 		return
 	var key: int = k.keycode
+	if _options_open:
+		match key:
+			KEY_UP:
+				_opt_row = posmod(_opt_row - 1, OPT_ROWS.size())
+				queue_redraw()
+			KEY_DOWN:
+				_opt_row = posmod(_opt_row + 1, OPT_ROWS.size())
+				queue_redraw()
+			KEY_LEFT:
+				_opt_step(_opt_row, -1)
+			KEY_RIGHT, KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+				_opt_step(_opt_row, 1)
+			KEY_ESCAPE, KEY_F2:
+				close_options()
+		get_viewport().set_input_as_handled()
+		return
 	if _help_open:
 		if key == KEY_ESCAPE or key == KEY_ENTER or key == KEY_F1 or key == KEY_SPACE:
 			_help_open = false
@@ -522,14 +727,22 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		KEY_F1:
 			_help_open = true
 			queue_redraw()
+		KEY_F2:
+			_trigger("options")
+			get_viewport().set_input_as_handled()
+		KEY_F9:
+			_trigger("resume")
+			get_viewport().set_input_as_handled()
 		KEY_SPACE:
 			if _focused != "" and COMBO_FIELDS.has(_focused):
 				_open(_focused)
 			elif _focused == "time":
 				_time_h = (_time_h + 1) % 24
+				_remember()
 				queue_redraw()
 			elif _focused == "weather":
 				_weather_i = (_weather_i + 1) % WEATHERS.size()
+				_remember()
 				queue_redraw()
 
 
@@ -631,7 +844,7 @@ func _draw() -> void:
 	# ---- Bottom bar: brand and buttons ----
 	var brand_y: float = _bar_y + 36.0 - fb.get_height(18.0) - 1.0 - fr.get_height(10.5)
 	_text(fb, 18.0, brand_y, "Open World Train Sim", 18.0, BRAND_COL)
-	_text(fr, 18.0, brand_y + fb.get_height(18.0) + 1.0, "No saved session yet.", 10.5, TEXT_DIM)
+	_text(fr, 18.0, brand_y + fb.get_height(18.0) + 1.0, _subtext(), 10.5, TEXT_DIM)
 	for b in _buttons:
 		var r: Rect2 = b["rect"]
 		var primary: bool = bool(b["primary"])
@@ -675,10 +888,38 @@ func _draw() -> void:
 	# ---- Key commands panel (F1 / Key Commands) ----
 	if _help_open:
 		draw_rect(Rect2(0, 0, _w, _h), Color(0, 0, 0, 0.25), true)
-		var hw := 560.0
-		var hh := 320.0
+		var hw := 600.0
+		var hh := 360.0
 		var hr := Rect2((_w - hw) * 0.5, (_h - hh) * 0.5, hw, hh)
 		_draw_control(hr, BG, BORDER)
 		_text(fb, hr.position.x + 14.0, hr.position.y + 12.0, "Key Commands", 14.0, TEXT_MAIN)
-		var help := "Driving:  W / S throttle up / down   D brake apply   A brake release\n          R reverser   Space horn   E emergency   H lights\n                    C camera   1 cab   2 chase   3 side   F12 hide HUD\nMenu:     Enter Start   Esc Quit   Left/Right route   Up/Down train\n          Click a box to open its list; Up/Down move, Enter pick, Esc close\nClick anywhere to close."
+		var help := "Driving:  W / S throttle up / down   D brake apply   A brake release\n          R reverser   Space horn   E emergency   H lights\n          C camera   1 cab   2 chase   3 side   F12 hide HUD   F3 FPS counter\nCab look: hold right mouse button and move the mouse to look around;  V: look ahead.\nMenu:     Enter Start   Esc Quit   Left/Right route   Up/Down train\n          Click a box to open its list; Up/Down move, Enter pick, Esc close\nClick anywhere to close."
 		draw_multiline_string(fr, Vector2(hr.position.x + 14.0, hr.position.y + 40.0 + fr.get_ascent(12.5)), help, HORIZONTAL_ALIGNMENT_LEFT, hw - 28.0, 12.5, -1, TEXT_MAIN)
+
+	# ---- Options dialog (F2 / Options...) ----
+	if _options_open:
+		draw_rect(Rect2(0, 0, _w, _h), Color(0, 0, 0, 0.25), true)
+		var p := _options_panel()
+		_draw_control(p, BG, BORDER)
+		_text(fb, p.position.x + 16.0, p.position.y + 12.0, "Options", 17.0, TEXT_MAIN)
+		var list: Rect2 = _opt_row_rects(0)["list"]
+		_draw_control(list, LIST_BG, FIELD_BORDER)
+		for i in range(OPT_ROWS.size()):
+			var rr := _opt_row_rects(i)
+			var ry: float = list.position.y + 3.0 + float(i) * 31.0
+			if i == _opt_row:
+				draw_rect(Rect2(list.position.x + 3.0, ry, list.size.x - 6.0, 31.0), Color(0.898, 0.945, 0.984), true)
+			_text(fr, list.position.x + 10.0, ry + (31.0 - fr.get_height(12.0)) * 0.5, str(OPT_ROWS[i]["caption"]), 12.0, TEXT_MAIN)
+			for which in ["minus", "plus"]:
+				var br: Rect2 = rr[which]
+				var hov: bool = _opt_hover == ("opt_minus:%d" % i if which == "minus" else "opt_plus:%d" % i)
+				_draw_control(br, BUTTON_HOVER if hov else BUTTON, BUTTON_BORDER)
+				_text(fr, br.position.x, br.position.y + (br.size.y - fr.get_height(12.0)) * 0.5, "-" if which == "minus" else "+", 12.0, TEXT_MAIN, br.size.x, HORIZONTAL_ALIGNMENT_CENTER)
+			var vr: Rect2 = rr["value"]
+			_text(fr, vr.position.x, vr.position.y + (vr.size.y - fr.get_height(12.0)) * 0.5, _opt_value(str(OPT_ROWS[i]["key"])), 12.0, TEXT_MAIN, vr.size.x, HORIZONTAL_ALIGNMENT_CENTER)
+			if i + 1 < OPT_ROWS.size():
+				draw_line(Vector2(list.position.x + 6.0, ry + 31.0), Vector2(list.end.x - 6.0, ry + 31.0), Color(0.88, 0.88, 0.88), 1.0)
+		var bk: Rect2 = _opt_row_rects(0)["back"]
+		_draw_control(bk, BUTTON, BUTTON_BORDER)
+		_text(fr, bk.position.x, bk.position.y + (bk.size.y - fr.get_height(13.0)) * 0.5, "Back", 13.0, TEXT_MAIN, bk.size.x, HORIZONTAL_ALIGNMENT_CENTER)
+		_text(fr, p.position.x + 16.0, bk.position.y + (bk.size.y - fr.get_height(10.5)) * 0.5, "Up/Down: row.  Left/Right: change.  Esc: close.  Saved in settings.ron.", 10.5, TEXT_DIM)
