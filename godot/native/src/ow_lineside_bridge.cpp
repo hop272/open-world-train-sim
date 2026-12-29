@@ -8,12 +8,14 @@
 
 #include "ow/data.hpp"
 #include "ow/lineside.hpp"
+#include "ow/scenery.hpp"
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <memory>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -307,7 +309,157 @@ void copy_mesh(const ow::Mesh &m, MeshData &o) {
     for (size_t i = 0; i + 2 < o.idx.size(); i += 3) std::swap(o.idx[i + 1], o.idx[i + 2]);
 }
 
+// Rail-top height at a point: nearest point on the driven polyline, linear interpolation.
+ow::HeightFn rail_fn(const Input &in, const ow::Projection &proj) {
+    const size_t n = in.lat.size();
+    std::vector<ow::LocalPoint> lp(n);
+    for (size_t i = 0; i < n; ++i) lp[i] = proj.to_local({in.lat[i], in.lon[i]});
+    return [&in, &proj, lp, n](ow::LatLon p) -> double {
+        ow::LocalPoint q = proj.to_local(p);
+        double best = 1e30, y = in.rail_y[0];
+        for (size_t i = 0; i + 1 < n; ++i) {
+            double ax = lp[i].x, ay = lp[i].north, bx = lp[i + 1].x, by = lp[i + 1].north;
+            double dx = bx - ax, dy = by - ay;
+            double l2 = dx * dx + dy * dy;
+            double t = l2 > 1e-12 ? std::clamp(((q.x - ax) * dx + (q.north - ay) * dy) / l2, 0.0, 1.0) : 0.0;
+            double ddx = q.x - (ax + dx * t), ddy = q.north - (ay + dy * t);
+            double d2 = ddx * ddx + ddy * ddy;
+            if (d2 < best) {
+                best = d2;
+                y = in.rail_y[i] + (in.rail_y[i + 1] - in.rail_y[i]) * t;
+            }
+        }
+        return y;
+    };
+}
+
+// Rail-top height from copies of the driven polyline: the returned function owns
+// its data, so the streamed scenery state can keep it after Input is gone.
+ow::HeightFn make_rail_fn(const ow::Projection &proj, const std::vector<ow::LatLon> &ll,
+                          const std::vector<double> &rail_y) {
+    const size_t n = ll.size();
+    std::vector<ow::LocalPoint> lp(n);
+    for (size_t i = 0; i < n; ++i) lp[i] = proj.to_local(ll[i]);
+    return [lp, rail_y, n, &proj](ow::LatLon p) -> double {
+        ow::LocalPoint q = proj.to_local(p);
+        double best = 1e30, y = rail_y[0];
+        for (size_t i = 0; i + 1 < n; ++i) {
+            double ax = lp[i].x, ay = lp[i].north, bx = lp[i + 1].x, by = lp[i + 1].north;
+            double dx = bx - ax, dy = by - ay;
+            double l2 = dx * dx + dy * dy;
+            double t = l2 > 1e-12 ? std::clamp(((q.x - ax) * dx + (q.north - ay) * dy) / l2, 0.0, 1.0) : 0.0;
+            double ddx = q.x - (ax + dx * t), ddy = q.north - (ay + dy * t);
+            double d2 = ddx * ddx + ddy * ddy;
+            if (d2 < best) {
+                best = d2;
+                y = rail_y[i] + (rail_y[i + 1] - rail_y[i]) * t;
+            }
+        }
+        return y;
+    };
+}
+
+// Copy the scenery scene into the bridge output and list the counts per source
+// dataset. Used by build() and by the streamed per-tile scenery_window().
+void fill_scenery_output(const ow::SceneryScene &ss, Output &out) {
+    copy_mesh(ss.building_mesh, out.s_building);
+    copy_mesh(ss.signal_mesh, out.s_signal);
+    copy_mesh(ss.tree_mesh, out.s_tree);
+    copy_mesh(ss.bush_mesh, out.s_bush);
+    copy_mesh(ss.barrier_mesh, out.s_barrier);
+    copy_mesh(ss.water_mesh, out.s_water);
+    copy_mesh(ss.road_mesh, out.s_road);
+    copy_mesh(ss.structure_mesh, out.s_structure);
+    const ow::SceneryCounts &k = ss.counts;
+    auto add = [&](const char *name, int v) { out.scenery_stats.emplace_back(name, v); };
+    add("buildings_osm", k.buildings_osm);
+    add("buildings_placed", k.buildings_placed);
+    add("buildings_flat", k.buildings_flat);
+    add("buildings_pitched", k.buildings_pitched);
+    add("buildings_skipped_track", k.buildings_skipped_track);
+    add("buildings_skipped_road", k.buildings_skipped_road);
+    add("buildings_skipped_bounds", k.buildings_skipped_bounds);
+    add("signals_osm", k.signals_osm);
+    add("signals_placed", k.signals_placed);
+    add("signals_skipped", k.signals_skipped);
+    add("masts_osm", k.masts_osm);
+    add("masts_placed", k.masts_placed);
+    add("masts_synthetic", k.masts_synthetic);
+    add("mast_wire_spans", k.mast_wire_spans);
+    add("trees_osm", k.trees_osm);
+    add("trees_placed", k.trees_placed);
+    add("trees_woodland", k.trees_woodland);
+    add("trees_lineside", k.trees_lineside);
+    add("bushes_placed", k.bushes_placed);
+    add("bushes_hedge", k.bushes_hedge);
+    add("bushes_scrub", k.bushes_scrub);
+    add("bushes_woodland", k.bushes_woodland);
+    add("bushes_lineside", k.bushes_lineside);
+    add("bushes_field", k.bushes_field);
+    add("barriers_osm", k.barriers_osm);
+    add("wall_panels", k.wall_panels);
+    add("wall_metres", k.wall_metres);
+    add("fence_posts", k.fence_posts);
+    add("fence_metres", k.fence_metres);
+    add("guard_posts", k.guard_posts);
+    add("guard_metres", k.guard_metres);
+    add("barriers_skipped_track", k.barriers_skipped_track);
+    add("hedges_osm", k.hedges_osm);
+    add("water_areas_osm", k.water_areas_osm);
+    add("water_areas_placed", k.water_areas_placed);
+    add("water_lines_osm", k.water_lines_osm);
+    add("water_lines_placed", k.water_lines_placed);
+    add("roads_osm", k.roads_osm);
+    add("roads_placed", k.roads_placed);
+    add("roads_clipped_track", k.roads_clipped_track);
+    add("bridges_placed", k.bridges_placed);
+    add("bridge_piers", k.bridge_piers);
+    add("bridge_abutments", k.bridge_abutments);
+    add("tunnels_placed", k.tunnels_placed);
+    add("tunnel_portals", k.tunnel_portals);
+    add("lamps_osm", k.lamps_osm);
+    add("lamps_placed", k.lamps_placed);
+    add("traffic_signals_osm", k.traffic_signals_osm);
+    add("traffic_signals_placed", k.traffic_signals_placed);
+    add("furniture_osm", k.furniture_osm);
+    add("furniture_placed", k.furniture_placed);
+    add("gantries_osm", k.gantries_osm);
+    add("gantries_placed", k.gantries_placed);
+    add("wood_areas", k.wood_areas);
+    add("scrub_areas", k.scrub_areas);
+    add("farmland_areas", k.farmland_areas);
+    add("clearances_violations", k.clearances_violations);
+    out.signal_marks = ss.signal_marks;
+    out.building_marks = ss.building_marks;
+    out.rail_bridges = k.bridges_placed;
+    out.rail_tunnels = k.tunnels_placed;
+    out.tunnel_portals = k.tunnel_portals;
+    out.scenery_tris = (double)(out.s_building.tri_count() + out.s_signal.tri_count() + out.s_tree.tri_count() +
+                                out.s_bush.tri_count() + out.s_barrier.tri_count() + out.s_water.tri_count() +
+                                out.s_road.tri_count() + out.s_structure.tri_count());
+    for (const auto &d : ss.diagnoses) out.diagnoses.push_back(d);
+}
+
 } // namespace
+
+bool find_structures(const Input &in, std::vector<RailSpanInfo> &out) {
+    out.clear();
+    if (in.lat.size() < 2 || in.lat.size() != in.lon.size() || in.lat.size() != in.rail_y.size()) return false;
+    ow::SceneryData sd;
+    ow::parse_scenery_layers(in.osm_json, sd);
+    ow::Projection proj({in.origin_lat, in.origin_lon});
+    const size_t n = in.lat.size();
+    std::vector<ow::LatLon> ll(n);
+    for (size_t i = 0; i < n; ++i) ll[i] = {in.lat[i], in.lon[i]};
+    ow::HeightFn rail_top_at = rail_fn(in, proj);
+    ow::DrivenLine line(ll, proj, rail_top_at);
+    std::function<double(ow::LatLon)> nat = [&](ow::LatLon p) {
+        return in.natural_fn ? in.natural_fn(p.lat, p.lon) : 0.0;
+    };
+    for (const ow::RailSpan &s : ow::find_rail_spans(sd, proj, line, nat))
+        out.push_back(RailSpanInfo{s.kind, s.s0, s.s1});
+    return true;
+}
 
 bool build(const Input &in, Output &out) {
     out = Output();
@@ -364,6 +516,83 @@ bool build(const Input &in, Output &out) {
         extra.push_back(std::move(er));
     }
     ow::LinesideScene sc = ow::build_lineside(data, proj, line, rail_top_at, ground_at, opt, extra);
+
+    // Lineside results the scenery needs: the level crossing centres (the lineside
+    // builder already draws their roads, ramps and decks) and the platform footprints
+    // of every track (convex quads in the local plane, projected on the same corridor
+    // polylines the lineside builder uses). Always filled: the streamed world passes
+    // them back in to scenery_open().
+    for (const auto &cr : sc.crossings)
+        out.scen_excl.push_back({cr.world.x, cr.world.z, 16.0});
+    {
+        std::vector<std::unique_ptr<ow::DrivenLine>> clines;
+        auto carrier_line = [&](int carrier) -> const ow::DrivenLine * {
+            if (carrier <= 0) return &line;
+            size_t idx = (size_t)(carrier - 1);
+            if (idx >= extra.size()) return nullptr;
+            while (clines.size() <= idx) clines.emplace_back();
+            if (!clines[idx]) {
+                const ow::ExtraRail &er = extra[idx];
+                auto fn = [](ow::LatLon) { return 0.0; };  // only x/z are read here
+                clines[idx] = std::make_unique<ow::DrivenLine>(er.points, proj, fn);
+            }
+            return clines[idx].get();
+        };
+        for (const auto &st : sc.stations)
+            for (const auto &pl : st.platforms) {
+                const ow::DrivenLine *cl = carrier_line(pl.carrier);
+                if (!cl) continue;
+                double a = pl.edge_m, b = pl.edge_m + pl.width_m;
+                int n = std::max(1, (int)std::ceil((pl.s1 - pl.s0) / 8.0));
+                for (int k = 0; k < n; ++k) {
+                    double sA = pl.s0 + (pl.s1 - pl.s0) * k / n, sB = pl.s0 + (pl.s1 - pl.s0) * (k + 1) / n;
+                    auto corner = [&](double s, double off) {
+                        double tx = 0, ty = 0;
+                        ow::LocalPoint q = cl->at(s, &tx, &ty);
+                        double l = std::sqrt(tx * tx + ty * ty);
+                        double nx = 0, ny = 0;
+                        if (l > 1e-9) { nx = -ty / l; ny = tx / l; }  // left normal
+                        double o = pl.side * off;
+                        return std::array<double, 2>{q.x + nx * o, q.north + ny * o};
+                    };
+                    auto p0 = corner(sA, a), p1 = corner(sA, b), p2 = corner(sB, b), p3 = corner(sB, a);
+                    out.scen_plat_quads.push_back({p0[0], p0[1], p1[0], p1[1], p2[0], p2[1], p3[0], p3[1]});
+                }
+            }
+        if (in.build_scenery && std::getenv("OW_SCENERY_DEBUG"))
+            std::fprintf(stderr, "[scenery] platform quads: %zu\n", out.scen_plat_quads.size());
+    }
+
+    // ---- scenery (godot/scenery): buildings, signals, vegetation, barriers, water,
+    // roads, rail bridges and tunnels. Same data, same ground, same driven line.
+    if (in.build_scenery) {
+        ow::SceneryData sd;
+        ow::parse_scenery_layers(in.osm_json, sd);
+        ow::SceneryOptions so;
+        so.s_min = in.place_s_min;
+        so.s_max = in.place_s_max;
+        so.t_max = in.place_t_max;
+        for (const auto &e : out.scen_excl) {
+            ow::CrossingExclusion ex;
+            ex.x = e[0];
+            ex.z = e[1];
+            ex.radius = e[2];
+            so.crossing_exclusions.push_back(ex);
+        }
+        for (const auto &q : out.scen_plat_quads) {
+            ow::SceneryPlatform sp;
+            for (int k = 0; k < 4; ++k) {
+                sp.x[k] = q[2 * k];
+                sp.y[k] = q[2 * k + 1];
+            }
+            so.platforms.push_back(sp);
+        }
+        std::vector<ow::RailSpan> spans;
+        for (const RailSpanInfo &s : in.spans) spans.push_back(ow::RailSpan{s.kind, s.s0, s.s1, std::string()});
+        ow::SceneryScene ss = ow::build_scenery(sd, proj, line, rail_top_at, ground_at, extra, spans, so);
+        fill_scenery_output(ss, out);
+    }
+
     copy_mesh(sc.road_mesh, out.road);
     copy_mesh(sc.ramp_mesh, out.ramp);
     copy_mesh(sc.deck_mesh, out.deck);
@@ -421,9 +650,85 @@ bool build(const Input &in, Output &out) {
         out.worst_flush = std::max(out.worst_flush, c.flush_error_m);
         out.worst_ramp_grade = std::max(out.worst_ramp_grade, c.max_ramp_grade);
     }
-    out.diagnoses = sc.diagnostics;
+    out.diagnoses.insert(out.diagnoses.end(), sc.diagnostics.begin(), sc.diagnostics.end());
     out.json = sc.to_json();
     out.error.clear();
+    return true;
+}
+
+// ------------------------------------------------------------------ streamed scenery
+// One state for the whole corridor (parsed scenery layers, driven line, lineside
+// exclusions). scenery_window() builds only the tile window [tile_s0, tile_s1) and
+// is safe to call from several tiles at the same time: every call reads the state
+// and writes only its own Output.
+struct SceneryState {
+    ow::SceneryData sd;
+    std::unique_ptr<ow::Projection> proj;
+    ow::HeightFn rail_top_at;
+    ow::HeightFn ground_at;
+    std::unique_ptr<ow::DrivenLine> line;
+    std::vector<ow::ExtraRail> extra;
+    std::vector<ow::RailSpan> spans;
+    ow::SceneryOptions base;
+};
+
+SceneryState *scenery_open(const Input &in) {
+    if (in.lat.size() < 2 || in.lat.size() != in.lon.size() || in.lat.size() != in.rail_y.size()) return nullptr;
+    std::unique_ptr<SceneryState> st(new SceneryState());
+    st->proj = std::make_unique<ow::Projection>(ow::LatLon{in.origin_lat, in.origin_lon});
+    ow::parse_scenery_layers(in.osm_json, st->sd);
+    const size_t n = in.lat.size();
+    std::vector<ow::LatLon> ll(n);
+    std::vector<double> rail_y(n);
+    for (size_t i = 0; i < n; ++i) {
+        ll[i] = {in.lat[i], in.lon[i]};
+        rail_y[i] = in.rail_y[i];
+    }
+    st->rail_top_at = make_rail_fn(*st->proj, ll, rail_y);
+    st->ground_at = [g = in.ground_fn](ow::LatLon p) { return g ? g(p.lat, p.lon) : 0.0; };
+    st->line = std::make_unique<ow::DrivenLine>(ll, *st->proj, st->rail_top_at);
+    for (const auto &r : in.rails) {
+        if (r.lat.size() < 2 || r.lat.size() != r.lon.size() || r.lat.size() != r.rail_y.size()) continue;
+        ow::ExtraRail er;
+        er.points.reserve(r.lat.size());
+        for (size_t i = 0; i < r.lat.size(); ++i) er.points.push_back({r.lat[i], r.lon[i]});
+        er.rail_y = r.rail_y;
+        st->extra.push_back(std::move(er));
+    }
+    for (const RailSpanInfo &s : in.spans) st->spans.push_back(ow::RailSpan{s.kind, s.s0, s.s1, std::string()});
+    st->base.s_min = in.place_s_min;
+    st->base.s_max = in.place_s_max;
+    st->base.t_max = in.place_t_max;
+    for (const auto &e : in.cross_excl) {
+        ow::CrossingExclusion ex;
+        ex.x = e[0];
+        ex.z = e[1];
+        ex.radius = e[2];
+        st->base.crossing_exclusions.push_back(ex);
+    }
+    for (const auto &q : in.platform_quads) {
+        ow::SceneryPlatform sp;
+        for (int k = 0; k < 4; ++k) {
+            sp.x[k] = q[2 * k];
+            sp.y[k] = q[2 * k + 1];
+        }
+        st->base.platforms.push_back(sp);
+    }
+    return st.release();
+}
+
+void scenery_close(SceneryState *st) { delete st; }
+
+bool scenery_window(SceneryState *st, double tile_s0, double tile_s1, double t_max, Output &out) {
+    out = Output();
+    if (!st || !st->line) return false;
+    ow::SceneryOptions so = st->base;
+    so.tile_partition = true;
+    so.tile_s0 = tile_s0;
+    so.tile_s1 = tile_s1;
+    if (t_max > 0.0) so.t_max = t_max;
+    ow::SceneryScene ss = ow::build_scenery(st->sd, *st->proj, *st->line, st->rail_top_at, st->ground_at, st->extra, st->spans, so);
+    fill_scenery_output(ss, out);
     return true;
 }
 

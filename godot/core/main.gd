@@ -143,6 +143,17 @@ func _dress_world(w: Node3D) -> void:
 	var plat_mat := _lineside_material(0.95, 0.9)
 	var white_mat := _lineside_material(1.0, 0.85)
 	var bridge_mat := _lineside_material(1.05, 0.85)
+	# Scenery (lineside items from OSM): buildings and structures are matte, foliage
+	# almost chalky, water glossy so it picks up the sky, steel work and signals dull.
+	var sc_bld := _lineside_material(0.95, 0.9)
+	var sc_sig := _lineside_material(1.0, 0.65)
+	var sc_tree := _lineside_material(0.95, 0.95)
+	var sc_bush := _lineside_material(0.95, 0.95)
+	var sc_bar := _lineside_material(0.95, 0.8)
+	var sc_water := _lineside_material(1.0, 0.22)
+	sc_water.metallic_specular = 0.55
+	var sc_road := _lineside_material(1.0, 0.95)
+	var sc_struct := _lineside_material(0.95, 0.9)
 	var rail_mat := _steel_material(Color(0.46, 0.44, 0.42), 0.42, 0.55)
 	var steel_mat := _steel_material(Color(0.40, 0.40, 0.42), 0.5, 0.5)
 	var buf_mat := _steel_material(Color(0.62, 0.07, 0.05), 0.6, 0.1)
@@ -161,6 +172,14 @@ func _dress_world(w: Node3D) -> void:
 		w.set_material("rail", rail_mat)
 		w.set_material("steel", steel_mat)
 		w.set_material("buffer", buf_mat)
+		w.set_material("sc_building", sc_bld)
+		w.set_material("sc_signal", sc_sig)
+		w.set_material("sc_tree", sc_tree)
+		w.set_material("sc_bush", sc_bush)
+		w.set_material("sc_barrier", sc_bar)
+		w.set_material("sc_water", sc_water)
+		w.set_material("sc_road", sc_road)
+		w.set_material("sc_structure", sc_struct)
 		return
 	var g := w.get_node_or_null("Ground")
 	if g != null:
@@ -172,6 +191,9 @@ func _dress_world(w: Node3D) -> void:
 		"RoadApproaches": road_mat, "RoadRamps": road_mat, "CrossingDecks": deck_mat,
 		"Platforms": plat_mat, "SafetyLines": white_mat, "StationBoards": white_mat,
 		"Footbridges": bridge_mat, "Subways": bridge_mat,
+		"SceneryBuildings": sc_bld, "ScenerySignals": sc_sig, "SceneryTrees": sc_tree,
+		"SceneryBushes": sc_bush, "SceneryBarriers": sc_bar, "SceneryWater": sc_water,
+		"SceneryRoads": sc_road, "SceneryStructures": sc_struct,
 	}
 	for nm in mats.keys():
 		var mi := w.get_node_or_null(nm)
@@ -746,6 +768,134 @@ func _run_proof(dir: String) -> void:
 		_cam(bp + bf * 7.5 + Vector3(0, 0.9, 0), bp + Vector3(0, -0.12, 0), 48.0)
 		await _save(dir, "14_station_name_board.png")
 		print("[proof] 14 board '%s' at world=(%.1f,%.2f,%.1f) facing=(%.2f,%.2f,%.2f); boards in corridor=%d" % [str(bd["name"]), bp.x, bp.y, bp.z, bf.x, bf.y, bf.z, inf.get("boards", []).size()])
+
+	# ---- Scenery: real lineside items from OSM data (Rust Open World rules) ----
+	# Counts per source dataset, then views: station area, yard, signals, buildings,
+	# railway bridge / viaduct and any tunnel portal in reach. Frames 25-33.
+	var sinf: Dictionary = world.scenery_info()
+	var cnt_keys := ["buildings_osm", "buildings_placed", "buildings_flat", "buildings_pitched",
+		"buildings_skipped_track", "buildings_skipped_road", "buildings_skipped_bounds",
+		"signals_osm", "signals_placed", "masts_osm", "masts_placed", "masts_synthetic", "mast_wire_spans",
+		"trees_osm", "trees_placed", "trees_woodland", "trees_lineside",
+		"bushes_placed", "bushes_hedge", "bushes_scrub", "bushes_woodland", "bushes_lineside", "bushes_field",
+		"barriers_osm", "wall_panels", "wall_metres", "fence_posts", "fence_metres", "guard_metres", "hedges_osm", "barriers_skipped_track",
+		"water_areas_osm", "water_areas_placed", "water_lines_osm", "water_lines_placed",
+		"roads_osm", "roads_placed", "roads_clipped_track",
+		"bridges_placed", "bridge_piers", "bridge_abutments", "tunnels_placed", "tunnel_portals",
+		"lamps_osm", "lamps_placed", "traffic_signals_osm", "traffic_signals_placed", "furniture_osm", "furniture_placed",
+		"gantries_osm", "gantries_placed", "wood_areas", "scrub_areas", "farmland_areas",
+		"clearances_violations", "scenery_tris"]
+	var parts: PackedStringArray = []
+	for k in cnt_keys:
+		parts.append("%s=%d" % [k, int(sinf.get(k, 0))])
+	print("[proof] scenery counts: ", ", ".join(parts))
+	print("[proof] scenery tris: building=%d signal=%d tree=%d bush=%d barrier=%d water=%d road=%d structure=%d; rail_bridges=%d rail_tunnels=%d tunnel_portals=%d; spans=%d" % [
+		int(sinf.get("building_tris", 0)), int(sinf.get("signal_tris", 0)), int(sinf.get("tree_tris", 0)),
+		int(sinf.get("bush_tris", 0)), int(sinf.get("barrier_tris", 0)), int(sinf.get("water_tris", 0)),
+		int(sinf.get("scenery_road_tris", 0)), int(sinf.get("structure_tris", 0)),
+		int(sinf.get("rail_bridges", 0)), int(sinf.get("rail_tunnels", 0)), int(sinf.get("tunnel_portals", 0)),
+		(sinf.get("spans", []) as Array).size()])
+
+	# 25: station area from the air: platforms, town, roads, trees, masts, signals.
+	_cam(world.rail_point(plat_s_w - 70.0, 105.0, 52.0), world.rail_point(plat_s_w + 35.0, 0.0, 2.0), 60.0)
+	await _save(dir, "25_scenery_station_area.png")
+	# 26: the yard and station throat.
+	_cam(world.rail_point(plat_s_w + 150.0, -80.0, 44.0), world.rail_point(plat_s_w + 215.0, 0.0, 1.0), 60.0)
+	await _save(dir, "26_scenery_yard.png")
+
+	# 27/28: a real signal beside the line: cab approach and outside view.
+	var marks: Array = sinf.get("signal_marks", [])
+	if not marks.is_empty():
+		var best := 0
+		var bestd := 1e20
+		for i in range(marks.size()):
+			var m: Dictionary = marks[i]
+			var d := absf(_path_s_near(float(m["x"]), float(m["z"])) - st_path_s)
+			if d < bestd:
+				bestd = d
+				best = i
+		var sm: Dictionary = marks[best]
+		var spos := Vector3(float(sm["x"]), float(sm["y"]), float(sm["z"]))
+		var ss: float = _path_s_near(spos.x, spos.z)
+		print("[proof] 27/28 signal at world route s=%.1f pos=(%.1f,%.2f,%.1f) of %d placed" % [ss + first_s, spos.x, spos.y, spos.z, marks.size()])
+		session.rig.visible = true
+		session.hud.visible = true
+		session.minimap.visible = true
+		session.set_camera_mode("cab")
+		session.sim.set_throttle(0)
+		session.sim.set_brake(0)
+		session.sim.set_s_front(ss - 32.0)
+		session.sim.set_speed_mps(0.0)
+		session.refresh_view()
+		await _save(dir, "27_scenery_signal_cab.png")
+		session.rig.visible = false
+		session.hud.visible = false
+		session.minimap.visible = false
+		_cam(world.rail_point(ss + first_s + 15.0, -7.5, 2.6), Vector3(spos.x, spos.y + 3.2, spos.z), 52.0)
+		await _save(dir, "28_scenery_signal_outside.png")
+
+	# 29: a substantial building close to the line (tallest within 200 m of the station).
+	var bmarks: Array = sinf.get("building_marks", [])
+	if not bmarks.is_empty():
+		var bi := -1
+		var bscore := 1e20
+		for i in range(bmarks.size()):
+			var m: Dictionary = bmarks[i]
+			var sb := _path_s_near(float(m["x"]), float(m["z"]))
+			if absf(sb - st_path_s) > 600.0:
+				continue
+			var eaves := float(m["y"])
+			if eaves < 4.0 or eaves > 22.0:
+				continue
+			# Distance from the line, with a mild preference for the station end.
+			var rp: Vector3 = world.rail_point(sb + first_s, 0.0, 0.0)
+			var off := Vector2(float(m["x"]) - rp.x, float(m["z"]) - rp.z).length()
+			if off < 8.0 or off > 95.0:
+				continue
+			var score := off + 0.06 * absf(sb - st_path_s) + 0.35 * absf(eaves - 8.0)
+			if score < bscore:
+				bscore = score
+				bi = i
+		if bi >= 0:
+			var bm: Dictionary = bmarks[bi]
+			var bpos := Vector3(float(bm["x"]), float(bm["y"]), float(bm["z"]))
+			var bw: float = _path_s_near(bpos.x, bpos.z) + first_s
+			# Camera on the other side of the line from the building, looking across the track.
+			var tp: Vector3 = world.rail_point(bw, 0.0, 0.0)
+			var tf: Vector3 = world.rail_point(bw + 12.0, 0.0, 0.0) - tp
+			var tr := Vector3(-tf.z, 0.0, tf.x).normalized()
+			var side: float = signf((bpos.x - tp.x) * tr.x + (bpos.z - tp.z) * tr.z)
+			if side == 0.0:
+				side = 1.0
+			var fw := tf.normalized()
+			var eye: Vector3 = tp - tr * side * 10.0 + Vector3(0.0, 9.0, 0.0) - fw * 24.0
+			_cam(eye, Vector3(bpos.x, bpos.y - 2.0, bpos.z), 58.0)
+			await _save(dir, "29_scenery_buildings.png")
+			print("[proof] 29 building at world route s=%.1f pos=(%.1f,%.2f,%.1f) eaves=%.1f of %d placed" % [bw, bpos.x, bpos.y, bpos.z, bpos.y, bmarks.size()])
+
+	# 30: railway bridge / viaduct, 31-33: tunnel portals and inside if the corridor has any.
+	var spans: Array = sinf.get("spans", [])
+	for spn in spans:
+		if str(spn.get("kind", "")) == "bridge":
+			var b0: float = float(spn["s0"])
+			var b1: float = float(spn["s1"])
+			var bmid: float = 0.5 * (b0 + b1)
+			_cam(world.rail_point(bmid - 26.0, 46.0, 7.0), world.rail_point(bmid, 0.0, -2.5), 60.0)
+			await _save(dir, "30_scenery_bridge.png")
+			print("[proof] 30 railway bridge at world s=%.1f..%.1f" % [b0, b1])
+			break
+	for spn in spans:
+		if str(spn.get("kind", "")) == "tunnel":
+			var t0: float = float(spn["s0"])
+			var t1: float = float(spn["s1"])
+			_cam(world.rail_point(t0 - 36.0, 26.0, 6.0), world.rail_point(t0 + 6.0, 0.0, 2.6), 58.0)
+			await _save(dir, "31_tunnel_portal.png")
+			_cam(world.rail_point(t0 + 20.0, -1.6, 2.2), world.rail_point(t0 - 12.0, 0.8, 3.0), 62.0)
+			await _save(dir, "32_tunnel_inside_out.png")
+			_cam(world.rail_point(t1 + 36.0, -26.0, 6.0), world.rail_point(t1 - 6.0, 0.0, 2.6), 58.0)
+			await _save(dir, "33_tunnel_portal_far.png")
+			print("[proof] 31-33 tunnel at world s=%.1f..%.1f" % [t0, t1])
+			break
 
 	# ---- Stirling station and yards from above: bays, buffer stops, turnouts ----
 	if not st.is_empty():

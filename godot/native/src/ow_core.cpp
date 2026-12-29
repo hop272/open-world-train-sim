@@ -1,6 +1,7 @@
 // Open World Train Sim - Godot 4 C++ core: data, ground, track and junctions.
 #include "ow_core.hpp"
 #include "ow_lineside.hpp"
+#include "ow/scenery_consts.hpp"
 
 #include <fstream>
 #include <iterator>
@@ -8,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <climits>
@@ -24,6 +26,12 @@
 namespace ow {
 
 namespace {
+
+// Wall-clock milliseconds for the optional OW_TIMING prepare log.
+double ow_now_ms() {
+    using namespace std::chrono;
+    return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
+}
 
 constexpr double kPi = 3.14159265358979323846;
 inline double rad(double d) { return d * kPi / 180.0; }
@@ -95,6 +103,7 @@ struct RawEdge {
     std::vector<V2> pts;
     std::string usage, service;
     bool main_line = false;
+    bool tunnel = false;  // bore: part of the route graph, not drawn as an open-air track
 };
 
 struct Track {
@@ -136,15 +145,28 @@ struct World::Impl {
     // ground grid in corridor coordinates
     int ns = 0, nt = 0;
     double g_s0 = 0, g_ds = 4;
+    int g_ns_uniform = 0; // s columns of the uniform cell grid (without the portal columns)
+    std::vector<double> scols; // s coordinate of every grid row (world s; non-uniform at tunnel portals)
     std::vector<double> tcols; // lateral grid coordinates (fine near the route, coarser outward)
+    std::vector<owx::RailSpanInfo> spans; // rail bridges and tunnels on the driven line (world s)
     std::vector<double> gh, gn; // ground height and natural height
     std::vector<double> g_wx, g_wz; // world x/z of every grid point
     double g_ref_sign = 1.0;
     bool g_field_built = false;
 
+    // streamed scenery: one state for the whole corridor, each tile builds its own window
+    owx::SceneryState *scenery = nullptr;
+    std::vector<std::array<double, 3>> scen_excl;     // level crossing exclusions for the scenery
+    std::vector<std::array<double, 8>> scen_plat_quads; // platform footprints for the scenery
+    ~Impl() {
+        if (scenery) owx::scenery_close(scenery);
+        scenery = nullptr;
+    }
+
     // streaming tiles along the route
     double tile_len_m = 500.0;
     int tile_n = 0;
+    std::vector<int> tile_cut; // ground row index of every tile boundary (tile_n + 1 entries)
 
     // Segment grid for exact nearest-track queries.
     bool sg_built = false;
@@ -437,7 +459,10 @@ bool World::load_data() {
         std::string service = tags->s("service");
         if (service == "derail" || service == "runaway") continue;
         std::string tunnel = tags->s("tunnel");
-        if (!tunnel.empty() && tunnel != "no") continue; // bores are under the hill, not drawn on it
+        // Tunnel ways stay in the route graph: the route drives into the bore, the ground
+        // is raised over it and the scenery builder draws the bore rails and the portals.
+        // They are not drawn as open-air tracks (see prepare_tracks).
+        bool is_tunnel = !tunnel.empty() && tunnel != "no";
         if (is_dead(*tags)) continue;
         const JValue *nodes = e.get("nodes");
         const JValue *geom = e.get("geometry");
@@ -447,6 +472,7 @@ bool World::load_data() {
         re.usage = tags->s("usage");
         re.service = service;
         re.main_line = (re.usage == "main" || re.usage == "branch" || re.usage.empty()) && service.empty();
+        re.tunnel = is_tunnel;
         for (size_t i = 0; i < nodes->arr.size(); ++i) {
             const JValue &g = geom->arr[i];
             re.pts.push_back(I.to_local(g.n("lat"), g.n("lon")));
@@ -467,6 +493,7 @@ bool World::load_data() {
                 piece.usage = re.usage;
                 piece.service = re.service;
                 piece.main_line = re.main_line;
+                piece.tunnel = re.tunnel;
                 piece.start_node = tmp_nodes[start].first;
                 piece.end_node = tmp_nodes[i].first;
                 for (size_t k = start; k <= i; ++k) piece.pts.push_back(tmp_nodes[k].second);
@@ -792,6 +819,7 @@ static void prepare_tracks(World::Impl &I, const WorldConfig &cfg) {
     double s_lo = -cfg.back - 20.0, s_hi = cfg.ahead + 20.0;
     for (int ei = 0; ei < (int)I.raw.size(); ++ei) {
         const RawEdge &re = I.raw[ei];
+        if (re.tunnel) continue;  // bores are under the hill: the scenery bore carries the track
         std::vector<Piece> pieces = clip_edge(I, re, s_lo, s_hi, cfg.track_half);
         for (Piece &pc : pieces) {
             if (pc.pts.size() < 2) continue;
@@ -1055,13 +1083,13 @@ double World::natural_height(double x, double z) const { return impl_ ? impl_->d
 
 double World::ground_height(double x, double z) const {
     const Impl &I = *impl_;
-    if (I.ns > 1 && I.nt > 1) {
+    if (I.ns > 1 && I.nt > 1 && (int)I.scols.size() == I.ns) {
         double t = 0;
         double s = I.s_of_point({x, z}, &t);
-        double fs = (s - I.g_s0) / I.g_ds;
-        if (fs >= 0 && fs <= I.ns - 1 && t >= I.tcols.front() && t <= I.tcols.back()) {
-            int i = std::min(I.ns - 2, (int)fs);
-            double us = fs - i;
+        if (s >= I.scols.front() && s <= I.scols.back() && t >= I.tcols.front() && t <= I.tcols.back()) {
+            auto is = std::upper_bound(I.scols.begin(), I.scols.end(), s);
+            int i = std::min(I.ns - 2, std::max(0, (int)(is - I.scols.begin()) - 1));
+            double us = (s - I.scols[i]) / (I.scols[i + 1] - I.scols[i]);
             auto it = std::upper_bound(I.tcols.begin(), I.tcols.end(), t);
             int j = std::min(I.nt - 2, std::max(0, (int)(it - I.tcols.begin()) - 1));
             double ut = (t - I.tcols[j]) / (I.tcols[j + 1] - I.tcols[j]);
@@ -1098,7 +1126,29 @@ static void build_ground_field_impl(World::Impl &I, const WorldConfig &cfg, Worl
     double s0 = -cfg.back - 80.0, s1 = cfg.ahead + 30.0;
     double fine_half = std::min(cfg.ground_fine_half, cfg.ground_half);
     I.g_s0 = s0; I.g_ds = cell;
-    I.ns = (int)std::ceil((s1 - s0) / cell) + 1;
+    // s columns: uniform cell, plus two columns at every tunnel portal plane
+    // (portal s +- 0.04 m) so the ground steps from the cutting up to the hill over
+    // the bore in one thin row pair, and the tunnel mouth can stay open between them.
+    {
+        std::vector<double> sc;
+        int ncol = (int)std::ceil((s1 - s0) / cell) + 1;
+        I.g_ns_uniform = ncol;
+        for (int i = 0; i < ncol; ++i) sc.push_back(s0 + i * cell);
+        for (const owx::RailSpanInfo &sp : I.spans) {
+            if (sp.kind != 1) continue;
+            for (double e : {sp.s0, sp.s1}) {
+                for (double off : {-0.04, 0.04}) {
+                    double v = e + off;
+                    if (v > s0 + 0.5 && v < s1 - 0.5) sc.push_back(v);
+                }
+            }
+        }
+        std::sort(sc.begin(), sc.end());
+        I.scols.clear();
+        for (double v : sc)
+            if (I.scols.empty() || v - I.scols.back() > 0.02) I.scols.push_back(v);
+        I.ns = (int)I.scols.size();
+    }
     // Lateral grid: fine cells near the route so every track keeps its flat formation strip,
     // then growing cells out to the edge of the loaded ground.
     {
@@ -1134,10 +1184,56 @@ static void build_ground_field_impl(World::Impl &I, const WorldConfig &cfg, Worl
     std::vector<double> row(static_cast<size_t>(I.nt));
     std::vector<char> flat(static_cast<size_t>(I.nt));
     std::vector<double> drow(static_cast<size_t>(I.nt)), frow(static_cast<size_t>(I.nt));
+    // Rail structures on the driven line (Rust rules):
+    //  * tunnel: every ground point over the bore is raised to hill cover (rail + 8.1 m);
+    //  * bridge: the terrain stays the raw valley, capped below the deck underside.
+    auto span_at = [&](double s, int kind) -> const owx::RailSpanInfo * {
+        for (const owx::RailSpanInfo &sp : I.spans)
+            if (sp.kind == kind && s > sp.s0 + 1e-6 && s < sp.s1 - 1e-6) return &sp;
+        return nullptr;
+    };
     for (int i = 0; i < I.ns; ++i) {
-        double s = s0 + i * cell;
+        double s = I.scols[i];
         V2 rp, dir, lat;
         I.route_frame(s, rp, dir, lat);
+        const owx::RailSpanInfo *tun = span_at(s, 1);
+        const owx::RailSpanInfo *brg = span_at(s, 0);
+        if (tun || brg) {
+            double cover = I.rail_level(s) + scenery_const::kTunnelCover;
+            double cap = I.rail_level(s) - scenery_const::kDeckTopDrop - scenery_const::kDeckThick - 0.35;
+            for (int j = 0; j < I.nt; ++j) {
+                double t = I.tcols[j];
+                double x = rp.x + lat.x * t, z = rp.z + lat.z * t;
+                size_t id = (size_t)i * I.nt + j;
+                wx[id] = x; wz[id] = z;
+                double nat = I.dem_at_xy(x, z);
+                I.gn[id] = nat;
+                drow[j] = 0; frow[j] = 0; flat[j] = 1;
+                if (tun) {
+                    // Rust tunnel rule: raise the ground to the bore apex plus roof cover
+                    // over the bore width, then blend back to the natural hillside.
+                    double capc = std::max(nat, cover);
+                    double d = std::fabs(t);
+                    if (d <= scenery_const::kTunnelCoverHalfW) {
+                        row[j] = capc;
+                    } else {
+                        double u = std::min(1.0, (d - scenery_const::kTunnelCoverHalfW) / scenery_const::kTunnelCoverBlend);
+                        double sm = u * u * (3.0 - 2.0 * u);
+                        row[j] = capc + (nat - capc) * sm;
+                    }
+                } else {
+                    row[j] = std::min(nat, cap);
+                }
+            }
+            for (int j = 0; j < I.nt; ++j) {
+                size_t id = (size_t)i * I.nt + j;
+                double nat = I.gn[id];
+                I.gh[id] = row[j];
+                cut_max = std::max(cut_max, nat - row[j]);
+                fill_max = std::max(fill_max, row[j] - nat);
+            }
+            continue;
+        }
         bool any_flat = false;
         for (int j = 0; j < I.nt; ++j) {
             double t = I.tcols[j];
@@ -1221,9 +1317,9 @@ static void emit_ground_rows(const World::Impl &I, const WorldConfig &cfg, int i
     auto normal_at = [&](int i, int j) {
         int ia = std::max(0, i - 1), ib = std::min(I.ns - 1, i + 1);
         int ja = std::max(0, j - 1), jb = std::min(I.nt - 1, j + 1);
-        double dhds = (gh[(size_t)ib * nt + j] - gh[(size_t)ia * nt + j]) / ((ib - ia) * I.g_ds);
+        double dhds = (gh[(size_t)ib * nt + j] - gh[(size_t)ia * nt + j]) / (I.scols[ib] - I.scols[ia]);
         double dhdt = (gh[(size_t)i * nt + jb] - gh[(size_t)i * nt + ja]) / (I.tcols[jb] - I.tcols[ja]);
-        double s = I.g_s0 + i * I.g_ds;
+        double s = I.scols[i];
         V2 rp, dir, lat;
         I.route_frame(s, rp, dir, lat);
         Vec3 slope{dir.x * dhds + lat.x * dhdt, 0, dir.z * dhds + lat.z * dhdt};
@@ -1240,8 +1336,21 @@ static void emit_ground_rows(const World::Impl &I, const WorldConfig &cfg, int i
     };
     auto quad_ok = [&](int i, int j) {
         double ar = quad_area(i, j) * I.g_ref_sign;
-        double nominal = I.g_ds * (I.tcols[j + 1] - I.tcols[j]);
+        double nominal = (I.scols[i + 1] - I.scols[i]) * (I.tcols[j + 1] - I.tcols[j]);
         return ar > 0.08 * nominal;
+    };
+    // Tunnel portals: the thin quad between the two portal columns is left open
+    // across the mouth (|t| <= 4.6 m); the stone headwall closes it from outside.
+    auto portal_open = [&](int i, int j) {
+        if (I.tcols[j] < -scenery_const::kTunnelOpeningHalf - 1e-6 ||
+            I.tcols[j + 1] > scenery_const::kTunnelOpeningHalf + 1e-6)
+            return false;
+        for (const owx::RailSpanInfo &sp : I.spans) {
+            if (sp.kind != 1) continue;
+            for (double e : {sp.s0, sp.s1})
+                if (I.scols[i] < e - 0.02 && I.scols[i + 1] > e + 0.02) return true;
+        }
+        return false;
     };
 
     // top surface
@@ -1264,12 +1373,13 @@ static void emit_ground_rows(const World::Impl &I, const WorldConfig &cfg, int i
         double sl = std::sqrt(nx * nx + nz * nz) / std::fabs(ny);
         if (sl > slope_max) {
             slope_max = sl;
-            if (st_out) { st_out->ground_slope_s = I.g_s0 + i * I.g_ds; st_out->ground_slope_t = I.tcols[j]; }
+            if (st_out) { st_out->ground_slope_s = I.scols[i]; st_out->ground_slope_t = I.tcols[j]; }
         }
     };
     for (int i = i0; i < i1; ++i) {
         for (int j = 0; j + 1 < nt; ++j) {
             if (!quad_ok(i, j)) { ++skipped; continue; }  // folded / collapsed inside a curve
+            if (portal_open(i, j)) continue;              // open tunnel mouth
             size_t la = (size_t)(i - i0) * nt + j, lb = (size_t)(i + 1 - i0) * nt + j,
                    lc = (size_t)(i + 1 - i0) * nt + j + 1, ld = (size_t)(i - i0) * nt + j + 1;
             uint32_t a = top_id[la], b = top_id[lb], c = top_id[lc], d = top_id[ld];
@@ -1300,7 +1410,7 @@ static void emit_ground_rows(const World::Impl &I, const WorldConfig &cfg, int i
     }
     for (int i = i0; i < i1; ++i) {
         for (int j = 0; j + 1 < nt; ++j) {
-            if (!quad_ok(i, j)) continue;
+            if (!quad_ok(i, j) || portal_open(i, j)) continue;
             size_t la = (size_t)(i - i0) * nt + j, lb = (size_t)(i + 1 - i0) * nt + j,
                    lc = (size_t)(i + 1 - i0) * nt + j + 1, ld = (size_t)(i - i0) * nt + j + 1;
             uint32_t a = bot_id[la], b = bot_id[lb], c = bot_id[lc], d = bot_id[ld];
@@ -1330,7 +1440,7 @@ static void emit_ground_rows(const World::Impl &I, const WorldConfig &cfg, int i
         // t = t0 edge (j=0): outward normal is -lat; t = t1 edge (j=nt-1): +lat
         for (int side = 0; side < 2; ++side) {
             int j = side ? nt - 1 : 0;
-            double s = I.g_s0 + (i + 0.5) * I.g_ds;
+            double s = 0.5 * (I.scols[i] + I.scols[i + 1]);
             V2 rp, dir, lat;
             I.route_frame(s, rp, dir, lat);
             double sign = side ? 1.0 : -1.0;
@@ -1340,14 +1450,14 @@ static void emit_ground_rows(const World::Impl &I, const WorldConfig &cfg, int i
     if (cap_first) {
         for (int j = 0; j + 1 < nt; ++j) {
             V2 rp, dir, lat;
-            I.route_frame(I.g_s0 + i0 * I.g_ds, rp, dir, lat);
+            I.route_frame(I.scols[i0], rp, dir, lat);
             add_skirt(i0, j, i0, j + 1, -dir.x, -dir.z);
         }
     }
     if (cap_last) {
         for (int j = 0; j + 1 < nt; ++j) {
             V2 rp, dir, lat;
-            I.route_frame(I.g_s0 + i1 * I.g_ds, rp, dir, lat);
+            I.route_frame(I.scols[i1], rp, dir, lat);
             add_skirt(i1, j, i1, j + 1, dir.x, dir.z);
         }
     }
@@ -1572,6 +1682,23 @@ void World::build_lineside() {
         V2 p = I.to_local(lat, lon);
         return ground_height(p.x, p.z);
     };
+    in.natural_fn = [this, &I](double lat, double lon) {
+        V2 p = I.to_local(lat, lon);
+        return natural_height(p.x, p.z);
+    };
+    // Rail spans (world s -> DrivenLine s) and the placement window (inside the built ground).
+    for (const owx::RailSpanInfo &sp : I.spans)
+        in.spans.push_back(owx::RailSpanInfo{sp.kind, sp.s0 - I.route_s0, sp.s1 - I.route_s0});
+    {
+        double gs0 = I.scols.empty() ? I.g_s0 : I.scols.front();
+        double gs1 = I.scols.empty() ? I.g_s0 + (I.ns - 1) * I.g_ds : I.scols.back();
+        in.place_s_min = (gs0 + 1.0) - I.route_s0;
+        in.place_s_max = (gs1 - 1.0) - I.route_s0;
+        in.place_t_max = c.ground_half - 5.0;
+    }
+    // Streamed world: the scenery is built per tile from the scenery state (see
+    // scenery_open() below), not as one whole-corridor mesh here.
+    in.build_scenery = (stream_ == nullptr);
     // Every track in the corridor, with its rail-top heights, so platforms of
     // other tracks can be built at their real height and offset from their own track.
     for (const Track &tr : I.tracks) {
@@ -1595,6 +1722,16 @@ void World::build_lineside() {
     if (const char *jp = std::getenv("OW_LINESIDE_JSON")) {
         if (FILE *jf = std::fopen(jp, "wb")) { std::fwrite(out.json.data(), 1, out.json.size(), jf); std::fclose(jf); }
     }
+    // Lineside results the scenery needs, and (streamed world) the corridor-wide
+    // scenery state that every tile asks for its own window.
+    I.scen_excl = out.scen_excl;
+    I.scen_plat_quads = out.scen_plat_quads;
+    if (stream_) {
+        in.cross_excl = out.scen_excl;
+        in.platform_quads = out.scen_plat_quads;
+        I.scenery = owx::scenery_open(in);
+        if (!I.scenery) scenery_note = "scenery state could not be opened";
+    }
     road = std::move(out.road);
     ramp = std::move(out.ramp);
     deck = std::move(out.deck);
@@ -1603,6 +1740,24 @@ void World::build_lineside() {
     board = std::move(out.board);
     bridge = std::move(out.bridge);
     subway = std::move(out.subway);
+    s_building = std::move(out.s_building);
+    s_signal = std::move(out.s_signal);
+    s_tree = std::move(out.s_tree);
+    s_bush = std::move(out.s_bush);
+    s_barrier = std::move(out.s_barrier);
+    s_water = std::move(out.s_water);
+    s_road = std::move(out.s_road);
+    s_structure = std::move(out.s_structure);
+    s_mesh_tris = {(int)s_building.tri_count(), (int)s_signal.tri_count(), (int)s_tree.tri_count(),
+                   (int)s_bush.tri_count(), (int)s_barrier.tri_count(), (int)s_water.tri_count(),
+                   (int)s_road.tri_count(), (int)s_structure.tri_count()};
+    scenery_stats = std::move(out.scenery_stats);
+    s_signal_marks = std::move(out.signal_marks);
+    s_building_marks = std::move(out.building_marks);
+    scenery_tris = out.scenery_tris;
+    rail_bridges = out.rail_bridges;
+    rail_tunnels = out.rail_tunnels;
+    tunnel_portals = out.tunnel_portals;
     boards = std::move(out.boards);
     cross_list = std::move(out.cross_list);
     station_list = std::move(out.station_list);
@@ -1624,6 +1779,40 @@ void World::build_lineside() {
     for (const auto &d : out.diagnoses) { lineside_note += d; lineside_note += "\n"; }
 }
 
+// Rail bridge and tunnel spans on the route (OSM rail way bridge / tunnel tags and
+// the natural DEM). Runs before build_ground so the terrain can leave the valley
+// under a bridge and raise the hill cover over a tunnel bore.
+static void load_rail_spans(World &W, World::Impl &I, const WorldConfig &c) {
+    I.spans.clear();
+    std::string path = c.cache_dir + "/osm_" + c.area + ".json";
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return;
+    std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    if (text.size() < 64) return;
+    owx::Input in;
+    in.osm_json = std::move(text);
+    in.origin_lat = c.start_lat;
+    in.origin_lon = c.start_lon;
+    for (size_t i = 0; i < I.route_pts.size() && i < I.R.size(); ++i) {
+        double lat = 0, lon = 0;
+        I.to_geo(I.route_pts[i].x, I.route_pts[i].z, lat, lon);
+        in.lat.push_back(lat);
+        in.lon.push_back(lon);
+        in.rail_y.push_back(I.R[i]);
+    }
+    in.natural_fn = [&W, &I](double lat, double lon) {
+        V2 p = I.to_local(lat, lon);
+        return W.natural_height(p.x, p.z);
+    };
+    owx::find_structures(in, I.spans);
+    // Ground-grid rows are indexed in world s (= DrivenLine s + route_s0).
+    for (owx::RailSpanInfo &sp : I.spans) {
+        sp.s0 += I.route_s0;
+        sp.s1 += I.route_s0;
+    }
+    W.spans = I.spans;
+}
+
 bool World::load_and_build(const WorldConfig &c) {
     cfg = c;
     delete impl_;
@@ -1634,6 +1823,7 @@ bool World::load_and_build(const WorldConfig &c) {
     if (!error.empty()) return false;
     prepare_tracks(*impl_, cfg);
     build_junctions(*this, *impl_, cfg);
+    load_rail_spans(*this, *impl_, cfg);
     impl_->build_seg_grid();
     build_ground();
     build_track();
@@ -1662,7 +1852,9 @@ int TileGeom::size_bytes() const {
                    rails.pos.size() + rails.nrm.size() + rails.uv.size() + rails.idx.size() +
                    steel.pos.size() + steel.nrm.size() + steel.uv.size() + steel.idx.size() +
                    buffers.pos.size() + buffers.nrm.size() + buffers.uv.size() + buffers.idx.size()) * 4);
-    for (const owx::MeshData *m : {&road, &ramp, &deck, &platform, &safety, &board, &bridge, &subway})
+    for (const owx::MeshData *m : {&road, &ramp, &deck, &platform, &safety, &board, &bridge, &subway,
+                                   &s_building, &s_signal, &s_tree, &s_bush, &s_barrier, &s_water, &s_road,
+                                   &s_structure})
         n += (int)((m->pos.size() + m->nrm.size() + m->col.size() + m->idx.size()) * 4);
     return n;
 }
@@ -1941,6 +2133,15 @@ static void append_tri(owx::MeshData &dst, const owx::MeshData &src, uint32_t a,
 }
 
 bool World::prepare_stream(const WorldConfig &c) {
+    const double tm0 = ow_now_ms();
+    double tm_prev = tm0;
+    auto tm_mark = [&](const char *what, double &out) {
+        double t = ow_now_ms();
+        out = t - tm_prev;
+        tm_prev = t;
+        (void)what;
+    };
+    double tm_load = 0, tm_tracks = 0, tm_spans = 0, tm_ground = 0, tm_tiles = 0, tm_lineside = 0, tm_part = 0, tm_totals = 0;
     cfg = c;
     delete impl_;
     delete stream_;
@@ -1950,8 +2151,12 @@ bool World::prepare_stream(const WorldConfig &c) {
     if (!load_data()) { if (error.empty()) error = "data load failed"; return false; }
     build_route();
     if (!error.empty()) return false;
+    tm_mark("load", tm_load);
     prepare_tracks(*impl_, cfg);
     build_junctions(*this, *impl_, cfg);
+    tm_mark("tracks", tm_tracks);
+    load_rail_spans(*this, *impl_, cfg);
+    tm_mark("spans", tm_spans);
     impl_->build_seg_grid();
     build_ground_field_impl(*impl_, cfg, stats);
     prepare_track_samples(*impl_);
@@ -1960,17 +2165,31 @@ bool World::prepare_stream(const WorldConfig &c) {
         stats.track_len += tr.length;
         if (tr.connector) stats.connector_edges++; else stats.track_edges++;
     }
-    // Tile grid: boundaries fall on ground grid rows so tiles share a row.
+    tm_mark("ground", tm_ground);
+    // Tile grid: boundaries fall on the uniform ground grid rows so tiles share a
+    // row. Tunnel portal columns are extra rows inside a tile, not boundaries.
     {
         Impl &I = *impl_;
         if (c.tile_len > 1.0) I.tile_len_m = c.tile_len;
         double cell = I.g_ds;
         double rpt = std::max(1.0, std::round(I.tile_len_m / cell));
         I.tile_len_m = rpt * cell;
-        double rows = (double)(I.ns - 1) / rpt;
+        double rows = (double)(std::max(1, I.g_ns_uniform) - 1) / rpt;
         I.tile_n = std::max(1, (int)std::ceil(rows - 1e-9));
+        I.tile_cut.assign((size_t)I.tile_n + 1, 0);
+        for (int k = 0; k < I.tile_n; ++k) {
+            double B = I.g_s0 + (double)k * I.tile_len_m;
+            auto it = std::lower_bound(I.scols.begin(), I.scols.end(), B - 1e-6);
+            int idx = (int)(it - I.scols.begin());
+            I.tile_cut[(size_t)k] = std::max(0, std::min(I.ns - 1, idx));
+        }
+        I.tile_cut[(size_t)I.tile_n] = I.ns - 1;
+        for (int k = 1; k <= I.tile_n; ++k)
+            if (I.tile_cut[(size_t)k] < I.tile_cut[(size_t)k - 1]) I.tile_cut[(size_t)k] = I.tile_cut[(size_t)k - 1];
     }
+    tm_mark("tiles", tm_tiles);
     build_lineside();
+    tm_mark("lineside", tm_lineside);
     // Partition the lineside scene into tiles by triangle centroid route s.
     {
         Impl &I = *impl_;
@@ -1991,10 +2210,19 @@ bool World::prepare_stream(const WorldConfig &c) {
         // Free the global lineside copies: tiles hold the partitioned triangles.
         for (owx::MeshData *m : {&road, &ramp, &deck, &platform, &safety, &board, &bridge, &subway}) *m = owx::MeshData();
     }
-    // Whole-corridor totals for stats(): sum the tile geometry once.
+    tm_mark("partition", tm_part);
+    // Whole-corridor totals for stats(): sum the tile geometry once. The same
+    // loop sums the scenery counts, triangle counts and marks of every tile, so
+    // stats() and scenery_info() report the whole corridor while each tile
+    // builds its own scenery.
     {
         TileGeom tmp;
         double gv = 0, bt = 0, st = 0, rt = 0, set = 0, bft = 0, gt = 0, tt = 0;
+        std::map<std::string, int> sc_stats;
+        std::array<int, 8> sc_tris{};
+        double sc_tot = 0.0;
+        int sc_bridges = 0, sc_tunnels = 0, sc_portals = 0;
+        std::vector<std::array<double, 3>> sc_smarks, sc_bmarks;
         for (int k = 0; k < impl_->tile_n; ++k) {
             build_tile_geom(k, tmp);
             gv += (double)tmp.ground.vert_count();
@@ -2006,12 +2234,35 @@ bool World::prepare_stream(const WorldConfig &c) {
             gt += (double)tmp.ground.tri_count() + (double)tmp.ground_shell.tri_count();
             tt += (double)tmp.ballast.tri_count() + (double)tmp.sleepers.tri_count() + (double)tmp.rails.tri_count() +
                   (double)tmp.steel.tri_count() + (double)tmp.buffers.tri_count();
+            const owx::MeshData *scm[8] = {&tmp.s_building, &tmp.s_signal, &tmp.s_tree, &tmp.s_bush,
+                                           &tmp.s_barrier, &tmp.s_water, &tmp.s_road, &tmp.s_structure};
+            for (int m = 0; m < 8; ++m) sc_tris[(size_t)m] += (int)scm[m]->tri_count();
+            sc_tot += tmp.scenery_tris;
+            sc_bridges += tmp.rail_bridges;
+            sc_tunnels += tmp.rail_tunnels;
+            sc_portals += tmp.tunnel_portals;
+            for (const auto &kv : tmp.scenery_stats) sc_stats[kv.first] += kv.second;
+            sc_smarks.insert(sc_smarks.end(), tmp.s_signal_marks.begin(), tmp.s_signal_marks.end());
+            sc_bmarks.insert(sc_bmarks.end(), tmp.s_building_marks.begin(), tmp.s_building_marks.end());
         }
+        s_mesh_tris = sc_tris;
+        scenery_tris = sc_tot;
+        rail_bridges = sc_bridges;
+        rail_tunnels = sc_tunnels;
+        tunnel_portals = sc_portals;
+        s_signal_marks = std::move(sc_smarks);
+        s_building_marks = std::move(sc_bmarks);
+        scenery_stats.clear();
+        for (const auto &kv : sc_stats) scenery_stats.emplace_back(kv.first, kv.second);
         stats.ground_verts = gv;
         stats.ballast_tris = bt; stats.sleeper_tris = st; stats.rail_tris = rt;
         stats.steel_tris = set; stats.buffer_tris = bft;
         stats.ground_tris = gt; stats.track_tris = tt;
     }
+    tm_mark("totals", tm_totals);
+    if (std::getenv("OW_TIMING"))
+        std::fprintf(stderr, "[ow_timing] prepare total=%.0f ms: load=%.0f tracks=%.0f spans=%.0f ground=%.0f tile_grid=%.0f lineside=%.0f partition=%.0f totals=%.0f\n",
+                     ow_now_ms() - tm0, tm_load, tm_tracks, tm_spans, tm_ground, tm_tiles, tm_lineside, tm_part, tm_totals);
     return true;
 }
 
@@ -2028,18 +2279,54 @@ void World::build_tile_geom(int k, TileGeom &out) const {
     const WorldConfig &c = cfg;
     const double L = I.tile_len_m;
     // Ground rows for this tile (both ends included; the next tile repeats row i1).
+    const bool tm_on = std::getenv("OW_TIMING") != nullptr;
+    double tm_a = tm_on ? ow_now_ms() : 0.0;
     const int rpt = (int)std::llround(L / I.g_ds);
-    const int i0 = k * rpt;
-    const int i1 = std::min((k + 1) * rpt, I.ns - 1);
+    const bool have_cut = (I.tile_cut.size() == (size_t)I.tile_n + 1);
+    const int i0 = have_cut ? I.tile_cut[(size_t)k] : k * rpt;
+    const int i1 = have_cut ? I.tile_cut[(size_t)k + 1] : std::min((k + 1) * rpt, I.ns - 1);
     if (i0 < I.ns - 1 && i1 > i0)
         emit_ground_rows(I, c, i0, i1, k == 0, k == I.tile_n - 1, out.ground, out.ground_shell, nullptr);
+    double tm_g = tm_on ? ow_now_ms() : 0.0;
     build_track_tile(I, c, k, out);
+    double tm_t = tm_on ? ow_now_ms() : 0.0;
     owx::MeshData *dst[8] = {&out.road, &out.ramp, &out.deck, &out.platform, &out.safety, &out.board, &out.bridge, &out.subway};
     for (int m = 0; m < 8; ++m)
         if ((size_t)k < stream_->lineside.size()) *dst[m] = stream_->lineside[(size_t)k][(size_t)m];
+    // Scenery for this tile: the tile owns DrivenLine s in [B_k, B_{k+1}); the last
+    // tile owns the corridor end. Every piece of scenery belongs to exactly one
+    // tile (SceneryOptions::tile_partition), so tiles join at their seams.
+    if (I.scenery) {
+        const double Bk = I.g_s0 + (double)k * L;
+        const double t0 = Bk - I.route_s0;
+        const double t1 = (k + 1 < I.tile_n) ? (Bk + L - I.route_s0) : 1e12;
+        owx::Output so;
+        if (owx::scenery_window(I.scenery, t0, t1, 0.0, so)) {
+            out.s_building = std::move(so.s_building);
+            out.s_signal = std::move(so.s_signal);
+            out.s_tree = std::move(so.s_tree);
+            out.s_bush = std::move(so.s_bush);
+            out.s_barrier = std::move(so.s_barrier);
+            out.s_water = std::move(so.s_water);
+            out.s_road = std::move(so.s_road);
+            out.s_structure = std::move(so.s_structure);
+            out.scenery_stats = std::move(so.scenery_stats);
+            out.s_signal_marks = std::move(so.signal_marks);
+            out.s_building_marks = std::move(so.building_marks);
+            out.scenery_tris = so.scenery_tris;
+            out.rail_bridges = so.rail_bridges;
+            out.rail_tunnels = so.rail_tunnels;
+            out.tunnel_portals = so.tunnel_portals;
+        }
+    }
     for (int bi = 0; bi < (int)boards.size(); ++bi) {
         double ss = I.s_of_point({boards[bi].x, boards[bi].z});
         if (tile_of_s_impl(I, ss) == k) out.boards.push_back(bi);
+    }
+    if (tm_on) {
+        double t_end = ow_now_ms();
+        std::fprintf(stderr, "[ow_timing] tile %d: ground=%.0f track=%.0f lineside=%.1f scenery=%.0f total=%.0f ms\n", k,
+                     tm_g - tm_a, tm_t - tm_g, 0.0, t_end - tm_t, t_end - tm_a);
     }
 }
 

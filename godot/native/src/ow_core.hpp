@@ -2,8 +2,10 @@
 // Pure C++ (no Godot types): data load, ground, track, junctions.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ow_lineside.hpp"
@@ -90,6 +92,13 @@ struct WorldStats {
 struct TileGeom {
     MeshBuf ground, ground_shell, ballast, sleepers, rails, steel, buffers;
     owx::MeshData road, ramp, deck, platform, safety, board, bridge, subway;
+    // Scenery of this tile (streamed): buildings, signals, trees, bushes, barriers,
+    // water, scenery roads, rail bridges + tunnels, with the tile's scenery counts.
+    owx::MeshData s_building, s_signal, s_tree, s_bush, s_barrier, s_water, s_road, s_structure;
+    std::vector<std::pair<std::string, int>> scenery_stats;  // this tile's scenery counts
+    std::vector<std::array<double, 3>> s_signal_marks, s_building_marks;
+    double scenery_tris = 0.0;
+    int rail_bridges = 0, rail_tunnels = 0, tunnel_portals = 0;
     std::vector<int> boards; // indices into World::boards
     int index = -1;
     int size_bytes() const;
@@ -110,6 +119,19 @@ public:
     MeshBuf buffers;     // buffer stop paintwork
     // Lineside meshes (vertex colour, world metres) and the station name boards.
     owx::MeshData road, ramp, deck, platform, safety, board, bridge, subway;
+    // Scenery meshes (vertex colour): buildings, signals/masts/wires, trees, bushes,
+    // barriers/furniture, water, scenery roads, rail bridges + tunnels. In the streamed
+    // world every tile builds its own scenery; these whole-corridor meshes stay empty
+    // and only the whole-corridor totals (s_mesh_tris, scenery_tris, counts, marks)
+    // are kept for stats and scenery_info().
+    owx::MeshData s_building, s_signal, s_tree, s_bush, s_barrier, s_water, s_road, s_structure;
+    std::array<int, 8> s_mesh_tris{};  // whole-corridor triangle counts of the 8 scenery meshes
+    std::vector<std::pair<std::string, int>> scenery_stats;  // counts per source dataset
+    std::vector<std::array<double, 3>> s_signal_marks, s_building_marks;  // world (x, y, z)
+    std::vector<owx::RailSpanInfo> spans;                    // rail bridges and tunnels on the route
+    std::string scenery_note;
+    double scenery_tris = 0.0;
+    int rail_bridges = 0, rail_tunnels = 0, tunnel_portals = 0;
     std::vector<owx::Board> boards;
     std::vector<owx::CrossInfo> cross_list;
     std::vector<owx::StationInfo> station_list;

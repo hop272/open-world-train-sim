@@ -1,0 +1,547 @@
+// Scenery builder: shared geometry helpers, spatial grids, rail structure spans,
+// and the build_scenery() orchestrator.
+#include "scenery_util.hpp"
+
+#include <earcut/earcut.hpp>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+
+namespace ow {
+namespace sc {
+
+// ------------------------------------------------------------------ basic geometry
+
+double point_seg_dist2(V2 p, V2 a, V2 b) {
+  V2 ab = b - a;
+  double l2 = len2(ab);
+  double t = l2 > 1e-12 ? clampd(dot(p - a, ab) / l2, 0.0, 1.0) : 0.0;
+  V2 q = a + ab * t;
+  return len2(p - q);
+}
+
+bool point_in_poly(V2 p, const std::vector<V2>& poly) {
+  bool in = false;
+  const size_t n = poly.size();
+  for (size_t i = 0, j = n ? n - 1 : 0; i < n; j = i++) {
+    const V2& a = poly[i];
+    const V2& b = poly[j];
+    if (((a.y > p.y) != (b.y > p.y)) && (p.x < (b.x - a.x) * (p.y - a.y) / ((b.y - a.y) + 1e-30) + a.x)) in = !in;
+  }
+  return in;
+}
+
+std::vector<Tri> triangulate(const std::vector<V2>& outer, const std::vector<std::vector<V2>>& holes,
+                             std::vector<V2>* flat) {
+  std::vector<Tri> out;
+  if (outer.size() < 3) return out;
+  std::vector<std::vector<std::array<double, 2>>> poly;
+  poly.emplace_back();
+  std::vector<V2> pts;
+  auto push_ring = [&](const std::vector<V2>& ring, size_t at) {
+    poly[at].reserve(ring.size());
+    for (const V2& p : ring) {
+      poly[at].push_back({p.x, p.y});
+      pts.push_back(p);
+    }
+  };
+  push_ring(outer, 0);
+  for (const auto& h : holes) {
+    if (h.size() < 3) continue;
+    poly.emplace_back();
+    push_ring(h, poly.size() - 1);
+  }
+  std::vector<std::uint32_t> idx = mapbox::earcut<std::uint32_t>(poly);
+  for (size_t i = 0; i + 2 < idx.size(); i += 3) out.push_back(Tri{(int)idx[i], (int)idx[i + 1], (int)idx[i + 2]});
+  if (flat) *flat = pts;
+  return out;
+}
+
+void add_flat_poly(Mesh& m, const std::vector<V2>& outer, const std::vector<std::vector<V2>>& holes, double y, Col cc) {
+  std::vector<V2> flat;
+  std::vector<Tri> tris = triangulate(outer, holes, &flat);
+  for (const Tri& t : tris) tri_up(m, W(flat[t.a], y), W(flat[t.b], y), W(flat[t.c], y), cc);
+}
+
+double poly_area(const std::vector<V2>& p) {
+  double a = 0;
+  for (size_t i = 0; i < p.size(); ++i) {
+    const V2& q = p[(i + 1) % p.size()];
+    a += p[i].x * q.y - q.x * p[i].y;
+  }
+  return 0.5 * a;
+}
+V2 poly_centroid(const std::vector<V2>& p) {
+  V2 c{0, 0};
+  double a = 0;
+  for (size_t i = 0; i < p.size(); ++i) {
+    const V2& q = p[(i + 1) % p.size()];
+    double cr = p[i].x * q.y - q.x * p[i].y;
+    a += cr;
+    c.x += (p[i].x + q.x) * cr;
+    c.y += (p[i].y + q.y) * cr;
+  }
+  if (std::fabs(a) < 1e-9) {
+    for (const V2& q : p) c = c + q;
+    return p.empty() ? c : c / (double)p.size();
+  }
+  return c / (3.0 * a);
+}
+void poly_bbox(const std::vector<V2>& p, V2& lo, V2& hi) {
+  lo = {1e30, 1e30};
+  hi = {-1e30, -1e30};
+  for (const V2& q : p) {
+    lo.x = std::min(lo.x, q.x);
+    lo.y = std::min(lo.y, q.y);
+    hi.x = std::max(hi.x, q.x);
+    hi.y = std::max(hi.y, q.y);
+  }
+}
+
+Obb oriented_rect(const std::vector<V2>& pts) {
+  Obb best;
+  if (pts.empty()) return best;
+  // Convex hull (monotone chain).
+  std::vector<V2> p = pts;
+  std::sort(p.begin(), p.end(), [](V2 a, V2 b) { return a.x < b.x || (a.x == b.x && a.y < b.y); });
+  std::vector<V2> h;
+  auto cr = [](V2 o, V2 a, V2 b) { return cross(a - o, b - o); };
+  for (const V2& q : p) {
+    while (h.size() >= 2 && cr(h[h.size() - 2], h.back(), q) <= 0) h.pop_back();
+    h.push_back(q);
+  }
+  size_t lower = h.size();
+  for (size_t i = p.size() - 1; i-- > 0;) {
+    const V2& q = p[i];
+    while (h.size() > lower && cr(h[h.size() - 2], h.back(), q) <= 0) h.pop_back();
+    h.push_back(q);
+  }
+  if (h.size() > 1) h.pop_back();
+  double best_area = 1e300;
+  auto try_dir = [&](V2 u) {
+    u = norm(u);
+    if (len(u) < 0.5) return;
+    V2 v = perp_left(u);
+    double umin = 1e30, umax = -1e30, vmin = 1e30, vmax = -1e30;
+    for (const V2& q : pts) {
+      double a = dot(q, u), b = dot(q, v);
+      umin = std::min(umin, a); umax = std::max(umax, a);
+      vmin = std::min(vmin, b); vmax = std::max(vmax, b);
+    }
+    double area = (umax - umin) * (vmax - vmin);
+    if (area < best_area) {
+      best_area = area;
+      best.u = u;
+      best.v = v;
+      best.hu = 0.5 * (umax - umin);
+      best.hv = 0.5 * (vmax - vmin);
+      best.c = u * (0.5 * (umin + umax)) + v * (0.5 * (vmin + vmax));
+    }
+  };
+  if (h.size() < 2) {
+    for (size_t i = 0; i < pts.size(); ++i) try_dir(pts[(i + 1) % pts.size()] - pts[i]);
+  } else {
+    for (size_t i = 0; i < h.size(); ++i) try_dir(h[(i + 1) % h.size()] - h[i]);
+  }
+  if (best.hu < best.hv) {
+    std::swap(best.u, best.v);
+    std::swap(best.hu, best.hv);
+  }
+  return best;
+}
+
+// ------------------------------------------------------------------ grids
+
+int SegGrid::add(V2 a, V2 b, double hw_, int tag_) {
+  int idx = (int)segs.size();
+  segs.push_back(Seg{a, b, hw_, tag_});
+  int ix0 = (int)std::floor((std::min(a.x, b.x) - hw_ - 1.0) / cell);
+  int ix1 = (int)std::floor((std::max(a.x, b.x) + hw_ + 1.0) / cell);
+  int iy0 = (int)std::floor((std::min(a.y, b.y) - hw_ - 1.0) / cell);
+  int iy1 = (int)std::floor((std::max(a.y, b.y) + hw_ + 1.0) / cell);
+  for (int ix = ix0; ix <= ix1; ++ix)
+    for (int iy = iy0; iy <= iy1; ++iy) cells[key(ix, iy)].push_back(idx);
+  return idx;
+}
+void SegGrid::insert(int idx) {
+  const Seg& s = segs[idx];
+  int ix0 = (int)std::floor((std::min(s.a.x, s.b.x) - s.hw - 1.0) / cell);
+  int ix1 = (int)std::floor((std::max(s.a.x, s.b.x) + s.hw + 1.0) / cell);
+  int iy0 = (int)std::floor((std::min(s.a.y, s.b.y) - s.hw - 1.0) / cell);
+  int iy1 = (int)std::floor((std::max(s.a.y, s.b.y) + s.hw + 1.0) / cell);
+  for (int ix = ix0; ix <= ix1; ++ix)
+    for (int iy = iy0; iy <= iy1; ++iy) cells[key(ix, iy)].push_back(idx);
+}
+double SegGrid::nearest(V2 p, int tagmask, double* out_tag) const {
+  double best = 1e9;
+  int ix = (int)std::floor(p.x / cell), iy = (int)std::floor(p.y / cell);
+  for (int dx = -1; dx <= 1; ++dx)
+    for (int dy = -1; dy <= 1; ++dy) {
+      auto it = cells.find(key(ix + dx, iy + dy));
+      if (it == cells.end()) continue;
+      for (int si : it->second) {
+        const Seg& s = segs[si];
+        if (!(tagmask & (1 << s.tag))) continue;
+        double d = std::sqrt(point_seg_dist2(p, s.a, s.b)) - s.hw;
+        if (d < best) {
+          best = d;
+          if (out_tag) *out_tag = (double)s.tag;
+        }
+      }
+    }
+  return best;
+}
+
+double SegGrid::nearest_dir(V2 p, V2* foot, V2* dir, int tagmask) const {
+  double best = 1e9;
+  int ix = (int)std::floor(p.x / cell), iy = (int)std::floor(p.y / cell);
+  for (int dx = -1; dx <= 1; ++dx)
+    for (int dy = -1; dy <= 1; ++dy) {
+      auto it = cells.find(key(ix + dx, iy + dy));
+      if (it == cells.end()) continue;
+      for (int si : it->second) {
+        const Seg& s = segs[si];
+        if (!(tagmask & (1 << s.tag))) continue;
+        V2 ab = s.b - s.a;
+        double l2 = len2(ab);
+        double t = l2 > 1e-12 ? clampd(dot(p - s.a, ab) / l2, 0.0, 1.0) : 0.0;
+        V2 q = s.a + ab * t;
+        double d = len(p - q) - s.hw;
+        if (d < best) {
+          best = d;
+          if (foot) *foot = q;
+          if (dir) *dir = norm(ab);
+        }
+      }
+    }
+  return best;
+}
+
+void PolyGrid::add(const std::vector<V2>& poly, const std::vector<std::vector<V2>>& holes) {
+  if (poly.size() < 3) return;
+  int idx = (int)polys.size();
+  polys.push_back(poly);
+  poly_holes.push_back(holes);
+  V2 lo, hi;
+  poly_bbox(poly, lo, hi);
+  int ax = (int)std::floor(lo.x / cell), bx = (int)std::floor(hi.x / cell);
+  int ay = (int)std::floor(lo.y / cell), by = (int)std::floor(hi.y / cell);
+  for (int ix = ax; ix <= bx; ++ix)
+    for (int iy = ay; iy <= by; ++iy) cells[key(ix, iy)].push_back(idx);
+}
+bool PolyGrid::inside(V2 p) const {
+  int ix = (int)std::floor(p.x / cell), iy = (int)std::floor(p.y / cell);
+  auto it = cells.find(key(ix, iy));
+  if (it == cells.end()) return false;
+  for (int pi : it->second) {
+    if (!point_in_poly(p, polys[pi])) continue;
+    bool in_hole = false;
+    for (const auto& h : poly_holes[pi])
+      if (point_in_poly(p, h)) { in_hole = true; break; }
+    if (!in_hole) return true;
+  }
+  return false;
+}
+
+// ------------------------------------------------------------------ context
+
+double Ctx::ground(V2 p) const {
+  if (!ground_at) return 0.0;
+  return ground_at(proj->from_local(LocalPoint{p.x, p.y}));
+}
+V2 Ctx::pos_right(double s, double lateral_right) const {
+  double tx = 0, ty = 0;
+  LocalPoint lp = line->at(s, &tx, &ty);
+  return V2{lp.x + ty * lateral_right, lp.north + (-tx) * lateral_right};
+}
+void Ctx::frame(double s, V2& p, V2& t, V2& r) const {
+  double tx = 0, ty = 0;
+  LocalPoint lp = line->at(s, &tx, &ty);
+  p = V2{lp.x, lp.north};
+  t = V2{tx, ty};
+  r = V2{ty, -tx};
+}
+bool Ctx::reach(V2 p, double margin, double* out_s, double* out_off) const {
+  DrivenLine::Hit h = line->project(LocalPoint{p.x, p.y});
+  if (out_s) *out_s = h.s;
+  if (out_off) *out_off = h.offset;
+  return h.s >= s_min - margin && h.s <= s_max + margin && h.dist <= t_max + margin;
+}
+const RailSpan* Ctx::bridge_at(double s) const {
+  for (const RailSpan& r : bridges)
+    if (s >= r.s0 && s <= r.s1) return &r;
+  return nullptr;
+}
+const RailSpan* Ctx::tunnel_at(double s) const {
+  for (const RailSpan& r : tunnels)
+    if (s >= r.s0 && s <= r.s1) return &r;
+  return nullptr;
+}
+
+// ------------------------------------------------------------------ base grids
+
+void prepare_base_grids(Ctx& c) {
+  c.road_grid.cell = 24.0;
+  c.water_grid.cell = 48.0;
+  c.water_line_grid.cell = 24.0;
+  for (const LineFeature& lf : c.data->roads) {
+    if (lf.bridge || lf.tunnel || lf.covered || lf.layer != 0) continue;
+    if (lf.points.size() < 2) continue;
+    int surf = 0;
+    bool path = false;
+    double w = road_width_m_for(lf.tags, lf.sub, &surf, &path);
+    double hw = 0.5 * w;
+    std::vector<V2> pts;
+    pts.reserve(lf.points.size());
+    V2 lo{1e30, 1e30}, hi{-1e30, -1e30};
+    for (const LatLon& ll : lf.points) {
+      LocalPoint lp = c.proj->to_local(ll);
+      pts.push_back({lp.x, lp.north});
+      lo.x = std::min(lo.x, lp.x); lo.y = std::min(lo.y, lp.north);
+      hi.x = std::max(hi.x, lp.x); hi.y = std::max(hi.y, lp.north);
+    }
+    // Skip roads entirely outside the loaded ground.
+    if (hi.x < -c.t_max - 80 || lo.x > c.t_max + 80) { /* corridor runs ~north; keep anyway */ }
+    for (size_t i = 0; i + 1 < pts.size(); ++i) c.road_grid.add(pts[i], pts[i + 1], hw, 0);
+  }
+  for (const AreaFeature& a : c.data->areas) {
+    if (a.kind != "water" && a.kind != "wetland") continue;
+    std::vector<V2> outer;
+    outer.reserve(a.outer.size());
+    for (const LatLon& ll : a.outer) {
+      LocalPoint lp = c.proj->to_local(ll);
+      outer.push_back({lp.x, lp.north});
+    }
+    std::vector<std::vector<V2>> holes;
+    for (const auto& h : a.holes) {
+      std::vector<V2> hv;
+      for (const LatLon& ll : h) {
+        LocalPoint lp = c.proj->to_local(ll);
+        hv.push_back({lp.x, lp.north});
+      }
+      holes.push_back(std::move(hv));
+    }
+    c.water_grid.add(outer, holes);
+  }
+  for (const LineFeature& lf : c.data->water_lines) {
+    if (lf.sub != "river" && lf.sub != "canal") continue;
+    if (lf.tunnel) continue;
+    double hw = lf.sub == "canal" ? 3.0 : 5.0;
+    if (lf.tags.has("width")) {
+      double w = lf.tags.number("width", 0.0);
+      if (w > 1.0 && w < 200.0) hw = 0.5 * w;
+    }
+    std::vector<V2> pts;
+    for (const LatLon& ll : lf.points) {
+      LocalPoint lp = c.proj->to_local(ll);
+      pts.push_back({lp.x, lp.north});
+    }
+    for (size_t i = 0; i + 1 < pts.size(); ++i) c.water_line_grid.add(pts[i], pts[i + 1], hw, 0);
+  }
+}
+
+}  // namespace sc
+
+using namespace sc;
+
+// ------------------------------------------------------------------ rail spans
+
+std::vector<RailSpan> find_rail_spans(const SceneryData& data, const Projection& proj, const DrivenLine& line,
+                                      const std::function<double(LatLon)>& natural_at) {
+  std::vector<RailSpan> out;
+  if (!line.valid()) return out;
+  struct Cand {
+    int kind = 0;  // 0 bridge, 1 tunnel
+    std::vector<V2> pts;
+    std::string name;
+  };
+  std::vector<Cand> cands;
+  for (const LineFeature& lf : data.rail_ways) {
+    if (lf.kind != "railway:rail" && lf.kind != "railway:light_rail") continue;
+    if (!lf.bridge && !lf.tunnel) continue;
+    if (lf.points.size() < 2) continue;
+    std::string gauge = lf.tags.get("gauge");
+    if (!gauge.empty() && gauge != "1435" && gauge != "1.435" && gauge != "4 ft 8.5 in") continue;
+    Cand c;
+    c.kind = lf.tunnel ? 1 : 0;
+    c.name = lf.tags.get("name");
+    for (const LatLon& ll : lf.points) {
+      LocalPoint lp = proj.to_local(ll);
+      c.pts.push_back({lp.x, lp.north});
+    }
+    cands.push_back(std::move(c));
+  }
+  if (cands.empty()) return out;
+  const std::vector<LocalPoint>& rp = line.points();
+  const int n = (int)rp.size();
+  std::vector<int> assign(n, -1);
+  std::vector<double> ss(n, 0.0);
+  const double match_m = 14.0;
+  for (int i = 0; i < n; ++i) {
+    V2 p{rp[i].x, rp[i].north};
+    ss[i] = line.project(rp[i]).s;
+    double best = match_m * match_m;
+    int bi = -1;
+    for (size_t k = 0; k < cands.size(); ++k) {
+      const Cand& cd = cands[k];
+      double d2 = 1e30;
+      // Quick reject by bbox.
+      double x0 = 1e30, x1 = -1e30, y0 = 1e30, y1 = -1e30;
+      for (const V2& q : cd.pts) { x0 = std::min(x0, q.x); x1 = std::max(x1, q.x); y0 = std::min(y0, q.y); y1 = std::max(y1, q.y); }
+      if (p.x < x0 - match_m || p.x > x1 + match_m || p.y < y0 - match_m || p.y > y1 + match_m) continue;
+      for (size_t j = 0; j + 1 < cd.pts.size(); ++j) d2 = std::min(d2, point_seg_dist2(p, cd.pts[j], cd.pts[j + 1]));
+      // Tunnels win ties: a tunnel-tagged way is preferred within the same radius.
+      double score = d2 + (cd.kind == 1 ? 0.0 : 2.0);
+      if (std::sqrt(d2) <= match_m && score < best) {
+        best = score;
+        bi = (int)k;
+      }
+    }
+    assign[i] = bi;
+  }
+  int i = 0;
+  while (i < n) {
+    if (assign[i] < 0) { ++i; continue; }
+    int a = i;
+    while (i + 1 < n && assign[i + 1] == assign[a]) ++i;
+    int b = i;
+    ++i;
+    if (b - a < 1) continue;
+    const Cand& cd = cands[assign[a]];
+    const double s0 = ss[a], s1 = ss[b];
+    if (cd.kind == 0) {
+      if (s1 - s0 < 8.0) continue;
+      std::vector<double> hts;
+      hts.reserve(b - a + 1);
+      for (int k = a; k <= b; ++k) {
+        LatLon ll = proj.from_local(rp[k]);
+        double nat = natural_at ? natural_at(ll) : 0.0;
+        hts.push_back(line.rail_top_at_s(ss[k]) - nat);
+      }
+      std::sort(hts.begin(), hts.end());
+      double med = hts[hts.size() / 2];
+      if (med < 2.5) continue;  // an embankment or a culvert, not a bridge deck
+      out.push_back(RailSpan{0, s0, s1, cd.name});
+    } else {
+      int first = -1, last = -1;
+      for (int k = a; k <= b; ++k) {
+        double gmax = -1e30;
+        for (int d = -1; d <= 1; ++d) {
+          int q = std::min(n - 1, std::max(0, k + d));
+          LatLon ll = proj.from_local(rp[q]);
+          gmax = std::max(gmax, natural_at ? natural_at(ll) : 0.0);
+        }
+        if (gmax >= line.rail_top_at_s(ss[k]) + scenery_const::kTunnelPortalCover) {
+          if (first < 0) first = k;
+          last = k;
+        }
+      }
+      if (first < 0) continue;
+      double t0 = ss[first], t1 = ss[last];
+      if (t1 - t0 < 10.0) continue;
+      out.push_back(RailSpan{1, t0, t1, cd.name});
+    }
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ orchestrator
+
+SceneryScene build_scenery(const SceneryData& data, const Projection& proj, const DrivenLine& line,
+                           HeightFn rail_top_at, HeightFn ground_at, const std::vector<ExtraRail>& extra_rails,
+                           const std::vector<RailSpan>& spans, const SceneryOptions& opt) {
+  SceneryScene sc;
+  Ctx c;
+  c.data = &data;
+  c.proj = &proj;
+  c.line = &line;
+  c.opt = &opt;
+  c.rail_top_at = rail_top_at;
+  c.ground_at = ground_at;
+  c.sc = &sc;
+  c.spans = spans;
+  for (const RailSpan& r : spans) {
+    if (r.kind == 0) c.bridges.push_back(r);
+    else c.tunnels.push_back(r);
+  }
+  c.s_min = std::max(0.0, opt.s_min);
+  c.s_max = std::min(line.length(), opt.s_max);
+  c.t_max = opt.t_max;
+  c.extra_reach = opt.t_max;
+  c.tile_partition = opt.tile_partition;
+  c.tile_s0 = opt.tile_s0;
+  c.tile_s1 = opt.tile_s1;
+  if (c.s_max <= c.s_min) return sc;
+
+  // Tracks in the local plane: driven line + extra rails, all in the clearance grid.
+  c.track_grid.cell = 24.0;
+  auto add_track = [&](const std::vector<V2>& pts) {
+    for (size_t i = 0; i + 1 < pts.size(); ++i) c.track_grid.add(pts[i], pts[i + 1], 0.0, 0);
+    c.tracks.push_back(pts);
+  };
+  {
+    std::vector<V2> dl;
+    dl.reserve(line.points().size());
+    for (const LocalPoint& lp : line.points()) dl.push_back({lp.x, lp.north});
+    add_track(dl);
+  }
+  for (const ExtraRail& er : extra_rails) {
+    if (er.points.size() < 2) continue;
+    std::vector<V2> pts;
+    pts.reserve(er.points.size());
+    for (const LatLon& ll : er.points) {
+      LocalPoint lp = proj.to_local(ll);
+      pts.push_back({lp.x, lp.north});
+    }
+    add_track(pts);
+  }
+  const bool tm_on = std::getenv("OW_TIMING") != nullptr;
+  auto nowms = []() {
+    using namespace std::chrono;
+    return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
+  };
+  double ta = tm_on ? nowms() : 0.0;
+  prepare_base_grids(c);
+  // Streamed tiles: the clearance checks of this tile must also see the buildings
+  // that belong to a neighbouring tile (their centre is outside this window but
+  // their footprint reaches into it). Add those to the building grid up front; the
+  // owned buildings are added again by build_buildings().
+  if (c.tile_partition && opt.build_buildings) {
+    const double margin = 220.0;
+    for (const BuildingOutline& b : data.buildings) {
+      if (b.outer.size() < 3) continue;
+      std::vector<V2> poly;
+      poly.reserve(b.outer.size());
+      for (const LatLon& ll : b.outer) {
+        LocalPoint lp = proj.to_local(ll);
+        poly.push_back({lp.x, lp.north});
+      }
+      V2 cen = poly_centroid(poly);
+      DrivenLine::Hit h = line.project(LocalPoint{cen.x, cen.y});
+      if (c.owned(h.s)) continue;  // added by build_buildings()
+      if (h.s < c.tile_s0 - margin || h.s > c.tile_s1 + margin) continue;
+      c.building_grid.add(poly);
+    }
+  }
+  double t0 = tm_on ? nowms() : 0.0;
+  if (opt.build_buildings) build_buildings(c);
+  double t1 = tm_on ? nowms() : 0.0;
+  if (opt.build_vegetation) build_vegetation(c);
+  double t2 = tm_on ? nowms() : 0.0;
+  if (opt.build_signals) build_items(c);
+  double t3 = tm_on ? nowms() : 0.0;
+  build_water_roads(c);
+  double t4 = tm_on ? nowms() : 0.0;
+  if (opt.build_structures) build_structures(c);
+  double t5 = tm_on ? nowms() : 0.0;
+  if (tm_on)
+    std::fprintf(stderr, "[sc_timing] s=[%.0f,%.0f) grid=%.1f bld=%.0f veg=%.0f items=%.0f wroad=%.0f struct=%.1f total=%.0f ms\n",
+                 opt.tile_s0, opt.tile_s1, t0 - ta, t1 - t0, t2 - t1, t3 - t2, t4 - t3, t5 - t4, t5 - ta);
+  return sc;
+}
+
+}  // namespace ow

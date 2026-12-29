@@ -1,0 +1,187 @@
+// Open World Train Sim - scenery builder.
+//
+// Lineside items from real OpenStreetMap data, beyond the level crossings and
+// station platforms of godot/lineside:
+//   * buildings (houses, sheds, halls, churches ...) with roofs, chimneys and
+//     windows, standing on the built ground;
+//   * signals, catenary masts and wires;
+//   * trees, bushes, hedges, scrub and woodland;
+//   * walls, fences, guard rails, street lamps, traffic signals, furniture;
+//   * water areas and rivers/canals;
+//   * roads (asphalt, gravel, dirt, footpaths) outside the level crossings;
+//   * rail bridges (deck, parapets, abutments, piers) and tunnels (dark bore,
+//     stone portal headwalls, track inside the bore).
+//
+// All geometry is in Godot world metres: x = east, y = up, z = -north.
+// Rules follow the Rust Open World mode (main-rc): real data only, nothing on
+// the track, nothing floating.
+
+#pragma once
+
+#include "ow/data.hpp"
+#include "ow/lineside.hpp"
+#include "ow/scenery_consts.hpp"
+
+#include <array>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace ow {
+
+
+// A bridge or tunnel span on the driven line, arc length in metres along the DrivenLine.
+struct RailSpan {
+  int kind = 0;  // 0 = bridge, 1 = tunnel
+  double s0 = 0.0, s1 = 0.0;
+  std::string name;
+};
+
+// ----------------------------------------------------------------- raw layers
+
+struct BuildingOutline {
+  long long id = 0;
+  bool part = false;  // building:part (not a whole building)
+  std::vector<LatLon> outer;
+  std::vector<std::vector<LatLon>> holes;
+  Tags tags;
+};
+
+struct AreaFeature {          // water, woodland, scrub, farmland, park, ...
+  long long id = 0;
+  std::string kind;           // natural=water, landuse=forest, leisure=park, ...
+  std::vector<LatLon> outer;
+  std::vector<std::vector<LatLon>> holes;
+  Tags tags;
+};
+
+struct LineFeature {          // barrier, waterway, highway, railway way
+  long long id = 0;
+  std::string kind;           // barrier=wall, waterway=river, highway=residential, railway=rail
+  std::string sub;            // second tag of interest (bridge/tunnel flag text, surface, ...)
+  bool closed = false;
+  bool bridge = false, tunnel = false, covered = false;
+  int layer = 0;
+  std::vector<LatLon> points;
+  Tags tags;
+};
+
+struct TreeFeature {
+  long long id = 0;
+  LatLon pos;
+  std::string species;        // leaf_type / genus / species / kind from tags
+  double height = 0.0;        // tagged height (0 = unknown)
+  Tags tags;
+};
+
+struct ItemFeature {          // lamps, traffic signals, furniture, gantries, masts
+  long long id = 0;
+  LatLon pos;
+  std::string kind;
+  Tags tags;
+};
+
+struct SceneryData {
+  std::vector<BuildingOutline> buildings;
+  std::vector<AreaFeature> areas;
+  std::vector<LineFeature> water_lines, barriers, roads, rail_ways;
+  std::vector<TreeFeature> trees;
+  std::vector<ItemFeature> items;
+};
+
+// Parse the scenery layers from a cached Overpass reply (ways with geometry, nodes,
+// relations with member geometry). Missing layers give empty lists.
+void parse_scenery_layers(const std::string& json, SceneryData& out);
+
+// ----------------------------------------------------------------- options
+
+struct CrossingExclusion {
+  double x = 0.0, z = 0.0;  // world (east, -north)
+  double radius = 12.0;
+};
+
+// A convex station platform footprint patch in world local coordinates (x east, y north),
+// corners in order. Every track's platforms are passed so signals and masts stay off them.
+struct SceneryPlatform {
+  double x[4] = {0, 0, 0, 0};
+  double y[4] = {0, 0, 0, 0};
+};
+
+struct SceneryOptions {
+  double clearance_half_m = scenery_const::kClearanceHalf;
+  double s_min = 0.0, s_max = 1e12;  // corridor range along the driven line (metres)
+  double t_max = 420.0;              // placement range each side of the line (metres)
+  // Streamed tiles: when true, every piece of scenery is built by exactly one tile
+  // window [tile_s0, tile_s1) in DrivenLine s (half open); s_min/s_max stay the
+  // corridor limits. Whole items (buildings, water areas, point items) belong to
+  // the tile that owns their centre; continuous pieces (road and stream quads,
+  // wires, bridge and tunnel rings) belong to the tile that owns their midpoint,
+  // so neighbouring tiles join with identical vertices.
+  bool tile_partition = false;
+  double tile_s0 = 0.0, tile_s1 = 1e12;
+  double vegetation_density = 0.75;  // 1 = Rust High density
+  // Roads within this radius of a level crossing are already drawn by the lineside
+  // builder (deck, ramps and approaches), so the scenery roads skip them.
+  std::vector<CrossingExclusion> crossing_exclusions;
+  std::vector<SceneryPlatform> platforms;  // keep signals and masts off platform tops
+  bool build_buildings = true;
+  bool build_signals = true;
+  bool build_vegetation = true;
+  bool build_barriers = true;
+  bool build_water = true;
+  bool build_roads = true;
+  bool build_structures = true;
+};
+
+// Counts per source dataset (OSM tags seen in reach) and items placed.
+struct SceneryCounts {
+  int buildings_osm = 0, buildings_placed = 0, buildings_flat = 0, buildings_pitched = 0;
+  int buildings_skipped_track = 0, buildings_skipped_road = 0, buildings_skipped_bounds = 0;
+  int signals_osm = 0, signals_placed = 0, signals_skipped = 0;
+  int masts_osm = 0, masts_placed = 0, masts_synthetic = 0, mast_wire_spans = 0;
+  int trees_osm = 0, trees_placed = 0, trees_woodland = 0, trees_lineside = 0;
+  int bushes_placed = 0, bushes_hedge = 0, bushes_scrub = 0, bushes_woodland = 0, bushes_lineside = 0,
+      bushes_field = 0;
+  int barriers_osm = 0, wall_panels = 0, wall_metres = 0, fence_posts = 0, fence_metres = 0,
+      guard_posts = 0, guard_metres = 0, barriers_skipped_track = 0;
+  int hedges_osm = 0;
+  int water_areas_osm = 0, water_areas_placed = 0, water_lines_osm = 0, water_lines_placed = 0;
+  int roads_osm = 0, roads_placed = 0, roads_skipped_structure = 0, roads_clipped_track = 0;
+  int bridges_placed = 0, bridge_piers = 0, bridge_abutments = 0, tunnels_placed = 0, tunnel_portals = 0;
+  int lamps_osm = 0, lamps_placed = 0;
+  int traffic_signals_osm = 0, traffic_signals_placed = 0;
+  int furniture_osm = 0, furniture_placed = 0;
+  int gantries_placed = 0, gantries_osm = 0;
+  int wood_areas = 0, scrub_areas = 0, farmland_areas = 0, water_areas_for_veg = 0;
+  int clearances_violations = 0;  // self-check: placed items found inside the track clearance
+};
+
+struct SceneryScene {
+  Mesh building_mesh;   // walls, roofs, chimneys, windows, doors
+  Mesh signal_mesh;     // signal posts + heads, catenary masts, wires
+  Mesh tree_mesh;       // trunks + crowns
+  Mesh bush_mesh;       // bushes, hedges, scrub
+  Mesh barrier_mesh;    // walls, fences, guard rails, lamps, traffic signals, furniture
+  Mesh water_mesh;
+  Mesh road_mesh;       // roads outside the level crossings
+  Mesh structure_mesh;  // rail bridges and tunnels
+  SceneryCounts counts;
+  std::vector<std::string> diagnoses;
+  // World positions (x, y, z) of placed signals and of placed buildings (centre, eaves height).
+  std::vector<std::array<double, 3>> signal_marks, building_marks;
+};
+
+// Find rail bridges and tunnels on the driven line from the tagged rail ways
+// (bridge / tunnel tags) and the natural ground (tunnel needs cover).
+std::vector<RailSpan> find_rail_spans(const SceneryData& data, const Projection& proj, const DrivenLine& line,
+                                      const std::function<double(LatLon)>& natural_at);
+
+// Build the lineside scenery. rail_top_at / ground_at give rail head and ground
+// elevation at a lat/lon point; extra_rails are all other tracks of the corridor;
+// spans are the bridge/tunnel spans (used to keep items off structures).
+SceneryScene build_scenery(const SceneryData& data, const Projection& proj, const DrivenLine& line,
+                           HeightFn rail_top_at, HeightFn ground_at,
+                           const std::vector<ExtraRail>& extra_rails, const std::vector<RailSpan>& spans,
+                           const SceneryOptions& opt = SceneryOptions());
+
+}  // namespace ow

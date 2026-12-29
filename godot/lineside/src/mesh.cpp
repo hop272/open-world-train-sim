@@ -122,17 +122,48 @@ DrivenLine::DrivenLine(std::vector<LatLon> points, const Projection& proj, Heigh
         top_[i] = 0.25 * raw[i - 1] + 0.5 * raw[i] + 0.25 * raw[i + 1];
     }
   }
+  // Hint grid: the segment nearest to each cell centre of the line's bounding
+  // box (padded by one cell). project() starts from the hint and walks out.
+  if (pts_.size() >= 2) {
+    double minx = pts_[0].x, maxx = pts_[0].x, miny = pts_[0].north, maxy = pts_[0].north;
+    for (const LocalPoint& p : pts_) {
+      minx = std::min(minx, p.x); maxx = std::max(maxx, p.x);
+      miny = std::min(miny, p.north); maxy = std::max(maxy, p.north);
+    }
+    gx0_ = minx - gc_;
+    gy0_ = miny - gc_;
+    gnx_ = std::max(1, (int)std::ceil((maxx - minx) / gc_) + 3);
+    gny_ = std::max(1, (int)std::ceil((maxy - miny) / gc_) + 3);
+    ghint_.assign((size_t)gnx_ * gny_, 0);
+    for (int y = 0; y < gny_; ++y) {
+      for (int x = 0; x < gnx_; ++x) {
+        double qx = gx0_ + (x + 0.5) * gc_, qy = gy0_ + (y + 0.5) * gc_;
+        int bi = 0;
+        double bd = 1e30;
+        for (std::size_t i = 0; i + 1 < pts_.size(); ++i) {
+          double ax = pts_[i].x, ay = pts_[i].north, bx = pts_[i + 1].x, by = pts_[i + 1].north;
+          double dx = bx - ax, dy = by - ay;
+          double len2 = dx * dx + dy * dy;
+          double t = len2 > 1e-12 ? std::clamp(((qx - ax) * dx + (qy - ay) * dy) / len2, 0.0, 1.0) : 0.0;
+          double ddx = qx - (ax + dx * t), ddy = qy - (ay + dy * t);
+          double d2 = ddx * ddx + ddy * ddy;
+          if (d2 < bd) { bd = d2; bi = (int)i; }
+        }
+        ghint_[(size_t)y * gnx_ + x] = bi;
+      }
+    }
+  }
 }
 
 DrivenLine::Hit DrivenLine::project(LocalPoint p) const {
   Hit best;
   double best_d2 = 1e30;
-  for (std::size_t i = 0; i + 1 < pts_.size(); ++i) {
+  auto test_seg = [&](int i) {
     double ax = pts_[i].x, ay = pts_[i].north;
     double bx = pts_[i + 1].x, by = pts_[i + 1].north;
     double dx = bx - ax, dy = by - ay;
     double len2 = dx * dx + dy * dy;
-    if (len2 < 1e-12) continue;
+    if (len2 < 1e-12) return;
     double t = std::clamp(((p.x - ax) * dx + (p.north - ay) * dy) / len2, 0.0, 1.0);
     double fx = ax + dx * t, fy = ay + dy * t;
     double ddx = p.x - fx, ddy = p.north - fy;
@@ -148,6 +179,29 @@ DrivenLine::Hit DrivenLine::project(LocalPoint p) const {
       best.offset = tx * ddy - ty * ddx;  // + = left of travel
       best.dist = std::sqrt(d2);
       best.ok = true;
+    }
+  };
+  const int nseg = (int)pts_.size() - 1;
+  if (nseg <= 0) return best;
+  int i0 = 0;
+  if (gnx_ > 0 && gny_ > 0 && !ghint_.empty()) {
+    int cx = std::clamp((int)std::floor((p.x - gx0_) / gc_), 0, gnx_ - 1);
+    int cy = std::clamp((int)std::floor((p.north - gy0_) / gc_), 0, gny_ - 1);
+    i0 = std::clamp(ghint_[(size_t)cy * gnx_ + cx], 0, nseg - 1);
+  }
+  test_seg(i0);
+  // Walk out along the line on both sides of the hint. A segment whose arc
+  // distance from the best foot is more than 2.2 * best.dist + 30 m cannot hold
+  // a nearer point: the chord of a railway curve is never much shorter than
+  // its arc, and this keeps loops (yards, balloon curves) safe.
+  for (int dir = -1; dir <= 1; dir += 2) {
+    for (int i = i0 + dir; i >= 0 && i < nseg; i += dir) {
+      double sa = cum_[i], sb = cum_[i + 1];
+      double gap = 0.0;
+      if (sa > best.s) gap = sa - best.s;
+      else if (sb < best.s) gap = best.s - sb;
+      if (gap > 2.2 * best.dist + 30.0) break;
+      test_seg(i);
     }
   }
   return best;

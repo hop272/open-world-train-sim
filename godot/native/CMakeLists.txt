@@ -18,6 +18,7 @@ add_subdirectory(third_party/godot-cpp EXCLUDE_FROM_ALL)
 # small part of the data layer it shares (string helpers). The bridge file
 # supplies a PROJ-free ow::Projection with the world core's local metric.
 set(OW_LINESIDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../lineside")
+set(OW_SCENERY_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../scenery")
 set(OW_DATA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../data")
 add_library(ow_native SHARED
     src/ow_core.cpp
@@ -27,11 +28,19 @@ add_library(ow_native SHARED
     ${OW_LINESIDE_DIR}/src/crossings.cpp
     ${OW_LINESIDE_DIR}/src/stations.cpp
     ${OW_LINESIDE_DIR}/src/mesh.cpp
+    ${OW_SCENERY_DIR}/src/parse.cpp
+    ${OW_SCENERY_DIR}/src/scenery.cpp
+    ${OW_SCENERY_DIR}/src/buildings.cpp
+    ${OW_SCENERY_DIR}/src/vegetation.cpp
+    ${OW_SCENERY_DIR}/src/items.cpp
+    ${OW_SCENERY_DIR}/src/water_roads.cpp
+    ${OW_SCENERY_DIR}/src/structures.cpp
     ${OW_DATA_DIR}/src/util.cpp
 )
 target_include_directories(ow_native PRIVATE
     src
     ${OW_LINESIDE_DIR}/include
+    ${OW_SCENERY_DIR}/include
     ${OW_DATA_DIR}/include
     ${OW_DATA_DIR}/src
     ${OW_DATA_DIR}/third_party

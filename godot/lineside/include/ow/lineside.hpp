@@ -83,6 +83,13 @@ class DrivenLine {
   const Projection* proj_ = nullptr;
   HeightFn rail_top_at_;
   double total_ = 0.0;
+  // Hint grid for project(): for every cell of the line's bounding box, the
+  // segment nearest to the cell centre. Built once in the constructor; project()
+  // is const and safe to call from several threads.
+  double gc_ = 48.0;             // cell size (metres)
+  double gx0_ = 0.0, gy0_ = 0.0; // grid origin (local metres)
+  int gnx_ = 0, gny_ = 0;        // grid cells in x (east) and y (north)
+  std::vector<int> ghint_;       // segment index per cell (gnx*gny entries)
 };
 
 struct LinesideOptions {

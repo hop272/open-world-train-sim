@@ -130,7 +130,9 @@ Ref<StandardMaterial3D> default_col_material(const std::string &name) {
 
 bool is_lineside_key(const std::string &k) {
     return k == "road" || k == "ramp" || k == "deck" || k == "platform" ||
-           k == "safety" || k == "board" || k == "bridge" || k == "subway";
+           k == "safety" || k == "board" || k == "bridge" || k == "subway" ||
+           k == "sc_building" || k == "sc_signal" || k == "sc_tree" || k == "sc_bush" ||
+           k == "sc_barrier" || k == "sc_water" || k == "sc_road" || k == "sc_structure";
 }
 
 double now_ms() {
@@ -225,6 +227,48 @@ public:
     bool is_built() const { return built_; }
     String lineside_note() const { return String(world_.lineside_note.c_str()); }
 
+    // Scenery counts per source dataset (OSM tags seen, items placed, skipped).
+    Dictionary scenery_info() const {
+        Dictionary d;
+        for (const auto &kv : world_.scenery_stats) d[String(kv.first.c_str())] = kv.second;
+        d["scenery_tris"] = world_.scenery_tris;
+        d["rail_bridges"] = world_.rail_bridges;
+        d["rail_tunnels"] = world_.rail_tunnels;
+        d["tunnel_portals"] = world_.tunnel_portals;
+        d["building_tris"] = world_.s_mesh_tris[0];
+        d["signal_tris"] = world_.s_mesh_tris[1];
+        d["tree_tris"] = world_.s_mesh_tris[2];
+        d["bush_tris"] = world_.s_mesh_tris[3];
+        d["barrier_tris"] = world_.s_mesh_tris[4];
+        d["water_tris"] = world_.s_mesh_tris[5];
+        d["scenery_road_tris"] = world_.s_mesh_tris[6];
+        d["structure_tris"] = world_.s_mesh_tris[7];
+        Array sp;
+        for (const owx::RailSpanInfo &s : world_.spans) {
+            Dictionary o;
+            o["kind"] = s.kind == 1 ? String("tunnel") : String("bridge");
+            o["s0"] = s.s0;
+            o["s1"] = s.s1;
+            sp.append(o);
+        }
+        d["spans"] = sp;
+        Array sg;
+        for (const auto &p : world_.s_signal_marks) {
+            Dictionary o;
+            o["x"] = p[0]; o["y"] = p[1]; o["z"] = p[2];
+            sg.append(o);
+        }
+        d["signal_marks"] = sg;
+        Array bg;
+        for (const auto &p : world_.s_building_marks) {
+            Dictionary o;
+            o["x"] = p[0]; o["y"] = p[1]; o["z"] = p[2];
+            bg.append(o);
+        }
+        d["building_marks"] = bg;
+        return d;
+    }
+
     Dictionary lineside_info() const {
         Dictionary d;
         Array cr;
@@ -293,6 +337,7 @@ public:
         d["crossing_tracks_sum"] = s.crossing_tracks_sum; d["crossings_joined"] = s.crossings_joined;
         d["worst_flush"] = s.worst_flush; d["worst_ramp_grade"] = s.worst_ramp_grade;
         d["lineside_tris"] = s.lineside_tris;
+        d["scenery_tris"] = world_.scenery_tris;
         d["routes_first_s"] = world_.route.empty() ? 0.0 : world_.route.front().s;
         d["routes_last_s"] = world_.route.empty() ? 0.0 : world_.route.back().s;
         return d;
@@ -587,6 +632,7 @@ protected:
         ClassDB::bind_method(D_METHOD("is_built"), &OWWorld::is_built);
         ClassDB::bind_method(D_METHOD("lineside_note"), &OWWorld::lineside_note);
         ClassDB::bind_method(D_METHOD("lineside_info"), &OWWorld::lineside_info);
+        ClassDB::bind_method(D_METHOD("scenery_info"), &OWWorld::scenery_info);
         ClassDB::bind_method(D_METHOD("stats"), &OWWorld::stats);
         ClassDB::bind_method(D_METHOD("rail_point", "s", "lateral", "above_rail"), &OWWorld::rail_point);
         ClassDB::bind_method(D_METHOD("rail_level", "s"), &OWWorld::rail_level);
@@ -822,17 +868,27 @@ private:
             case 12: add_col_mesh(root, sl, "StationBoards", g->board, "board"); break;
             case 13: add_col_mesh(root, sl, "Footbridges", g->bridge, "bridge"); break;
             case 14: add_col_mesh(root, sl, "Subways", g->subway, "subway"); break;
-            case 15:
+            // Scenery (godot/scenery): buildings, signals, vegetation, barriers, water,
+            // roads and rail structures, all vertex coloured, per tile.
+            case 15: add_col_mesh(root, sl, "SceneryBuildings", g->s_building, "sc_building"); break;
+            case 16: add_col_mesh(root, sl, "ScenerySignals", g->s_signal, "sc_signal"); break;
+            case 17: add_col_mesh(root, sl, "SceneryTrees", g->s_tree, "sc_tree"); break;
+            case 18: add_col_mesh(root, sl, "SceneryBushes", g->s_bush, "sc_bush"); break;
+            case 19: add_col_mesh(root, sl, "SceneryBarriers", g->s_barrier, "sc_barrier"); break;
+            case 20: add_col_mesh(root, sl, "SceneryWater", g->s_water, "sc_water"); break;
+            case 21: add_col_mesh(root, sl, "SceneryRoads", g->s_road, "sc_road"); break;
+            case 22: add_col_mesh(root, sl, "SceneryStructures", g->s_structure, "sc_structure"); break;
+            case 23:
                 for (int bi : g->boards)
                     if (bi >= 0 && bi < (int)world_.boards.size()) add_board_label(root, world_.boards[bi]);
                 break;
             default: break;
         }
         stage++;
-        if (stage >= 16) {
+        if (stage >= 24) {
             {
                 std::lock_guard<std::mutex> lk(mu_);
-                sl.stage = 16;
+                sl.stage = 24;
                 sl.geom.reset();
                 sl.state = 4;
                 loaded_bytes_ += sl.bytes;

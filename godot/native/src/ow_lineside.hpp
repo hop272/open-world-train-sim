@@ -2,6 +2,7 @@
 // (level crossings + stations from godot/lineside). No Godot types.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -41,6 +42,12 @@ struct StationInfo {
     std::vector<P3> footbridges; // deck centres
 };
 
+// A rail bridge (kind 0) or tunnel (kind 1) span on the driven line, arc length in metres.
+struct RailSpanInfo {
+    int kind = 0;
+    double s0 = 0, s1 = 0;
+};
+
 // One track of the corridor (other than the driven line) with rail-top heights.
 struct CorridorRail {
     long long id = 0;                   // OSM way id (0 if unknown)
@@ -58,10 +65,33 @@ struct Input {
     // Every track in the corridor (all tracks the core built), so platforms and
     // other lineside items can be built for every track, not only the driven line.
     std::vector<CorridorRail> rails;
+    // Natural ground height (metres) at a lat/lon point: the bare DEM, used to find
+    // where a tunnel bore has hill cover (find_structures).
+    std::function<double(double lat, double lon)> natural_fn;
+    // Rail bridge / tunnel spans on the driven line (find_structures fills them).
+    std::vector<RailSpanInfo> spans;
+    // Placement window of the built ground, in metres along the DrivenLine (s) and
+    // metres each side of it (t). Scenery is only placed inside this window.
+    double place_s_min = 0, place_s_max = 1e12, place_t_max = 420;
+    bool build_scenery = true;
+    // Lineside results the scenery needs. build() fills them into Output; the
+    // streamed world passes them back in for scenery_open().
+    std::vector<std::array<double, 3>> cross_excl;     // level crossing centres: x, z, radius (world)
+    std::vector<std::array<double, 8>> platform_quads; // platform footprints: 4 (x, north) corners
 };
 
 struct Output {
     MeshData road, ramp, deck, platform, safety, board, bridge, subway;
+    // Scenery (godot/scenery): buildings, signals, trees, bushes, barriers, water,
+    // roads, rail bridges + tunnels. Counts per source dataset as name/value pairs.
+    MeshData s_building, s_signal, s_tree, s_bush, s_barrier, s_water, s_road, s_structure;
+    std::vector<std::pair<std::string, int>> scenery_stats;
+    std::vector<std::array<double, 3>> signal_marks, building_marks;  // world (x, y, z)
+    double scenery_tris = 0;
+    int rail_bridges = 0, rail_tunnels = 0, tunnel_portals = 0;
+    // Level crossing exclusions and platform footprints for the scenery (see Input).
+    std::vector<std::array<double, 3>> scen_excl;
+    std::vector<std::array<double, 8>> scen_plat_quads;
     std::vector<Board> boards;
     std::vector<CrossInfo> cross_list;
     std::vector<StationInfo> station_list;
@@ -74,5 +104,19 @@ struct Output {
 };
 
 bool build(const Input &in, Output &out);
+// Find the rail bridge / tunnel spans of the driven line from the cached OSM rail
+// ways (bridge / tunnel tags) and the natural ground (a tunnel needs hill cover).
+bool find_structures(const Input &in, std::vector<RailSpanInfo> &out);
+
+// Streamed scenery (world tiles): open the scenery once for the whole corridor
+// (parses the cached OSM scenery layers, the driven line and the lineside
+// exclusions from in.cross_excl / in.platform_quads), then build one tile window
+// at a time with scenery_window(). Windows [tile_s0, tile_s1) in DrivenLine s are
+// half open and each piece of scenery belongs to exactly one window, so tiles
+// join at their seams. Safe to call scenery_window() from several threads.
+struct SceneryState;
+SceneryState *scenery_open(const Input &in);
+void scenery_close(SceneryState *st);
+bool scenery_window(SceneryState *st, double tile_s0, double tile_s1, double t_max, Output &out);
 
 } // namespace owx
