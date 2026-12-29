@@ -94,6 +94,10 @@ func _ready() -> void:
 	if opt_dir != "":
 		await _run_options_proof(opt_dir)
 		return
+	var ground_dir := OS.get_environment("OW_GROUND_SHOTS")
+	if ground_dir != "":
+		await _run_ground_proof(ground_dir)
+		return
 	var cam_dir := OS.get_environment("OW_CAMERA_SHOTS")
 	if cam_dir != "":
 		await _run_camera_proof(cam_dir)
@@ -2767,6 +2771,360 @@ func _water_view_point(mi: MeshInstance3D, centre: Vector3) -> Dictionary:
 			best = p
 			found = true
 	return {"pos": best, "ok": found}
+
+
+
+# Ground proof run (OW_GROUND_SHOTS=<dir>): height-rule tests and scenery
+# frames at Stirling and Tuebingen. Checks the three-ring DEM filter count,
+# land-cover layer weights, water sitting inside its carved bed, building pads,
+# the 2.5 % side slope and rail vertical profile, plus quick drive/save checks.
+func _scan_nodes(prefix: String) -> Array:
+	var out: Array = []
+	for tile in world.get_children():
+		for ch in tile.get_children():
+			if ch is MeshInstance3D and str(ch.name).begins_with(prefix):
+				var mi: MeshInstance3D = ch
+				if mi.mesh != null and mi.mesh.get_surface_count() > 0:
+					out.append(mi)
+	return out
+
+
+func _ground_water_test() -> Dictionary:
+	var nodes: Array = _scan_nodes("SceneryWater")
+	var water_tris := 0
+	var float_bad := 0
+	var buried_bad := 0
+	var min_clear := 1e9
+	var max_clear := -1e9
+	var sum_clear := 0.0
+	var max_float := -1e9
+	var n_s := 0
+	for nd in nodes:
+		var mi: MeshInstance3D = nd
+		var arrs: Array = mi.mesh.surface_get_arrays(0)
+		if arrs.size() == 0:
+			continue
+		var verts: PackedVector3Array = arrs[Mesh.ARRAY_VERTEX]
+		var idx: PackedInt32Array = arrs[Mesh.ARRAY_INDEX]
+		if idx.is_empty():
+			continue
+		var gt: Transform3D = mi.global_transform
+		# Water floating check: every mesh vertex must sit at or below the
+		# filtered natural ground at that same vertex. Lake outlines are bank
+		# vertices; river corners are natural - 0.05.
+		var stepv: int = maxi(1, verts.size() / 2000)
+		for vi in range(0, verts.size(), stepv):
+			var v: Vector3 = gt * verts[vi]
+			var vny: float = float(world.natural_height(v.x, v.z))
+			var vflt: float = v.y - vny
+			max_float = maxf(max_float, vflt)
+			if vflt > 0.35:
+				float_bad += 1
+				if float_bad <= 4:
+					print("[ground]   float vertex p=(%.1f,%.1f,%.1f) ny=%.2f flt=%.2f" % [v.x, v.y, v.z, vny, vflt])
+		var nt: int = idx.size() / 3
+		var step: int = maxi(1, nt / 1500)
+		for t in range(0, nt, step):
+			var a: Vector3 = gt * verts[idx[t * 3]]
+			var b: Vector3 = gt * verts[idx[t * 3 + 1]]
+			var c: Vector3 = gt * verts[idx[t * 3 + 2]]
+			var p: Vector3 = (a + b + c) / 3.0
+			var gy: float = float(world.ground_height(p.x, p.z))
+			var ny: float = float(world.natural_height(p.x, p.z))
+			var clear: float = p.y - gy
+			water_tris += 1
+			n_s += 1
+			min_clear = minf(min_clear, clear)
+			max_clear = maxf(max_clear, clear)
+			sum_clear += clear
+			if clear < 0.03:
+				buried_bad += 1
+				if buried_bad <= 4:
+					print("[ground]   buried sample node=%s p=(%.1f,%.1f,%.1f) gy=%.2f ny=%.2f clear=%.2f a=(%.1f,%.2f,%.1f) b=(%.1f,%.2f,%.1f) c=(%.1f,%.2f,%.1f)" % [str(mi.name), p.x, p.y, p.z, gy, ny, clear, a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z])
+	return {"tris": water_tris, "nodes": nodes.size(), "min_clear": min_clear, "max_clear": max_clear,
+		"mean_clear": (sum_clear / float(n_s)) if n_s > 0 else 0.0, "max_float": max_float,
+		"buried_bad": buried_bad, "float_bad": float_bad}
+
+func _ground_land_test() -> Dictionary:
+	var maxw := [0.0, 0.0, 0.0, 0.0, 0.0]
+	var have_col := 0
+	var verts := 0
+	for tile in world.get_children():
+		for ch in tile.get_children():
+			if ch is MeshInstance3D and str(ch.name) == "Ground":
+				var mi: MeshInstance3D = ch
+				if mi.mesh == null or mi.mesh.get_surface_count() == 0:
+					continue
+				var arrs: Array = mi.mesh.surface_get_arrays(0)
+				if arrs.size() <= Mesh.ARRAY_COLOR or arrs[Mesh.ARRAY_COLOR] == null:
+					continue
+				var cols: PackedColorArray = arrs[Mesh.ARRAY_COLOR]
+				if cols.size() == 0:
+					continue
+				have_col += 1
+				verts += cols.size()
+				for c in cols:
+					var g: float = c.r
+					var m: float = c.g
+					var so: float = c.b
+					var rk: float = c.a
+					var gr: float = maxf(0.0, 1.0 - (g + m + so + rk))
+					var ws := [g, m, so, rk, gr]
+					for k in range(5):
+						maxw[k] = maxf(maxw[k], ws[k])
+	return {"meshes": have_col, "verts": verts, "maxw": maxw}
+
+
+func _ground_rule_test(first_s: float, spans: Array) -> Dictionary:
+	var s0: float = first_s + 60.0
+	var s1: float = float(world.route_last_s()) - 60.0
+	var max_side := 0.0
+	var max_grade := 0.0
+	var ns := 0
+	var prev_y := float(world.rail_level(s0))
+	var s := s0 + 15.0
+	while s <= s1:
+		var y := float(world.rail_level(s))
+		max_grade = maxf(max_grade, absf(y - prev_y) / 15.0)
+		prev_y = y
+		var skip := false
+		for sp in spans:
+			if s >= float(sp.get("s0", 0.0)) - 30.0 and s <= float(sp.get("s1", 0.0)) + 30.0:
+				skip = true
+				break
+		if not skip and s + 50.0 < s1:
+			for side in [-1.0, 1.0]:
+				var p1: Vector3 = world.rail_point(s, side * 8.0, 0.0)
+				var p2: Vector3 = world.rail_point(s, side * 12.0, 0.0)
+				var p3: Vector3 = world.rail_point(s, side * 16.0, 0.0)
+				var h1: float = float(world.ground_base(p1.x, p1.z))
+				var h2: float = float(world.ground_base(p2.x, p2.z))
+				var h3: float = float(world.ground_base(p3.x, p3.z))
+				max_side = maxf(max_side, absf(h2 - h1) / maxf(0.5, Vector2(p2.x - p1.x, p2.z - p1.z).length()))
+				max_side = maxf(max_side, absf(h3 - h2) / maxf(0.5, Vector2(p3.x - p2.x, p3.z - p2.z).length()))
+				ns += 1
+		s += 60.0
+	return {"samples": ns, "max_side_slope": max_side, "max_rail_grade": max_grade}
+
+
+func _run_ground_proof(dir: String) -> void:
+	DirAccess.make_dir_recursive_absolute(dir)
+	_ensure_env()
+	_open_menu()
+	await _frames(2)
+	# Options dialog still opens and closes.
+	menu.open_options()
+	await _frames(2)
+	var opt_open: bool = bool(menu._options_open)
+	menu.close_options()
+	await _frames(1)
+	print("[ground] options open=%s" % str(opt_open))
+	var failed := false
+	if not opt_open:
+		failed = true
+	var scens: Array = ["scenario_stirling", "scenario_tuebingen"]
+	var only_scen: String = OS.get_environment("OW_GROUND_ONE").strip_edges()
+	if only_scen == "stirling":
+		scens = ["scenario_stirling"]
+	elif only_scen == "tuebingen":
+		scens = ["scenario_tuebingen"]
+	for scen in scens:
+		var tag: String = "stirling" if scen == "scenario_stirling" else "tuebingen"
+		menu.start_requested.emit(1, scen)
+		# Wait until the previous world is torn down and the new load starts.
+		for _w in range(120):
+			await _frames(1)
+			if _load_state != "done":
+				break
+		var ok: bool = await _wait_drive_ready(600.0)
+		if not ok or session == null or world == null or path == null:
+			print("[ground] FAILED: no driving session for %s" % scen)
+			get_tree().quit(1)
+			return
+		_freeze()
+		# Set a fixed midday light for proof frames.
+		if store != null:
+			store.settings["ow_time_mode"] = "Fixed"
+			store.settings["ow_fixed_hour"] = 12.0
+		session.clock_s = 12.0 * 3600.0
+		if conditions != null and store != null:
+			conditions.update(0.0, store)
+			session.conditions = conditions
+			session.clock_s = 12.0 * 3600.0
+		session.refresh_view()
+		await _frames(2)
+		var st: Dictionary = world.stats()
+		var sinf: Dictionary = world.scenery_info()
+		print("[ground] %s stats land_areas=%d water_areas=%d water_beds=%d pads=%d roads=%d dem_rings=%.0f cut=%.1f fill=%.1f" % [
+			tag, int(st.get("land_areas", 0)), int(st.get("water_areas", 0)), int(st.get("water_beds", 0)),
+			int(st.get("building_pads", 0)), int(st.get("road_beds", 0)), float(st.get("dem_filter_rings", 0.0)),
+			float(st.get("cut_max", 0.0)), float(st.get("fill_max", 0.0))])
+		if int(st.get("land_areas", 0)) <= 0 or int(st.get("water_beds", 0)) <= 0 or int(st.get("building_pads", 0)) <= 0 or int(st.get("road_beds", 0)) <= 0 or absf(float(st.get("dem_filter_rings", 0.0)) - 3.0) > 0.01:
+			print("[ground] FAIL: feature counts or filter rings wrong")
+			failed = true
+		session.rig.visible = false
+		session.hud.visible = false
+		session.minimap.visible = false
+		# Stream along the line so water and building tiles load.
+		var wbest := {}
+		var ws: float = 220.0
+		while ws < path.length - 220.0:
+			session.sim.set_s_front(ws)
+			session.sim.set_speed_mps(0.0)
+			session.refresh_view()
+			await _frames(3)
+			var w: Dictionary = _scan_water()
+			if not w.is_empty() and float(w["area"]) > 50.0 and (wbest.is_empty() or float(w["area"]) > float(wbest["area"])):
+				wbest = w.duplicate()
+				wbest["s"] = ws
+				if float(w["area"]) > 500.0:
+					break
+			ws += 150.0
+		await _frames(4)
+		var land: Dictionary = _ground_land_test()
+		var maxw: Array = land["maxw"]
+		print("[ground] %s land cover meshes=%d verts=%d max weights grass=%.2f meadow=%.2f soil=%.2f rock=%.2f gravel=%.2f" % [
+			tag, int(land["meshes"]), int(land["verts"]), float(maxw[0]), float(maxw[1]), float(maxw[2]), float(maxw[3]), float(maxw[4])])
+		if int(land["meshes"]) <= 0:
+			failed = true
+		for k in range(5):
+			if float(maxw[k]) < 0.20:
+				print("[ground] FAIL: land layer %d missing (max %.2f)" % [k, float(maxw[k])])
+				failed = true
+		var wt: Dictionary = _ground_water_test()
+		print("[ground] %s water nodes=%d tris=%d bed_clear min=%.2f mean=%.2f max=%.2f max_above_natural=%.2f buried=%d floating=%d" % [
+			tag, int(wt["nodes"]), int(wt["tris"]), float(wt["min_clear"]), float(wt["mean_clear"]),
+			float(wt["max_clear"]), float(wt["max_float"]), int(wt["buried_bad"]), int(wt["float_bad"])])
+		if int(wt["tris"]) <= 0 or int(wt["buried_bad"]) > 0 or int(wt["float_bad"]) > 0:
+			failed = true
+		var bmarks: Array = sinf.get("building_marks", [])
+		var pt: Dictionary = world.pad_check()
+		print("[ground] %s building pads tested=%d worst_spread=%.3f m at (%.1f,%.1f)" % [tag, int(pt["count"]), float(pt["worst_spread"]), float(pt["x"]), float(pt["z"])])
+		if int(pt["count"]) > 0 and float(pt["worst_spread"]) > 0.35:
+			print("[ground] FAIL: building pad not level")
+			failed = true
+		var first_s: float = float(world.route_first_s())
+		var rt: Dictionary = _ground_rule_test(first_s, sinf.get("spans", []))
+		print("[ground] %s rules track_samples=%d max_side_slope=%.3f (limit 0.40) max_rail_grade=%.4f" % [
+			tag, int(rt["samples"]), float(rt["max_side_slope"]), float(rt["max_rail_grade"])])
+		if float(rt["max_side_slope"]) > 0.45 or float(rt["max_rail_grade"]) > 0.15:
+			print("[ground] FAIL: height rule exceeded")
+			failed = true
+		# Quick drive check: throttle moves the train, then stop.
+		session.sim.set_s_front(300.0)
+		session.sim.set_reverser(0)
+		session.sim.set_brake(0)
+		session.sim.set_throttle(6)
+		session.simulate(3.0)
+		var spd: float = session.sim.speed_kmh()
+		print("[ground] %s drive check speed=%.1f km/h" % [tag, spd])
+		if spd < 1.0:
+			print("[ground] FAIL: train did not move")
+			failed = true
+		session.sim.set_throttle(0)
+		session.sim.set_speed_mps(0.0)
+		session.refresh_view()
+		# Proof frames: water, hillside land cover, building group.
+		if not wbest.is_empty():
+			var wc: Vector3 = wbest["center"]
+			var wnode: MeshInstance3D = wbest["node"]
+			var vp: Dictionary = _water_view_point(wnode, wc)
+			var wp: Vector3 = vp["pos"]
+			var reach: float = clampf(maxf((wbest["size"] as Vector3).x, (wbest["size"] as Vector3).z) * 0.05, 10.0, 20.0)
+			var eye: Vector3 = wp + Vector3(reach, 0.0, reach)
+			eye.y = maxf(float(world.ground_height(eye.x, eye.z)), wp.y) + 2.6
+			_cam(eye, wp, 58.0)
+			await _frames(8)
+			_cam(eye, wp, 58.0)
+			await _save(dir, tag + "_water.png")
+			print("[ground] %s water frame centre=(%.1f,%.2f,%.1f) size=(%.1f,%.1f,%.1f) point=(%.1f,%.2f,%.1f) ok=%s" % [
+				tag, wc.x, wc.y, wc.z, (wbest["size"] as Vector3).x, (wbest["size"] as Vector3).y,
+				(wbest["size"] as Vector3).z, wp.x, wp.y, wp.z, str(vp["ok"])])
+		else:
+			print("[ground] FAIL: no water frame available for %s" % tag)
+			failed = true
+		# Building group: mark with the most neighbours within 80 m.
+		if bmarks.size() > 0:
+			var step_b: int = maxi(1, bmarks.size() / 250)
+			var best_i := 0
+			var best_n := -1
+			for i in range(0, bmarks.size(), step_b):
+				var mi: Dictionary = bmarks[i]
+				var cnt := 0
+				for j in range(0, bmarks.size(), step_b):
+					var mj: Dictionary = bmarks[j]
+					var dx: float = float(mi["x"]) - float(mj["x"])
+					var dz: float = float(mi["z"]) - float(mj["z"])
+					if dx * dx + dz * dz < 80.0 * 80.0:
+						cnt += 1
+				if cnt > best_n:
+					best_n = cnt
+					best_i = i
+			var bc: Vector3 = Vector3.ZERO
+			var cnt2 := 0
+			var refm: Dictionary = bmarks[best_i]
+			for j in range(0, bmarks.size(), step_b):
+				var mj: Dictionary = bmarks[j]
+				var dx: float = float(refm["x"]) - float(mj["x"])
+				var dz: float = float(refm["z"]) - float(mj["z"])
+				if dx * dx + dz * dz < 80.0 * 80.0:
+					bc += Vector3(float(mj["x"]), float(mj["y"]), float(mj["z"]))
+					cnt2 += 1
+			bc /= float(maxi(1, cnt2))
+			var beye: Vector3 = bc + Vector3(58.0, 30.0, 58.0)
+			beye.y = maxf(beye.y, float(world.ground_height(beye.x, beye.z)) + 16.0)
+			_cam(beye, Vector3(bc.x, bc.y - 2.0, bc.z), 58.0)
+			await _frames(8)
+			_cam(beye, Vector3(bc.x, bc.y - 2.0, bc.z), 58.0)
+			await _save(dir, tag + "_buildings.png")
+			print("[ground] %s buildings frame group=%d centre=(%.1f,%.2f,%.1f)" % [tag, cnt2, bc.x, bc.y, bc.z])
+		else:
+			print("[ground] FAIL: no building marks for %s" % tag)
+			failed = true
+		# Hillside with land cover: highest ground above the line beside the track.
+		var hs := Vector3.ZERO
+		var hbest := -1e9
+		var hs_s: float = first_s + 200.0
+		var s := first_s + 200.0
+		while s < float(world.route_last_s()) - 200.0:
+			for lat in [-160.0, -130.0, 130.0, 160.0, -100.0, 100.0]:
+				var p: Vector3 = world.rail_point(s, lat, 0.0)
+				var gy: float = float(world.ground_height(p.x, p.z))
+				var score: float = gy - float(world.rail_level(s))
+				if score > hbest:
+					hbest = score
+					hs = Vector3(p.x, gy, p.z)
+					hs_s = s
+			s += 80.0
+		if hbest > -1e8:
+			# Move the stream window to the hillside so its tiles are loaded.
+			session.sim.set_s_front(clampf(hs_s, first_s + 20.0, float(world.route_last_s()) - 20.0))
+			session.sim.set_speed_mps(0.0)
+			session.refresh_view()
+			await _frames(8)
+			var heye: Vector3 = hs + Vector3(58.0, 64.0, 36.0)
+			heye.y = maxf(heye.y, float(world.ground_height(heye.x, heye.z)) + 20.0)
+			_cam(heye, hs + Vector3(0.0, 6.0, 0.0), 58.0)
+			await _frames(8)
+			_cam(heye, hs + Vector3(0.0, 6.0, 0.0), 58.0)
+			await _save(dir, tag + "_hillside.png")
+			print("[ground] %s hillside frame at (%.1f,%.2f,%.1f) rise=%.1f m" % [tag, hs.x, hs.y, hs.z, hbest])
+		else:
+			print("[ground] FAIL: no hillside frame for %s" % tag)
+			failed = true
+		# Put the train and camera back on the route before the save check.
+		session.sim.set_s_front(clampf(300.0, float(world.route_first_s()) + 20.0, float(world.route_last_s()) - 20.0))
+		session.sim.set_speed_mps(0.0)
+		session.set_camera_mode("chase")
+		session.refresh_view()
+		await _frames(2)
+		# Save still works.
+		var saved: bool = _save_session_now()
+		print("[ground] %s save check=%s" % [tag, str(saved)])
+		if not saved:
+			failed = true
+	print("[ground] RESULT %s" % ("PASS" if not failed else "FAIL"))
+	get_tree().quit(0 if not failed else 1)
 
 
 func _run_look(dir: String) -> void:

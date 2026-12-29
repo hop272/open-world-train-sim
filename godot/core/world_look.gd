@@ -54,6 +54,10 @@ static func _specs() -> Dictionary:
 			"layers": [[171, 0.10, "cell", 1, 0.40, true], [172, 0.2, "simplex", 4, 0.38, false], [173, 0.05, "simplex", 3, 0.22, false]]},
 		"grass": {"lo": Color(0.09, 0.105, 0.067), "hi": Color(0.295, 0.305, 0.205), "rlo": 0.84, "rhi": 0.97, "nrm": 3.0, "ao": 0.5, "rmode": "inv", "pattern": "",
 			"layers": [[181, 0.16, "simplex", 4, 0.5, false], [182, 0.5, "simplex", 2, 0.3, false], [183, 0.045, "simplex", 3, 0.2, false]]},
+		"meadow": {"lo": Color(0.11, 0.15, 0.055), "hi": Color(0.36, 0.41, 0.17), "rlo": 0.86, "rhi": 0.97, "nrm": 2.6, "ao": 0.48, "rmode": "inv", "pattern": "",
+			"layers": [[185, 0.18, "simplex", 4, 0.5, false], [186, 0.42, "simplex", 2, 0.32, false], [187, 0.06, "cell", 1, 0.2, true]]},
+		"gravel": {"lo": Color(0.34, 0.32, 0.28), "hi": Color(0.68, 0.64, 0.56), "rlo": 0.80, "rhi": 0.96, "nrm": 3.4, "ao": 0.5, "rmode": "inv", "pattern": "cell",
+			"layers": [[205, 0.14, "cell", 1, 0.55, true], [206, 0.30, "simplex", 3, 0.4, false], [207, 0.04, "simplex", 4, 0.2, false]]},
 		"rock": {"lo": Color(0.18, 0.18, 0.175), "hi": Color(0.60, 0.59, 0.56), "rlo": 0.72, "rhi": 0.95, "nrm": 4.2, "ao": 0.55, "rmode": "inv", "pattern": "strata",
 			"layers": [[191, 0.10, "simplex", 4, 0.55, false], [192, 0.26, "cell", 1, 0.25, true], [193, 0.05, "simplex", 3, 0.20, false]]},
 		"soil": {"lo": Color(0.16, 0.12, 0.08), "hi": Color(0.52, 0.42, 0.29), "rlo": 0.86, "rhi": 0.98, "nrm": 2.6, "ao": 0.45, "rmode": "inv", "pattern": "",
@@ -248,15 +252,10 @@ static func dress_world(w) -> Dictionary:
 
 	var gm := ShaderMaterial.new()
 	gm.shader = load(GROUND_SHADER)
-	gm.set_shader_parameter("grass_alb", mp["grass"]["alb"])
-	gm.set_shader_parameter("grass_nrm", mp["grass"]["nrm"])
-	gm.set_shader_parameter("grass_rgh", mp["grass"]["rgh"])
-	gm.set_shader_parameter("soil_alb", mp["soil"]["alb"])
-	gm.set_shader_parameter("soil_nrm", mp["soil"]["nrm"])
-	gm.set_shader_parameter("soil_rgh", mp["soil"]["rgh"])
-	gm.set_shader_parameter("rock_alb", mp["rock"]["alb"])
-	gm.set_shader_parameter("rock_nrm", mp["rock"]["nrm"])
-	gm.set_shader_parameter("rock_rgh", mp["rock"]["rgh"])
+	for lname in ["grass", "meadow", "soil", "rock", "gravel"]:
+		gm.set_shader_parameter(lname + "_alb", mp[lname]["alb"])
+		gm.set_shader_parameter(lname + "_nrm", mp[lname]["nrm"])
+		gm.set_shader_parameter(lname + "_rgh", mp[lname]["rgh"])
 	gm.set_shader_parameter("refl_tex", white_tex())
 	gm.set_shader_parameter("refl_matrix", Projection.IDENTITY)
 	gm.set_shader_parameter("refl_strength", 0.0)

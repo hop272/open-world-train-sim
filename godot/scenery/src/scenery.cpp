@@ -253,6 +253,10 @@ double Ctx::ground(V2 p) const {
   if (!ground_at) return 0.0;
   return ground_at(proj->from_local(LocalPoint{p.x, p.y}));
 }
+double Ctx::natural(V2 p) const {
+  if (natural_at) return natural_at(proj->from_local(LocalPoint{p.x, p.y}));
+  return ground(p);
+}
 V2 Ctx::pos_right(double s, double lateral_right) const {
   double tx = 0, ty = 0;
   LocalPoint lp = line->at(s, &tx, &ty);
@@ -536,6 +540,7 @@ SceneryScene build_scenery(const SceneryData& data, const Projection& proj, cons
   c.opt = &opt;
   c.rail_top_at = rail_top_at;
   c.ground_at = ground_at;
+  c.natural_at = opt.natural_at;
   c.sc = &sc;
   c.spans = spans;
   for (const RailSpan& r : spans) {

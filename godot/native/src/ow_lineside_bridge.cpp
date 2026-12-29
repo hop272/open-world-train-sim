@@ -577,6 +577,7 @@ bool build(const Input &in, Output &out) {
         ow::SceneryData sd;
         ow::parse_scenery_layers(in.osm_json, sd);
         ow::SceneryOptions so;
+        so.natural_at = [&in](ow::LatLon p) { return in.natural_fn ? in.natural_fn(p.lat, p.lon) : 0.0; };
         so.s_min = in.place_s_min;
         so.s_max = in.place_s_max;
         so.t_max = in.place_t_max;
@@ -674,6 +675,7 @@ struct SceneryState {
     std::unique_ptr<ow::Projection> proj;
     ow::HeightFn rail_top_at;
     ow::HeightFn ground_at;
+    ow::HeightFn natural_at;
     std::unique_ptr<ow::DrivenLine> line;
     std::vector<ow::ExtraRail> extra;
     std::vector<ow::RailSpan> spans;
@@ -696,6 +698,7 @@ SceneryState *scenery_open(const Input &in) {
     }
     st->rail_top_at = make_rail_fn(*st->proj, ll, rail_y);
     st->ground_at = [g = in.ground_fn](ow::LatLon p) { return g ? g(p.lat, p.lon) : 0.0; };
+    st->natural_at = [g = in.natural_fn](ow::LatLon p) { return g ? g(p.lat, p.lon) : 0.0; };
     st->line = std::make_unique<ow::DrivenLine>(ll, *st->proj, st->rail_top_at);
     for (const auto &r : in.rails) {
         if (r.lat.size() < 2 || r.lat.size() != r.lon.size() || r.lat.size() != r.rail_y.size()) continue;
@@ -706,6 +709,7 @@ SceneryState *scenery_open(const Input &in) {
         st->extra.push_back(std::move(er));
     }
     for (const RailSpanInfo &s : in.spans) st->spans.push_back(ow::RailSpan{s.kind, s.s0, s.s1, std::string()});
+    st->base.natural_at = st->natural_at;
     st->base.s_min = in.place_s_min;
     st->base.s_max = in.place_s_max;
     st->base.t_max = in.place_t_max;

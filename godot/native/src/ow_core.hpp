@@ -26,11 +26,15 @@ struct MeshBuf {
     std::vector<float> pos; // xyz
     std::vector<float> nrm; // xyz
     std::vector<float> uv;  // uv
+    std::vector<float> col; // optional rgba per vertex (4 floats; empty = none)
     std::vector<uint32_t> idx;
     void add_vertex(const Vec3 &p, const Vec3 &n, float u, float v) {
         pos.push_back((float)p.x); pos.push_back((float)p.y); pos.push_back((float)p.z);
         nrm.push_back((float)n.x); nrm.push_back((float)n.y); nrm.push_back((float)n.z);
         uv.push_back(u); uv.push_back(v);
+    }
+    void add_color(float r, float g, float b, float a) {
+        col.push_back(r); col.push_back(g); col.push_back(b); col.push_back(a);
     }
     void add_tri(uint32_t a, uint32_t b, uint32_t c) { idx.push_back(a); idx.push_back(b); idx.push_back(c); }
     void add_quad(uint32_t a, uint32_t b, uint32_t c, uint32_t d) { add_tri(a, b, c); add_tri(a, c, d); }
@@ -81,6 +85,8 @@ struct WorldStats {
     double route_len = 0, track_len = 0, ground_tris = 0, track_tris = 0;
     double dem_min = 0, dem_max = 0, rails_min = 0, rails_max = 0;
     double cut_max = 0, fill_max = 0;
+    int land_areas = 0, water_areas = 0, water_beds = 0, building_pads = 0, road_beds = 0;
+    double dem_filter_rings = 3;
     double ground_slope_max = 0;   // steepest emitted ground triangle (rise / run)
     double ground_slope_s = 0, ground_slope_t = 0;
     int ground_quads_skipped = 0;  // folded quads skipped inside curves
@@ -179,6 +185,8 @@ public:
     Vec3 rail_point(double s, double lateral, double above_rail) const;
     double natural_height(double x, double z) const;
     double ground_height(double x, double z) const; // built grid, bilinear (equals the rendered terrain)
+    double ground_base(double x, double z) const;   // filtered DEM + track rule, no features
+    void pad_check(int *count, double *worst, double *x, double *z) const;
     double ground_rule(double x, double z) const;
 
     struct Impl;

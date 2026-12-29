@@ -133,6 +133,9 @@ struct SceneryOptions {
   bool tile_partition = false;
   double tile_s0 = 0.0, tile_s1 = 1e12;
   double vegetation_density = 0.75;  // 1 = Rust High density
+  // Natural (filtered DEM) height at a lat/lon point. Water uses it to find a
+  // still-water level and to drape rivers on the valley floor.
+  HeightFn natural_at;
   // Roads within this radius of a level crossing are already drawn by the lineside
   // builder (deck, ramps and approaches), so the scenery roads skip them.
   std::vector<CrossingExclusion> crossing_exclusions;

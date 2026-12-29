@@ -120,6 +120,8 @@ std::string area_kind(const Tags& t) {
   if (natural == "water" || landuse == "reservoir" || waterway == "riverbank" || waterway == "dock" ||
       natural == "bay" || natural == "strait")
     return "water";
+  if (natural == "bare_rock" || natural == "scree" || natural == "rock") return "rock";
+  if (natural == "sand" || natural == "beach" || natural == "shingle") return "sand";
   if (natural == "wetland") return "wetland";
   if (natural == "wood" || landuse == "forest") return "wood";
   if (natural == "scrub" || natural == "heath" || natural == "grassland") return "scrub";
@@ -340,7 +342,9 @@ void parse_scenery_layers(const std::string& json, SceneryData& out) {
     // --- waterways ----------------------------------------------------------
     const std::string waterway = lower_str(tags.get("waterway"));
     if (!waterway.empty()) {
-      if (waterway == "riverbank" || waterway == "dock") {
+      const bool river_area = (waterway == "river" || waterway == "canal") && nearly_closed(pts) &&
+                              lower_str(tags.get("natural")) == "water";
+      if (waterway == "riverbank" || waterway == "dock" || river_area) {
         add_area(out, id, "water", pts, {}, tags, true);
       } else if (in_list(waterway, {"river", "canal", "stream", "brook", "drain", "ditch", "tidal_channel", "rapids",
                                     "waterfall", "weir", "dam", "lock_gate"})) {

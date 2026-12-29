@@ -110,28 +110,56 @@ void build_water_roads(Ctx& c) {
       }
       if (hv.size() >= 3) holes.push_back(std::move(hv));
     }
-    // Still water level: just under the lowest bank point of the outline (in reach).
+    // Still water level: lowest tenth of filtered DEM samples inside the
+    // outline, 0.17 m below (the same rule the C++ ground carve uses). The
+    // fallback is the old bank rule for a missing natural callback.
     double level = 1e30;
-    for (const V2& p : outer) {
-      double g = c.ground(p);
-      double s = 0, off = 0;
-      if (!c.reach(p, 0.0, &s, &off)) continue;
-      double y = g - 0.30;
-      if (c.track_dist(p) < clearance + 1.0 && !bridge_over(s, off)) y = g - 0.9;
-      level = std::min(level, y);
+    if (c.opt->natural_at) {
+      V2 lo, hi;
+      poly_bbox(outer, lo, hi);
+      std::vector<double> hs;
+      const int N = 16;
+      for (int iy = 0; iy <= N; ++iy)
+        for (int ix = 0; ix <= N; ++ix) {
+          V2 q{lo.x + (hi.x - lo.x) * ix / N, lo.y + (hi.y - lo.y) * iy / N};
+          if (!point_in_poly(q, outer)) continue;
+          bool in_hole = false;
+          for (const auto& h : holes)
+            if (point_in_poly(q, h)) { in_hole = true; break; }
+          if (in_hole) continue;
+          hs.push_back(c.natural(q));
+        }
+      if (hs.size() < 3)
+        for (const V2& p : outer) hs.push_back(c.natural(p));
+      if (!hs.empty()) {
+        std::sort(hs.begin(), hs.end());
+        int take = std::max(1, (int)(hs.size() / 10));
+        double sum = 0.0;
+        for (int i = 0; i < take; ++i) sum += hs[i];
+        level = sum / (double)take - 0.17;
+      }
+    }
+    if (level > 1e20) {
+      for (const V2& p : outer) {
+        double g = c.ground(p);
+        double s = 0, off = 0;
+        if (!c.reach(p, 0.0, &s, &off)) continue;
+        double y = g - 0.30;
+        if (c.track_dist(p) < clearance + 1.0 && !bridge_over(s, off)) y = g - 0.9;
+        level = std::min(level, y);
+      }
     }
     if (level > 1e20) level = c.ground(cen) - 0.30;
     // Clamp the water level at each vertex: never above the bank ground.
     std::vector<V2> flat;
     std::vector<Tri> tris = triangulate(outer, holes, &flat);
     if (tris.empty()) continue;
+    // The bed is carved below the level inside the outline, so the water
+    // surface is the flat level itself. Near a track at grade the triangle is
+    // left out below instead of pulling the surface under the carved bed.
     auto wy = [&](V2 p) {
-      double g = c.ground(p);
-      double y = std::min(level, g - 0.06);
-      double s = 0, off = 0;
-      c.reach(p, 0.0, &s, &off);
-      if (c.track_dist(p) < clearance + 0.6 && !bridge_over(s, off)) y = std::min(y, g - 0.75);
-      return y;
+      (void)p;
+      return level;
     };
     bool water_any = false;
     for (const Tri& t : tris) {
@@ -143,6 +171,16 @@ void build_water_roads(Ctx& c) {
       double ms = 0, moff = 0;
       if (!c.reach(m, 0.0, &ms, &moff)) continue;
       if (std::fabs(moff) > c.t_max - 2.0) continue;
+      if (c.track_dist(m) < clearance + 0.5 && !bridge_over(ms, moff)) continue;
+      // A self-touching riverbank outline can make an ear triangle centre
+      // fall outside the outline; skip it so water never shows under land.
+      if (!point_in_poly(m, outer)) continue;
+      bool in_hole = false;
+      for (const auto& h : holes) if (point_in_poly(m, h)) { in_hole = true; break; }
+      if (in_hole) continue;
+      // Hide only water that the finished ground already covers (a lake edge
+      // under a bridge or bank). Visible water sits in its carved bed.
+      if (c.ground(m) > level - 0.06) continue;
       tri_y(wm, W(a0, wy(a0)), W(b0, wy(b0)), W(c0, wy(c0)), water_c);
       water_any = true;
     }
@@ -221,12 +259,26 @@ void build_water_roads(Ctx& c) {
       if (len(b.p - a.p) < 1e-4) continue;
       V2 n = perp_left(dir);
       double ya = a.y, yb = b.y;
-      // Drape the ribbon over the terrain: each bank vertex sits just above the ground,
-      // so a stream on a slope never dives under the hill or pokes out of it.
+      // Drape the ribbon on the valley floor: the natural (filtered DEM)
+      // surface just below the banks. The ground bed is carved under it, so
+      // the water sits inside its channel instead of floating above it.
       (void)ya; (void)yb;
-      Vec3 aL = W(a.p + n * hw, c.ground(a.p + n * hw) + 0.06), aR = W(a.p - n * hw, c.ground(a.p - n * hw) + 0.06);
-      Vec3 bL = W(b.p + n * hw, c.ground(b.p + n * hw) + 0.06), bR = W(b.p - n * hw, c.ground(b.p - n * hw) + 0.06);
-      quad_y(wm, aR, aL, bL, bR, wc);
+      auto surf = [&](V2 p) {
+        double gy = c.ground(p);
+        return c.opt->natural_at ? c.natural(p) - 0.05 : gy + 0.06;
+      };
+      Vec3 aL = W(a.p + n * hw, surf(a.p + n * hw)), aR = W(a.p - n * hw, surf(a.p - n * hw));
+      Vec3 bL = W(b.p + n * hw, surf(b.p + n * hw)), bR = W(b.p - n * hw, surf(b.p - n * hw));
+      // Emit each ribbon triangle only when the finished ground is below it;
+      // water that the ground sheet covers is not drawn.
+      auto emit_tri = [&](Vec3 A, Vec3 B, Vec3 C) {
+        V2 cm{(A.x + B.x + C.x) / 3.0, -(A.z + B.z + C.z) / 3.0};
+        double yavg = (A.y + B.y + C.y) / 3.0;
+        if (c.ground(cm) > yavg - 0.06) return;
+        tri_y(wm, A, B, C, wc);
+      };
+      emit_tri(aR, aL, bL);
+      emit_tri(aR, bL, bR);
       any = true;
       cnt.water_lines_placed++;
     }

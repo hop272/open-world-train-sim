@@ -53,6 +53,8 @@ Ref<ArrayMesh> make_mesh(const ow::MeshBuf &b) {
     PackedVector3Array norms;
     PackedVector2Array uvs;
     PackedInt32Array idx;
+    const bool has_col = b.col.size() == b.pos.size() / 3 * 4 && !b.col.empty();
+    PackedColorArray cols;
     verts.resize((int64_t)(b.pos.size() / 3));
     norms.resize((int64_t)(b.nrm.size() / 3));
     uvs.resize((int64_t)(b.uv.size() / 2));
@@ -63,11 +65,18 @@ Ref<ArrayMesh> make_mesh(const ow::MeshBuf &b) {
     if (!b.nrm.empty()) memcpy(norms.ptrw(), b.nrm.data(), b.nrm.size() * sizeof(float));
     if (!b.uv.empty()) memcpy(uvs.ptrw(), b.uv.data(), b.uv.size() * sizeof(float));
     if (!b.idx.empty()) memcpy(idx.ptrw(), b.idx.data(), b.idx.size() * sizeof(uint32_t));
+    if (has_col) {
+        cols.resize((int64_t)(b.col.size() / 4));
+        Color *cp = cols.ptrw();
+        for (int64_t i = 0; i < cols.size(); ++i)
+            cp[i] = Color(b.col[i * 4], b.col[i * 4 + 1], b.col[i * 4 + 2], b.col[i * 4 + 3]);
+    }
     Array arrays;
     arrays.resize(Mesh::ARRAY_MAX);
     arrays[Mesh::ARRAY_VERTEX] = verts;
     arrays[Mesh::ARRAY_NORMAL] = norms;
     arrays[Mesh::ARRAY_TEX_UV] = uvs;
+    if (has_col) arrays[Mesh::ARRAY_COLOR] = cols;
     arrays[Mesh::ARRAY_INDEX] = idx;
     mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
     return mesh;
@@ -543,6 +552,9 @@ public:
         d["track_tris"] = s.track_tris; d["dem_min"] = s.dem_min; d["dem_max"] = s.dem_max;
         d["rails_min"] = s.rails_min; d["rails_max"] = s.rails_max;
         d["cut_max"] = s.cut_max; d["fill_max"] = s.fill_max;
+        d["land_areas"] = s.land_areas; d["water_areas"] = s.water_areas;
+        d["water_beds"] = s.water_beds; d["building_pads"] = s.building_pads;
+        d["road_beds"] = s.road_beds; d["dem_filter_rings"] = s.dem_filter_rings;
         d["ground_verts"] = (int)s.ground_verts;
         d["ballast_tris"] = (int)s.ballast_tris;
         d["sleeper_tris"] = (int)s.sleeper_tris;
@@ -568,6 +580,14 @@ public:
     double rail_level(double s) const { return world_.rail_level_at_s(s); }
     double ground_height(double x, double z) const { return world_.ground_height(x, z); }
     double natural_height(double x, double z) const { return world_.natural_height(x, z); }
+    double ground_base(double x, double z) const { return world_.ground_base(x, z); }
+    Dictionary pad_check() const {
+        int n = 0; double w = 0.0, x = 0.0, z = 0.0;
+        world_.pad_check(&n, &w, &x, &z);
+        Dictionary d;
+        d["count"] = n; d["worst_spread"] = w; d["x"] = x; d["z"] = z;
+        return d;
+    }
     double route_length() const { return world_.stats.route_len; }
     double route_first_s() const { return world_.route.empty() ? 0.0 : world_.route.front().s; }
     double route_last_s() const { return world_.route.empty() ? 0.0 : world_.route.back().s; }
@@ -887,6 +907,8 @@ protected:
         ClassDB::bind_method(D_METHOD("rail_level", "s"), &OWWorld::rail_level);
         ClassDB::bind_method(D_METHOD("ground_height", "x", "z"), &OWWorld::ground_height);
         ClassDB::bind_method(D_METHOD("natural_height", "x", "z"), &OWWorld::natural_height);
+        ClassDB::bind_method(D_METHOD("ground_base", "x", "z"), &OWWorld::ground_base);
+        ClassDB::bind_method(D_METHOD("pad_check"), &OWWorld::pad_check);
         ClassDB::bind_method(D_METHOD("route_length"), &OWWorld::route_length);
         ClassDB::bind_method(D_METHOD("route_first_s"), &OWWorld::route_first_s);
         ClassDB::bind_method(D_METHOD("route_last_s"), &OWWorld::route_last_s);

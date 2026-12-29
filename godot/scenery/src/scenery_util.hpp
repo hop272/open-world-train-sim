@@ -181,7 +181,7 @@ struct Ctx {
   const Projection* proj = nullptr;
   const DrivenLine* line = nullptr;
   const SceneryOptions* opt = nullptr;
-  HeightFn rail_top_at, ground_at;
+  HeightFn rail_top_at, ground_at, natural_at;
   std::vector<RailSpan> spans, bridges, tunnels;
   SceneryScene* sc = nullptr;
 
@@ -216,6 +216,7 @@ struct Ctx {
 
   double rail_y(double s) const { return line->rail_top_at_s(s); }
   double ground(V2 p) const;
+  double natural(V2 p) const;
   V2 pos_right(double s, double lateral_right) const;  // + = right of travel
   void frame(double s, V2& p, V2& t, V2& r) const;
   // Project a point: s along the line, off (+ = left of travel).
