@@ -33,6 +33,7 @@ var session
 var path
 var world: Node3D
 var menu
+var map_screen
 var store
 var _menu_layer: CanvasLayer
 var _env_done := false
@@ -140,7 +141,47 @@ func _open_menu() -> void:
 		menu.back_requested.connect(_on_back_requested)
 		menu.options_changed.connect(_on_options_changed)
 		menu.resume_requested.connect(_on_resume_requested)
+		menu.open_world_requested.connect(_on_open_world)
+		map_screen = load("res://ui/open_world_map.gd").new()
+		_menu_layer.add_child(map_screen)
+		map_screen.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		map_screen.setup(core, store)
+		map_screen.visible = false
+		map_screen.back_requested.connect(_on_map_back)
+		map_screen.start_requested.connect(_on_map_start_requested)
+	if map_screen != null:
+		map_screen.visible = false
+	if menu != null:
+		menu.visible = true
 	_menu_layer.visible = true
+
+
+func _on_open_world() -> void:
+	if _menu_layer == null or map_screen == null:
+		return
+	menu.visible = false
+	map_screen.visible = true
+	_menu_layer.visible = true
+	map_screen.on_shown()
+
+
+func _on_map_back() -> void:
+	if map_screen != null:
+		map_screen.visible = false
+	if menu != null:
+		menu.visible = true
+		menu.queue_redraw()
+	if _menu_layer != null:
+		_menu_layer.visible = true
+
+
+func _on_map_start_requested(point: Dictionary, train_index: int) -> void:
+	if store != null:
+		store.settings["selected_train"] = train_index
+		store.save_settings()
+	var res: Dictionary = _start_drive(point, train_index, {})
+	if map_screen != null:
+		map_screen.on_drive_finished(bool(res.get("ok", false)), str(res.get("note", "")))
 
 
 func _on_options_changed() -> void:
@@ -223,7 +264,7 @@ func _on_start_requested(train_index: int, point_id: String) -> void:
 	_start_drive(point, train_index, {})
 
 
-func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) -> void:
+func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) -> Dictionary:
 	if _menu_layer != null:
 		_menu_layer.visible = false
 	_stop_drive()
@@ -241,7 +282,7 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 		if _menu_layer != null:
 			_menu_layer.visible = true
 		_active_point = {}
-		return
+		return {"ok": false, "note": note}
 	if world != null:
 		_dress_world(world)
 		var st: Dictionary = world.stats()
@@ -277,6 +318,7 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 	_save_session_now()
 	_attach_look(world)
 	print("[game] drive: %s on %s; path %.0f m; real world=%s; camera=%s" % [str(session.info["name"]), str(point.get("name", "")), path.length, str(world != null), session.camera_mode])
+	return {"ok": true, "note": ""}
 
 
 func _find_point(id: String) -> Dictionary:

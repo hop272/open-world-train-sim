@@ -23,7 +23,13 @@ set(OW_DATA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../data")
 add_library(ow_native SHARED
     src/ow_core.cpp
     src/ow_gdext.cpp
+    src/ow_map.cpp
+    src/ow_map_gdext.cpp
     src/ow_lineside_bridge.cpp
+    ${OW_DATA_DIR}/third_party/miniz/miniz.c
+    ${OW_DATA_DIR}/third_party/miniz/miniz_tdef.c
+    ${OW_DATA_DIR}/third_party/miniz/miniz_tinfl.c
+    ${OW_DATA_DIR}/third_party/miniz/miniz_zip.c
     ${OW_LINESIDE_DIR}/src/lineside.cpp
     ${OW_LINESIDE_DIR}/src/crossings.cpp
     ${OW_LINESIDE_DIR}/src/stations.cpp

@@ -21,6 +21,7 @@ signal start_requested(train_index: int, point_id: String)
 signal back_requested
 signal options_changed
 signal resume_requested
+signal open_world_requested
 
 const FONT_REGULAR := "res://ui/fonts/LiberationSans-Regular.ttf"
 const FONT_BOLD := "res://ui/fonts/LiberationSans-Bold.ttf"
@@ -648,7 +649,7 @@ func _trigger(id: String) -> void:
 		"start":
 			press_start()
 		"owmode":
-			_open("route")
+			open_world_requested.emit()
 		"help":
 			_help_open = not _help_open
 			queue_redraw()
