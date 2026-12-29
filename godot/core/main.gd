@@ -409,9 +409,10 @@ func _path_s_near(x: float, z: float) -> float:
 	return bs
 
 
-# Open World Mode map proof (OW_MAP_SHOTS=<dir>): the menu with the map
-# open as it opens, the map with the real line shown, and after picking a
-# destination on the map with real mouse clicks.
+# Open World Mode map proof (OW_MAP_SHOTS=<dir>): the start menu, the map
+# open as it opens, the map with the real line shown, after picking a
+# destination on the map, and after START DRIVING: the 3D world and a cab
+# frame a short way along the built line. All with real mouse clicks.
 func _click_at(pos: Vector2) -> void:
 	var mv := InputEventMouseMotion.new()
 	mv.position = pos
@@ -450,6 +451,8 @@ func _run_map_proof(dir: String) -> void:
 	menu.select_train(1)
 	menu.select_point(0)
 	await _frames(2)
+	await _save(dir, "49_start_menu.png")
+	print("[proof] menu before map: train=%d '%s' point='%s' points=%s" % [int(menu.get_selected_train()), str(menu._trains[menu.get_selected_train()].get("name", "")), str(menu.get_selected_point().get("name", "")), str(TrackSource.all_points().map(func(p): return p["id"]))])
 	# Open the map with a real mouse click on the menu's Open World Mode button.
 	var ow_pos := Vector2(-1.0, -1.0)
 	for b in menu._buttons:
@@ -499,6 +502,37 @@ func _run_map_proof(dir: String) -> void:
 	await _save(dir, "52_map_destination.png")
 	var pl2 = m._preview.get("plan", {})
 	print("[proof] map destination: start='%s' end='%s' pick='%s' preview=%s len=%.0f m stations=%s can_drive=%s menu start='%s' heading='%s'" % [m._display_name(m._start, ""), m._display_name(m._end, ""), str(m._pick), str(m._preview.get("state", "")), float(pl2.get("length_m", 0.0)), str(pl2.get("stations", [])), str(pl2.get("can_drive", false)), str(menu._map_start_name), str(menu._map_heading_name)])
+	# Press START DRIVING: the 3D world must start from the map choice.
+	var map_shortcut_len: float = float(pl.get("length_m", 0.0))
+	var map_route_len: float = float(pl2.get("length_m", 0.0))
+	var sb := _map_button_center(m, "start")
+	print("[proof] map START DRIVING click at %s (can_start=%s)" % [str(sb), str(m._can_start())])
+	await _click_at(sb)
+	await _frames(6)
+	if session == null or world == null or path == null:
+		print("[proof] FAILED: START DRIVING on the map did not open a 3D driving session")
+		get_tree().quit(1)
+		return
+	var wst: Dictionary = world.stats()
+	var world_route_m: float = float(wst.get("routes_last_s", 0.0)) - float(wst.get("routes_first_s", 0.0))
+	print("[proof] map START DRIVING: train=%s number=%s start_point='%s' map_shortcut_route=%.0f m map_route=%.0f m built_path=%.0f m world_route=%.0f m map_minus_built=%.0f m camera=%s" % [str(session.info["name"]), str(session.info["number"]), str(_active_point.get("id", "")), map_shortcut_len, map_route_len, path.length, world_route_m, map_route_len - path.length, session.camera_mode])
+	await _save(dir, "53_start_driving_world.png")
+	# Drive a short way along the built line, then take a cab frame.
+	_freeze()
+	session.set_camera_mode("cab")
+	session.reset_look()
+	session.sim.set_reverser(0)
+	session.sim.set_brake(0)
+	session.sim.set_throttle(5)
+	session.refresh_view()
+	var s_start: float = session.sim.get_s_front()
+	var t_drive := 0.0
+	while t_drive < 25.0 and session.sim.get_s_front() < path.length - 40.0:
+		session.simulate(1.0)
+		t_drive += 1.0
+	session.refresh_view()
+	print("[proof] map START DRIVING drive: throttle 5 for %.0f s: speed %.1f km/h, s %.1f -> %.1f m, driven %.1f m of built path %.0f m; map route %.0f m" % [t_drive, session.sim.speed_kmh(), s_start, session.sim.get_s_front(), session.sim.get_s_front() - s_start, path.length, map_route_len])
+	await _save(dir, "54_map_cab_after_drive.png")
 	print("[proof] done")
 	get_tree().quit(0)
 
