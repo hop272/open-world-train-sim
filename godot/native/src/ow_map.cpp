@@ -2438,4 +2438,141 @@ bool read_osm_bounds(const std::string &path, Bbox &out) {
     return true;
 }
 
+// ---------------------------------------------------------------- part merge
+
+// Skip one JSON value starting at i; returns the index just after it.
+static size_t skip_json_value(const std::string &s, size_t i, size_t n) {
+    if (i >= n) return n;
+    char c = s[i];
+    if (c == '"') {
+        ++i;
+        while (i < n) {
+            if (s[i] == '\\') { i += 2; continue; }
+            if (s[i] == '"') return i + 1;
+            ++i;
+        }
+        return n;
+    }
+    if (c == '{' || c == '[') {
+        int depth = 0;
+        while (i < n) {
+            char d = s[i];
+            if (d == '"') { i = skip_json_value(s, i, n); continue; }
+            if (d == '{' || d == '[') ++depth;
+            else if (d == '}' || d == ']') {
+                --depth;
+                if (depth <= 0) return i + 1;
+            }
+            ++i;
+        }
+        return n;
+    }
+    while (i < n && s[i] != ',' && s[i] != '}' && s[i] != ']' && s[i] != ' ' && s[i] != '\n' && s[i] != '\r' &&
+           s[i] != '\t')
+        ++i;
+    return i;
+}
+
+// "type:id" of one element object slice s[a..b).
+static std::string json_elem_key(const std::string &s, size_t a, size_t b) {
+    std::string type;
+    long long id = -1;
+    size_t i = a + 1;
+    while (i < b) {
+        while (i < b && (s[i] == ' ' || s[i] == ',' || s[i] == '\n' || s[i] == '\r' || s[i] == '\t')) ++i;
+        if (i >= b || s[i] != '"') break;
+        size_t ks = i + 1;
+        size_t ke = skip_json_value(s, i, b);
+        if (ke <= ks) break;
+        std::string k = s.substr(ks, ke - 1 - ks);
+        i = ke;
+        while (i < b && (s[i] == ' ' || s[i] == ':' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r')) ++i;
+        if (i >= b) break;
+        if (s[i] == '"') {
+            size_t vs = i + 1;
+            size_t ve = skip_json_value(s, i, b);
+            if (k == "type") type = s.substr(vs, ve - 1 - vs);
+            i = ve;
+        } else {
+            size_t vs = i;
+            size_t ve = skip_json_value(s, i, b);
+            if (k == "id") id = std::strtoll(s.c_str() + vs, nullptr, 10);
+            i = ve;
+        }
+    }
+    return type + ":" + std::to_string(id);
+}
+
+bool merge_osm_parts(const std::vector<std::string> &paths, const std::string &out_path, std::string &error) {
+    error.clear();
+    if (paths.empty()) {
+        error = "no parts";
+        return false;
+    }
+    FILE *out = std::fopen(out_path.c_str(), "wb");
+    if (!out) {
+        error = "cannot write " + out_path;
+        return false;
+    }
+    std::fputs("{\"version\":0.6,\"generator\":\"open-world-train-sim\",\"elements\":[", out);
+    std::unordered_set<std::string> seen;
+    size_t kept = 0;
+    for (const std::string &path : paths) {
+        FILE *fp = std::fopen(path.c_str(), "rb");
+        if (!fp) {
+            std::fclose(out);
+            error = "cannot read " + path;
+            return false;
+        }
+        std::string s;
+        char buf[65536];
+        size_t got;
+        while ((got = std::fread(buf, 1, sizeof(buf), fp)) > 0) s.append(buf, got);
+        std::fclose(fp);
+        // Top-level "elements" key (previous non-space character is '{' or ',').
+        size_t pos = std::string::npos;
+        for (size_t q = 0; (q = s.find("\"elements\"", q)) != std::string::npos; q += 10) {
+            size_t back = q;
+            while (back > 0 && (s[back - 1] == ' ' || s[back - 1] == '\n' || s[back - 1] == '\r' || s[back - 1] == '\t'))
+                --back;
+            if (back > 0 && (s[back - 1] == '{' || s[back - 1] == ',')) {
+                pos = q;
+                break;
+            }
+        }
+        if (pos == std::string::npos) {
+            std::fclose(out);
+            error = "no elements in " + path;
+            return false;
+        }
+        size_t i = pos + 10;
+        while (i < s.size() && s[i] != '[') ++i;
+        if (i >= s.size()) {
+            std::fclose(out);
+            error = "bad elements in " + path;
+            return false;
+        }
+        ++i;
+        for (;;) {
+            while (i < s.size() && (s[i] == ' ' || s[i] == ',' || s[i] == '\n' || s[i] == '\r' || s[i] == '\t')) ++i;
+            if (i >= s.size() || s[i] == ']') break;
+            size_t start = i;
+            size_t end = skip_json_value(s, i, s.size());
+            if (end <= start) break;
+            if (s[start] == '{') {
+                std::string key = json_elem_key(s, start, end);
+                if (seen.insert(key).second) {
+                    if (kept) std::fputc(',', out);
+                    std::fwrite(s.data() + start, 1, end - start, out);
+                    ++kept;
+                }
+            }
+            i = end;
+        }
+    }
+    std::fputs("]}", out);
+    std::fclose(out);
+    return true;
+}
+
 } // namespace owm

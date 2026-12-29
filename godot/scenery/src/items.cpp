@@ -136,7 +136,10 @@ void build_items(Ctx& c) {
 
   // ---------------------------------------------------------------- catenary
   bool electrified = false;
-  if (!c.data->rail_ways.empty()) {
+  if (c.electrified_override >= 0) {
+    // Streamed tiles: the corridor-wide flag from the full rail list.
+    electrified = c.electrified_override != 0;
+  } else if (!c.data->rail_ways.empty()) {
     for (const LineFeature& lf : c.data->rail_ways) {
       if (lf.kind != "railway:rail" && lf.kind != "railway:light_rail") continue;
       std::string el = lf.tags.get("electrified");
@@ -324,6 +327,7 @@ void build_items(Ctx& c) {
         V2 a = a0 + (b0 - a0) * ((double)q / pieces);
         V2 b = a0 + (b0 - a0) * ((double)(q + 1) / pieces);
         V2 mid = (a + b) * 0.5;
+        if (!c.in_win(mid)) continue;  // streamed tiles: outside this tile's corridor box
         double s = 0, off = 0;
         if (!c.reach(mid, 0.0, &s, &off)) continue;
         if (!any) {

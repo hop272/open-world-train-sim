@@ -231,11 +231,18 @@ void build_vegetation(Ctx& c) {
       LocalPoint lp = c.proj->to_local(ll);
       pts.push_back({lp.x, lp.north});
     }
+    // Way-level count belongs to the tile that owns the start of the way.
+    bool count_way = !c.tile_partition || c.owned(c.count_s(c.line->project(LocalPoint{pts[0].x, pts[0].y}).s));
+    // Streamed tiles: skip ways wholly outside this tile's corridor box (never
+    // skip the way that carries this way's count).
+    if (c.has_win && !(c.tile_partition && count_way)) {
+      V2 lo, hi;
+      poly_bbox(pts, lo, hi);
+      if (hi.x < c.win_lo.x || lo.x > c.win_hi.x || hi.y < c.win_lo.y || lo.y > c.win_hi.y) continue;
+    }
     double step = hedge ? 1.25 : 7.5;
     double carry = step * 0.5;
     double along = 0;
-    // Way-level count belongs to the tile that owns the start of the way.
-    bool count_way = !c.tile_partition || c.owned(c.count_s(c.line->project(LocalPoint{pts[0].x, pts[0].y}).s));
     if (hedge && count_way) cnt.hedges_osm++;
     std::uint32_t seed = (std::uint32_t)(lf.id * 40503u) + 17u;
     for (size_t i = 0; i + 1 < pts.size(); ++i) {
@@ -248,7 +255,7 @@ void build_vegetation(Ctx& c) {
         V2 p = a + dir * pos;
         double s = 0, off = 0;
         double h = hash01((long long)std::floor((a.x + dir.x * pos) * 0.5), (long long)std::floor((a.y + dir.y * pos) * 0.5), seed);
-        if (c.reach(p, 0.0, &s, &off) && c.owned(s)) {
+        if (c.in_win(p) && c.reach(p, 0.0, &s, &off) && c.owned(s)) {
           if (hedge) {
             double size = 1.25 + 0.85 * h;
             double radius = 0.5 * size;
@@ -295,6 +302,12 @@ void build_vegetation(Ctx& c) {
     const double step = 6.5;
     int ix0 = (int)std::floor(lo.x / step), ix1 = (int)std::floor(hi.x / step);
     int iy0 = (int)std::floor(lo.y / step), iy1 = (int)std::floor(hi.y / step);
+    if (c.has_win) {
+      ix0 = std::max(ix0, (int)std::floor(c.win_lo.x / step) - 1);
+      ix1 = std::min(ix1, (int)std::floor(c.win_hi.x / step) + 1);
+      iy0 = std::max(iy0, (int)std::floor(c.win_lo.y / step) - 1);
+      iy1 = std::min(iy1, (int)std::floor(c.win_hi.y / step) + 1);
+    }
     for (int ix = ix0; ix <= ix1; ++ix)
       for (int iy = iy0; iy <= iy1; ++iy) {
         V2 p{ix * step + step * (0.2 + 0.6 * hash01(ix, iy, 201)), iy * step + step * (0.2 + 0.6 * hash01(ix, iy, 202))};
@@ -344,6 +357,12 @@ void build_vegetation(Ctx& c) {
     const double step = 8.0;
     int ix0 = (int)std::floor(lo.x / step), ix1 = (int)std::floor(hi.x / step);
     int iy0 = (int)std::floor(lo.y / step), iy1 = (int)std::floor(hi.y / step);
+    if (c.has_win) {
+      ix0 = std::max(ix0, (int)std::floor(c.win_lo.x / step) - 1);
+      ix1 = std::min(ix1, (int)std::floor(c.win_hi.x / step) + 1);
+      iy0 = std::max(iy0, (int)std::floor(c.win_lo.y / step) - 1);
+      iy1 = std::min(iy1, (int)std::floor(c.win_hi.y / step) + 1);
+    }
     for (int ix = ix0; ix <= ix1; ++ix)
       for (int iy = iy0; iy <= iy1; ++iy) {
         V2 p{ix * step + step * (0.15 + 0.7 * hash01(ix, iy, 301)), iy * step + step * (0.15 + 0.7 * hash01(ix, iy, 302))};
@@ -403,6 +422,16 @@ void build_vegetation(Ctx& c) {
       if (L < 1e-6) continue;
       V2 dir = (pb - pa) / L;
       V2 perp = perp_left(dir);
+      // Streamed tiles: advance `along` exactly as the full loop would, but skip
+      // edge stretches wholly outside this tile's corridor box.
+      if (c.has_win) {
+        V2 slo{std::min(pa.x, pb.x), std::min(pa.y, pb.y)};
+        V2 shi{std::max(pa.x, pb.x), std::max(pa.y, pb.y)};
+        if (shi.x < c.win_lo.x - 2 || slo.x > c.win_hi.x + 2 || shi.y < c.win_lo.y - 2 || slo.y > c.win_hi.y + 2) {
+          for (double d = step * 0.5; d < L; d += step) along += step;
+          continue;
+        }
+      }
       for (double d = step * 0.5; d < L; d += step) {
         V2 p0 = pa + dir * d;
         double h1 = hash01((long long)std::floor(along * 0.37), 11, seed);
@@ -427,8 +456,14 @@ void build_vegetation(Ctx& c) {
   {
     // Global lattice every 5.5 m: the same scatter in every tile.
     const double step = 5.5;
-    long long si0 = (long long)std::floor(c.s_min / step);
-    long long si1 = (long long)std::ceil(c.s_max / step);
+    double ls0 = c.s_min, ls1 = c.s_max;
+    if (c.tile_partition) {
+      // Streamed tiles: only lattice points that can be owned by this tile.
+      ls0 = std::max(ls0, c.tile_s0 - 2.0 * step);
+      ls1 = std::min(ls1, c.tile_s1 + 2.0 * step);
+    }
+    long long si0 = (long long)std::floor(ls0 / step);
+    long long si1 = (long long)std::ceil(ls1 / step);
     for (long long si = si0; si <= si1; ++si) {
       double s = (double)si * step;
       for (int k = 0; k < 3; ++k) {

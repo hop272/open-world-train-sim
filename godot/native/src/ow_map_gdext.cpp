@@ -377,6 +377,20 @@ public:
         b.west = std::min(west, east); b.east = std::max(west, east);
         return String::utf8(owm::corridor_query(b).c_str());
     }
+    bool merge_osm_parts(const PackedStringArray &paths, const String &out_path) {
+        std::vector<std::string> ps;
+        ps.reserve((size_t)paths.size());
+        for (int i = 0; i < paths.size(); ++i) {
+            CharString cs = paths[i].utf8();
+            ps.emplace_back(cs.get_data(), (size_t)cs.length());
+        }
+        CharString op = out_path.utf8();
+        std::string err;
+        bool ok = owm::merge_osm_parts(ps, std::string(op.get_data(), (size_t)op.length()), err);
+        set_error(ok ? "" : err);
+        return ok;
+    }
+
     String nominatim_url(const String &query) {
         CharString cs = query.utf8();
         return String::utf8(owm::nominatim_url(cs.get_data()).c_str());
@@ -420,6 +434,7 @@ protected:
         ClassDB::bind_method(D_METHOD("owdem_bounds", "path"), &OWMap::owdem_bounds);
         ClassDB::bind_method(D_METHOD("rail_query", "south", "west", "north", "east"), &OWMap::rail_query);
         ClassDB::bind_method(D_METHOD("corridor_query", "south", "west", "north", "east"), &OWMap::corridor_query);
+        ClassDB::bind_method(D_METHOD("merge_osm_parts", "paths", "out_path"), &OWMap::merge_osm_parts);
         ClassDB::bind_method(D_METHOD("nominatim_url", "query"), &OWMap::nominatim_url);
         ClassDB::bind_method(D_METHOD("plain_map_error", "error"), &OWMap::plain_map_error);
         ClassDB::bind_method(D_METHOD("url_encode", "text"), &OWMap::url_encode);

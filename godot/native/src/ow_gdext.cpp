@@ -403,11 +403,12 @@ public:
     double tile_start() const { return world_.tile_start(); }
     int tile_of_s(double s) const { return world_.tile_of_s(s); }
 
-    // Tell the world where the train is (world route s). flush=true loads the
-    // whole window synchronously (used for the start and for teleports);
-    // flush=false is the normal per-frame call: queue missing tiles for the
-    // worker threads, integrate finished tiles under the frame budget and
-    // unload tiles far behind.
+    // Tell the world where the train is (world route s). flush=true loads only
+    // the tiles around the train synchronously (start and teleports) and leaves
+    // the rest of the window to the worker threads, which keep building ahead
+    // as the train moves; flush=false is the normal per-frame call: queue
+    // missing tiles for the worker threads, integrate finished tiles under the
+    // frame budget and unload tiles far behind.
     void update_stream(double s, bool flush = false) {
         if (!built_) return;
         const double t0 = now_ms();
@@ -438,6 +439,17 @@ public:
         for (int k = cur - 1; k >= want_first; --k) order.push_back(k);
 
         if (flush) {
+            // START DRIVING / teleport: build only what is around the train in
+            // one go (behind ~260 m, ahead ~420 m). The rest of the window is
+            // queued to the workers below and keeps building ahead as the
+            // train moves, so a long route is never built all at once.
+            const int sync_first = tile_at(s - 260.0);
+            const int sync_last = tile_at(s + 420.0);
+            if (!sync_recorded_) {
+                initial_sync_end_s_ = S0 + (double)(sync_last + 1) * L;
+                start_s_ = s;
+                sync_recorded_ = true;
+            }
             {
                 std::unique_lock<std::mutex> lk(mu_);
                 for (int k : queue_)
@@ -449,6 +461,7 @@ public:
                 });
             }
             for (int k : order) {
+                if (k < sync_first || k > sync_last) continue;
                 int st = slot_state(k);
                 if (st == 4) continue;
                 if (st == 0) {
@@ -473,14 +486,11 @@ public:
                     while (!integrate_step(k)) {}
                 }
             }
-            // Keep range for flush is the wanted window itself.
             for (int k = 0; k < nt; ++k) {
-                if (k >= want_first && k <= want_last) continue;
+                if (k >= keep_first && k <= keep_last) continue;
                 int st = slot_state(k);
                 if (st == 4 || st == 3 || st == 1) unload_slot(k);
             }
-            finish_update(t0);
-            return;
         }
 
         // 1. Queue missing wanted tiles (highest priority at the front).
@@ -534,6 +544,21 @@ public:
             if (k >= keep_first && k <= keep_last) continue;
             int st = slot_state(k);
             if (st == 4 || st == 3 || st == 1) unload_slot(k);
+        }
+        // Built frontier ahead of the train: end of the contiguous stretch of ready
+        // or loaded tiles that starts at the train's tile and goes forward.
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            int k = cur;
+            while (k < nt) {
+                int st = slots_[k].state;
+                if (st != 3 && st != 4 && st != 5) break;
+                ++k;
+            }
+            double end_s = S0 + (double)k * L;
+            if (end_s > built_end_s_) built_end_s_ = end_s;
+            double ahead_m = end_s - s;
+            if (ahead_m > max_ahead_m_) max_ahead_m_ = ahead_m;
         }
         finish_update(t0);
     }
@@ -651,6 +676,10 @@ public:
         d["last_integrate_ms"] = last_integrate_ms_;
         d["max_integrate_ms"] = max_integrate_ms_;
         d["initial_load_ms"] = initial_load_ms_;
+        d["first_built_end_s"] = initial_sync_end_s_;
+        d["first_built_ahead_m"] = initial_sync_end_s_ - start_s_;
+        d["built_end_s"] = built_end_s_;
+        d["max_ahead_m"] = max_ahead_m_;
         d["tile_info"] = tiles;
         return d;
     }
@@ -1053,6 +1082,11 @@ private:
         loaded_bytes_ = 0;
         peak_loaded_bytes_ = 0;
         initial_load_ms_ = 0.0;
+        sync_recorded_ = false;
+        initial_sync_end_s_ = 0.0;
+        built_end_s_ = 0.0;
+        max_ahead_m_ = 0.0;
+        start_s_ = 0.0;
         built_ = false;
         world_ = ow::World();
     }
@@ -1090,6 +1124,11 @@ private:
     double last_integrate_ms_ = 0.0;
     double max_integrate_ms_ = 0.0;
     double initial_load_ms_ = 0.0;
+    bool sync_recorded_ = false;
+    double initial_sync_end_s_ = 0.0;  // end of the part built at START DRIVING
+    double start_s_ = 0.0;
+    double built_end_s_ = 0.0;         // furthest contiguous built end reached
+    double max_ahead_m_ = 0.0;         // furthest built end ahead of the train
     String error_;
 };
 

@@ -175,6 +175,9 @@ void build_water_roads(Ctx& c) {
     if (c.tile_partition && (w_sc + w_half + 60.0 < c.tile_s0 || w_sc - w_half - 60.0 > c.tile_s1)) continue;
     // Way-level counts belong to the tile that owns the start of the way.
     bool count_way = !c.tile_partition || c.owned(c.count_s(c.line->project(LocalPoint{pts[0].x, pts[0].y}).s));
+    if (c.has_win && !(c.tile_partition && count_way)) {
+      if (hi.x < c.win_lo.x || lo.x > c.win_hi.x || hi.y < c.win_lo.y || lo.y > c.win_hi.y) continue;
+    }
     if (count_way) cnt.water_lines_osm++;
     // Resample every 4 m (positions are global: the same in every tile).
     std::vector<Sample> samples;
@@ -193,6 +196,7 @@ void build_water_roads(Ctx& c) {
     }
     samples.push_back(Sample{pts.back(), 0, 0, false});
     for (Sample& sp : samples) {
+      if (!c.in_win(sp.p)) continue;  // stays invalid, like a failed reach
       double s = 0, off = 0;
       if (!c.reach(sp.p, 0.0, &s, &off)) continue;
       sp.s = s;
@@ -252,6 +256,9 @@ void build_water_roads(Ctx& c) {
     if (c.tile_partition && (r_sc + r_half + 60.0 < c.tile_s0 || r_sc - r_half - 60.0 > c.tile_s1)) continue;
     // Way-level counts belong to the tile that owns the start of the way.
     bool count_way = !c.tile_partition || c.owned(c.count_s(c.line->project(LocalPoint{pts[0].x, pts[0].y}).s));
+    if (c.has_win && !(c.tile_partition && count_way)) {
+      if (hi.x < c.win_lo.x || lo.x > c.win_hi.x || hi.y < c.win_lo.y || lo.y > c.win_hi.y) continue;
+    }
     // Roads at level crossings are drawn by the lineside builder.
     bool at_crossing = false;
     for (const CrossingExclusion& ce : c.opt->crossing_exclusions) {
@@ -285,6 +292,7 @@ void build_water_roads(Ctx& c) {
     for (size_t i = 0; i < samples.size(); ++i) {
       if (i > 0) acc += len(samples[i].p - samples[i - 1].p);
       Sample& sp = samples[i];
+      if (!c.in_win(sp.p)) { sp.valid = false; continue; }
       double s = 0, off = 0;
       bool in = c.reach(sp.p, 0.0, &s, &off);
       if (!in) { sp.valid = false; continue; }

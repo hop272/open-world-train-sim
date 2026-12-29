@@ -203,5 +203,7 @@ std::string plain_map_error(const std::string &error);
 bool decode_dem(const uint8_t *tif, size_t len, const std::string &out_path, std::string &error);
 bool read_owdem_bounds(const std::string &path, Bbox &out);
 bool read_osm_bounds(const std::string &path, Bbox &out);
+// Join Overpass JSON part files into one reply (elements deduplicated by type:id).
+bool merge_osm_parts(const std::vector<std::string> &paths, const std::string &out_path, std::string &error);
 
 } // namespace owm

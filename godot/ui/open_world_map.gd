@@ -146,6 +146,9 @@ var _corridor_dem_i := 0
 var _corridor_dem_name := ""
 var _corridor_dem_path := ""
 var _corridor_area := ""
+var _corridor_chunks: Array = []
+var _corridor_chunk_i := 0
+var _corridor_part_paths: Array = []
 
 
 func _ready() -> void:
@@ -1025,11 +1028,11 @@ func _make_drive_point() -> Dictionary:
 		"limit_kmh": 160.0,
 		"opts": {
 			"back": 0.0,
-			"ahead": minf(float(_plan["length_m"]), 1200.0),
+			"ahead": float(_plan["length_m"]),
 			"route_lat": lats,
 			"route_lon": lons,
-			"stream_behind": 100.0,
-			"stream_ahead": 120.0,
+			"stream_behind": 1150.0,
+			"stream_ahead": 2000.0,
 			"stream_workers": 2,
 		},
 		"real": true,
@@ -1112,6 +1115,67 @@ func _find_cached_area(pts: PackedFloat64Array) -> Dictionary:
 	return {}
 
 
+# Approximate metres between two lat/lon points (short distances).
+func _approx_m(la0: float, lo0: float, la1: float, lo1: float) -> float:
+	var dy := (la1 - la0) * 111320.0
+	var dx := (lo1 - lo0) * 111320.0 * cos(deg_to_rad(0.5 * (la0 + la1)))
+	return sqrt(dx * dx + dy * dy)
+
+
+# Split the route polyline into ~2.5 km chunks, each with its own corridor
+# box (route points +- ~900 m). A long route is fetched as many small Overpass
+# queries and joined afterwards, so no single query covers the whole route.
+func _corridor_build_chunks(pts: PackedFloat64Array) -> Array:
+	var n := int(pts.size() / 2)
+	var chunks: Array = []
+	if n <= 0:
+		return chunks
+	var i := 0
+	while i < n:
+		var j := i
+		var dist := 0.0
+		var minlat := pts[i * 2]
+		var maxlat := minlat
+		var minlon := pts[i * 2 + 1]
+		var maxlon := minlon
+		while j < n - 1 and (j == i or dist < 2500.0):
+			var la0 := pts[j * 2]
+			var lo0 := pts[j * 2 + 1]
+			var la1 := pts[(j + 1) * 2]
+			var lo1 := pts[(j + 1) * 2 + 1]
+			dist += _approx_m(la0, lo0, la1, lo1)
+			minlat = minf(minlat, la1)
+			maxlat = maxf(maxlat, la1)
+			minlon = minf(minlon, lo1)
+			maxlon = maxf(maxlon, lo1)
+			j += 1
+		var mlat := 0.008
+		var mlon := 0.008 / maxf(0.25, cos(deg_to_rad(0.5 * (minlat + maxlat))))
+		chunks.append({"south": minlat - mlat, "west": minlon - mlon, "north": maxlat + mlat, "east": maxlon + mlon})
+		if j >= n - 1:
+			break
+		i = j
+	return chunks
+
+
+func _corridor_cache_dir() -> String:
+	var cache := OS.get_environment("OW_CACHE")
+	if cache == "":
+		cache = OS.get_environment("LINUX_TRAINSIM_OPENWORLD_DIR")
+	return cache
+
+
+func _corridor_part_path(idx: int) -> String:
+	return _corridor_cache_dir().path_join("part_%s_%03d.json" % [_corridor_area, idx])
+
+
+func _corridor_cleanup_parts() -> void:
+	for p in _corridor_part_paths:
+		if FileAccess.file_exists(str(p)):
+			DirAccess.remove_absolute(str(p))
+	_corridor_part_paths.clear()
+
+
 func _start_corridor_fetch(point: Dictionary, pts: PackedFloat64Array) -> void:
 	_corridor_busy = true
 	_corridor_plan = point
@@ -1125,22 +1189,33 @@ func _start_corridor_fetch(point: Dictionary, pts: PackedFloat64Array) -> void:
 		maxlat = maxf(maxlat, pts[i * 2])
 		minlon = minf(minlon, pts[i * 2 + 1])
 		maxlon = maxf(maxlon, pts[i * 2 + 1])
-	_corridor_bbox = {"south": minlat - 0.02, "west": minlon - 0.02, "north": maxlat + 0.02, "east": maxlon + 0.02}
+	var mlat := 0.012
+	var mlon := 0.012 / maxf(0.25, cos(deg_to_rad(0.5 * (minlat + maxlat))))
+	_corridor_bbox = {"south": minlat - mlat, "west": minlon - mlon, "north": maxlat + mlat, "east": maxlon + mlon}
 	_corridor_area = "map_%d_%d" % [int(round(float(point["lat"]) * 1000.0)), int(round(float(point["lon"]) * 1000.0))]
 	_corridor_area = _corridor_area.replace("-", "m")
 	_corridor_point["area"] = _corridor_area
+	_corridor_chunks = _corridor_build_chunks(pts)
+	if _corridor_chunks.is_empty():
+		# No route polyline: fall back to one box around the start point.
+		_corridor_chunks = [{"south": float(point["lat"]) - mlat, "west": float(point["lon"]) - mlon, "north": float(point["lat"]) + mlat, "east": float(point["lon"]) + mlon}]
+	_corridor_chunk_i = 0
+	_corridor_part_paths.clear()
 	_corridor_mirror = 0
 	_corridor_step = "osm"
-	_status = "Getting OpenStreetMap data for this route…"
 	queue_redraw()
 	_corridor_osm_request()
 
 
 func _corridor_osm_request() -> void:
 	if _corridor_mirror >= OVERPASS_MIRRORS.size():
+		_corridor_cleanup_parts()
 		_corridor_abort(_ow.plain_map_error("all mirrors failed"))
 		return
-	var q: String = _ow.corridor_query(float(_corridor_bbox["south"]), float(_corridor_bbox["west"]), float(_corridor_bbox["north"]), float(_corridor_bbox["east"]))
+	var bb: Dictionary = _corridor_chunks[_corridor_chunk_i]
+	_status = "Getting OpenStreetMap data for this route… (%d of %d)" % [_corridor_chunk_i + 1, _corridor_chunks.size()]
+	queue_redraw()
+	var q: String = _ow.corridor_query(float(bb["south"]), float(bb["west"]), float(bb["north"]), float(bb["east"]))
 	var body: String = "data=" + str(_ow.url_encode(q))
 	var url: String = OVERPASS_MIRRORS[_corridor_mirror]
 	_http_corridor.cancel_request()
@@ -1172,20 +1247,42 @@ func _on_corridor_done(result: int, code: int, _headers: PackedStringArray, body
 		else:
 			ok = true
 	if ok:
-		var cache := OS.get_environment("OW_CACHE")
-		if cache == "":
-			cache = OS.get_environment("LINUX_TRAINSIM_OPENWORLD_DIR")
-		var path := cache.path_join("osm_" + _corridor_area + ".json")
+		var path := _corridor_part_path(_corridor_chunk_i)
 		if not _write_file_text(path, txt):
+			_corridor_cleanup_parts()
 			_corridor_abort("Could not save OpenStreetMap data to " + path)
 			return
-		_corridor_start_dem()
+		_corridor_part_paths.append(path)
+		_corridor_chunk_i += 1
+		_corridor_mirror = 0
+		if _corridor_chunk_i < _corridor_chunks.size():
+			_corridor_osm_request()
+		else:
+			_corridor_merge_and_dem()
 	else:
 		_corridor_mirror += 1
 		if _corridor_mirror < OVERPASS_MIRRORS.size():
 			_corridor_osm_request()
 		else:
+			_corridor_cleanup_parts()
 			_corridor_abort(_ow.plain_map_error(errmsg))
+
+
+# Join the chunk replies into the one corridor file the world core reads, then
+# remove the chunk files.
+func _corridor_merge_and_dem() -> void:
+	_corridor_step = "merge"
+	_status = "Joining OpenStreetMap data for this route…"
+	queue_redraw()
+	await get_tree().process_frame
+	var path := _corridor_cache_dir().path_join("osm_" + _corridor_area + ".json")
+	var ok: bool = _ow.merge_osm_parts(PackedStringArray(_corridor_part_paths), path)
+	if not ok:
+		_corridor_cleanup_parts()
+		_corridor_abort("Could not join OpenStreetMap data: " + str(_ow.last_error()))
+		return
+	_corridor_cleanup_parts()
+	_corridor_start_dem()
 
 
 func _corridor_start_dem() -> void:
@@ -1246,6 +1343,11 @@ func _on_dem_done(result: int, code: int, _headers: PackedStringArray, body: Pac
 func _corridor_finish() -> void:
 	_corridor_busy = false
 	_corridor_step = ""
+	_status = "Building the world around the start…"
+	queue_redraw()
+	# Paint the loading state before the world core prepares the route.
+	await get_tree().process_frame
+	await get_tree().process_frame
 	_status = ""
 	_start_busy = false
 	emit_signal("start_requested", _corridor_point, _selected_train)
@@ -1253,6 +1355,7 @@ func _corridor_finish() -> void:
 
 
 func _corridor_abort(msg: String) -> void:
+	_corridor_cleanup_parts()
 	_corridor_busy = false
 	_corridor_step = ""
 	_start_busy = false

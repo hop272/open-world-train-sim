@@ -134,23 +134,64 @@ DrivenLine::DrivenLine(std::vector<LatLon> points, const Projection& proj, Heigh
     gy0_ = miny - gc_;
     gnx_ = std::max(1, (int)std::ceil((maxx - minx) / gc_) + 3);
     gny_ = std::max(1, (int)std::ceil((maxy - miny) / gc_) + 3);
-    ghint_.assign((size_t)gnx_ * gny_, 0);
-    for (int y = 0; y < gny_; ++y) {
-      for (int x = 0; x < gnx_; ++x) {
-        double qx = gx0_ + (x + 0.5) * gc_, qy = gy0_ + (y + 0.5) * gc_;
-        int bi = 0;
-        double bd = 1e30;
-        for (std::size_t i = 0; i + 1 < pts_.size(); ++i) {
-          double ax = pts_[i].x, ay = pts_[i].north, bx = pts_[i + 1].x, by = pts_[i + 1].north;
-          double dx = bx - ax, dy = by - ay;
-          double len2 = dx * dx + dy * dy;
-          double t = len2 > 1e-12 ? std::clamp(((qx - ax) * dx + (qy - ay) * dy) / len2, 0.0, 1.0) : 0.0;
-          double ddx = qx - (ax + dx * t), ddy = qy - (ay + dy * t);
-          double d2 = ddx * ddx + ddy * ddy;
-          if (d2 < bd) { bd = d2; bi = (int)i; }
+    const long long ncells = (long long)gnx_ * (long long)gny_;
+    if (ncells <= 12000000LL) {
+      // Fast hint grid (O(cells + segments), not cells x segments): seed the
+      // cells near the line with the truly nearest segment, then spread the
+      // hint over the rest of the box with a BFS so project() still starts
+      // near the line for any point in the bounding box.
+      ghint_.assign((size_t)ncells, 0);
+      std::vector<float> best((size_t)ncells, -1.0f);
+      const double seed_r = 0.75 * gc_;
+      for (std::size_t i = 0; i + 1 < pts_.size(); ++i) {
+        double ax = pts_[i].x, ay = pts_[i].north, bx = pts_[i + 1].x, by = pts_[i + 1].north;
+        int x0 = std::clamp((int)std::floor((std::min(ax, bx) - seed_r - gx0_) / gc_), 0, gnx_ - 1);
+        int x1 = std::clamp((int)std::floor((std::max(ax, bx) + seed_r - gx0_) / gc_), 0, gnx_ - 1);
+        int y0 = std::clamp((int)std::floor((std::min(ay, by) - seed_r - gy0_) / gc_), 0, gny_ - 1);
+        int y1 = std::clamp((int)std::floor((std::max(ay, by) + seed_r - gy0_) / gc_), 0, gny_ - 1);
+        double dx = bx - ax, dy = by - ay;
+        double len2 = dx * dx + dy * dy;
+        for (int cy = y0; cy <= y1; ++cy) {
+          for (int cx = x0; cx <= x1; ++cx) {
+            double qx = gx0_ + (cx + 0.5) * gc_, qy = gy0_ + (cy + 0.5) * gc_;
+            double t = len2 > 1e-12 ? std::clamp(((qx - ax) * dx + (qy - ay) * dy) / len2, 0.0, 1.0) : 0.0;
+            double ddx = qx - (ax + dx * t), ddy = qy - (ay + dy * t);
+            double d2 = ddx * ddx + ddy * ddy;
+            size_t ci = (size_t)cy * (size_t)gnx_ + (size_t)cx;
+            if (d2 <= seed_r * seed_r && (best[ci] < 0.0f || d2 < (double)best[ci])) {
+              best[ci] = (float)d2;
+              ghint_[ci] = (int)i;
+            }
+          }
         }
-        ghint_[(size_t)y * gnx_ + x] = bi;
       }
+      std::vector<int> queue;
+      queue.reserve((size_t)ncells);
+      for (size_t ci = 0; ci < (size_t)ncells; ++ci)
+        if (best[ci] >= 0.0f) queue.push_back((int)ci);
+      size_t head = 0;
+      while (head < queue.size()) {
+        int ci = queue[head++];
+        int h = ghint_[(size_t)ci];
+        int cx = ci % gnx_, cy = ci / gnx_;
+        auto try_push = [&](int nx, int ny) {
+          if (nx < 0 || ny < 0 || nx >= gnx_ || ny >= gny_) return;
+          size_t ni = (size_t)ny * (size_t)gnx_ + (size_t)nx;
+          if (best[ni] >= 0.0f) return;
+          best[ni] = 0.0f;
+          ghint_[ni] = h;
+          queue.push_back((int)ni);
+        };
+        try_push(cx - 1, cy);
+        try_push(cx + 1, cy);
+        try_push(cx, cy - 1);
+        try_push(cx, cy + 1);
+      }
+      if (queue.empty()) ghint_.assign((size_t)ncells, 0);
+    } else {
+      gnx_ = 0;
+      gny_ = 0;
+      ghint_.clear();
     }
   }
 }

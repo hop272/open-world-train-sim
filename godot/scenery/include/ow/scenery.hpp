@@ -89,6 +89,19 @@ struct SceneryData {
   std::vector<ItemFeature> items;
 };
 
+// Streamed tiles: per-feature route s ranges and the corridor electrification
+// flag, computed once from the full data so each tile can skip features that
+// cannot touch its window. Indexes align with the SceneryData lists; extra_rails
+// aligns with the extra rail list passed to build_scenery().
+struct SceneryIndex {
+  std::array<float, 2> none{0.0f, 0.0f};
+  std::vector<std::array<float, 2>> buildings, areas, water_lines, barriers, roads, rail_ways, trees, items,
+      extra_rails;
+  bool electrified = false;
+};
+void build_scenery_index(const SceneryData& data, const Projection& proj, const DrivenLine& line,
+                         const std::vector<ExtraRail>& extra_rails, SceneryIndex& out);
+
 // Parse the scenery layers from a cached Overpass reply (ways with geometry, nodes,
 // relations with member geometry). Missing layers give empty lists.
 void parse_scenery_layers(const std::string& json, SceneryData& out);
@@ -182,6 +195,6 @@ std::vector<RailSpan> find_rail_spans(const SceneryData& data, const Projection&
 SceneryScene build_scenery(const SceneryData& data, const Projection& proj, const DrivenLine& line,
                            HeightFn rail_top_at, HeightFn ground_at,
                            const std::vector<ExtraRail>& extra_rails, const std::vector<RailSpan>& spans,
-                           const SceneryOptions& opt = SceneryOptions());
+                           const SceneryOptions& opt = SceneryOptions(), const SceneryIndex* index = nullptr);
 
 }  // namespace ow

@@ -65,6 +65,10 @@ func _ready() -> void:
 	if look_dir != "":
 		await _run_look(look_dir)
 		return
+	var long_dir := OS.get_environment("OW_LONG_PROOF")
+	if long_dir != "":
+		await _run_long_route_proof(long_dir)
+		return
 	var map_dir := OS.get_environment("OW_MAP_SHOTS")
 	if map_dir != "":
 		await _run_map_proof(map_dir)
@@ -661,6 +665,281 @@ func _run_map_proof(dir: String) -> void:
 	print("[proof] map START DRIVING drive: throttle 5 for %.0f s: speed %.1f km/h, s %.1f -> %.1f m, driven %.1f m of built path %.0f m; map route %.0f m" % [t_drive, session.sim.speed_kmh(), s_start, session.sim.get_s_front(), session.sim.get_s_front() - s_start, path.length, map_route_len])
 	await _save(dir, "55_map_cab_after_drive.png")
 	print("[proof] done")
+	get_tree().quit(0)
+
+
+func _key_event(keycode: int, unicode: int = 0) -> void:
+	var ev := InputEventKey.new()
+	ev.keycode = keycode
+	ev.physical_keycode = keycode
+	ev.unicode = unicode
+	ev.pressed = true
+	Input.parse_input_event(ev)
+	await _frames(1)
+	var up := InputEventKey.new()
+	up.keycode = keycode
+	up.physical_keycode = keycode
+	up.unicode = unicode
+	up.pressed = false
+	Input.parse_input_event(up)
+	await _frames(1)
+
+
+# Live station search in the map screen: click the search field, clear it with
+# Backspace, type the name, Enter, wait for Nominatim, click the best result.
+func _long_search_pick(m, query: String) -> Dictionary:
+	var field_c: Vector2 = m._search_edit.position + m._search_edit.size * 0.5
+	await _click_at(field_c)
+	await _frames(2)
+	var cur := str(m._search_edit.text)
+	for i in range(cur.length() + 4):
+		await _key_event(KEY_BACKSPACE)
+	await _frames(1)
+	await _type_keys(query)
+	await _frames(3)
+	print("[long] search typed: '%s' field='%s'" % [str(m._search_query), str(m._search_edit.text)])
+	await _press_enter()
+	var t0 := Time.get_ticks_msec()
+	while m._search_loading or (m._search_results.is_empty() and m._search_error == ""):
+		if Time.get_ticks_msec() - t0 > 60000:
+			break
+		await get_tree().process_frame
+	await _frames(3)
+	print("[long] search '%s': results=%d error='%s' names=%s" % [query, m._search_results.size(), str(m._search_error), str(m._search_results.map(func(r): return "%s [%s] (%.5f,%.5f)" % [str(r.get("name", "")), str(r.get("kind", "")), float(r.get("lat", 0.0)), float(r.get("lon", 0.0))]))])
+	if m._search_results.is_empty():
+		return {}
+	var pick_i := 0
+	var ql := query.to_lower()
+	for i in range(m._search_results.size()):
+		var nm := str(m._search_results[i].get("name", "")).to_lower()
+		if nm == ql or nm.find(ql) >= 0:
+			pick_i = i
+			break
+	var chosen: Dictionary = m._search_results[pick_i]
+	var pos := _map_btn_center(m, "search_result", pick_i)
+	await _click_at(pos)
+	await _frames(3)
+	return chosen
+
+
+# Long route proof: empty cache, start and end picked in the map by live
+# search, the game fetches map and terrain itself, START DRIVING, then a
+# simulated drive that crosses out of the first built part into tiles built
+# while driving, all the way to the planned destination.
+func _run_long_route_proof(dir: String) -> void:
+	DirAccess.make_dir_recursive_absolute(dir)
+	_ensure_env()
+	_open_menu()
+	await _frames(3)
+	var route_env := OS.get_environment("OW_PROOF_ROUTE").strip_edges()
+	var start_q := "Inverness"
+	var end_q := "Nairn"
+	if route_env != "":
+		var rp := route_env.split("|")
+		start_q = rp[0].strip_edges()
+		if rp.size() >= 2:
+			end_q = rp[1].strip_edges()
+	var speedup := 3.0
+	var se := OS.get_environment("OW_PROOF_SPEEDUP").strip_edges()
+	if se != "":
+		speedup = maxf(0.5, float(se))
+	print("[long] route start='%s' end='%s' cache='%s' speedup=%.1f" % [start_q, end_q, OS.get_environment("OW_CACHE"), speedup])
+	var t_click := Time.get_ticks_msec()
+	# 1. Open the Open World map with a real click on the menu button.
+	var ow_pos := Vector2(-1.0, -1.0)
+	for b in menu._buttons:
+		if str(b["id"]) == "owmode":
+			var orr: Rect2 = b["rect"]
+			ow_pos = orr.position + orr.size * 0.5
+	await _click_at(ow_pos)
+	await _frames(6)
+	var m = map_screen
+	if m == null or not m.visible:
+		print("[long] FAILED: Open World Mode did not open the map screen")
+		get_tree().quit(1)
+		return
+	# Wait for the live rail tiles and the first map paint.
+	var tw := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - tw < 180000:
+		await get_tree().process_frame
+		if m._rail_error != "":
+			break
+		if m._loaded_tiles.size() > 0 and m._map_tex != null and not m._paint_busy and not m._paint_wanted and not m._rail_loading:
+			break
+	await _wait_map_idle(m, 15.0)
+	await _save(dir, "60_map_open.png")
+	var rc: Dictionary = m._ow.rail_counts()
+	print("[long] map open: tiles=%d rail_ways=%d rail_stations=%d rail_error='%s' t=%.1f s" % [m._loaded_tiles.size(), int(rc.get("ways", 0)), int(rc.get("stations", 0)), str(m._rail_error), (Time.get_ticks_msec() - t_click) / 1000.0])
+	if m._rail_error != "" or int(rc.get("ways", 0)) == 0:
+		print("[long] FAILED: the Open World map has no real rail data (error='%s')" % str(m._rail_error))
+		get_tree().quit(1)
+		return
+	# Pick the HST 43159 in the map's train list.
+	var hst_idx := -1
+	for i in range(m._trains.size()):
+		if str(m._trains[i].get("name", "")).findn("InterCity 125") >= 0:
+			hst_idx = i
+	if hst_idx >= 0:
+		await _click_at(_map_btn_center(m, "train", hst_idx))
+		await _frames(2)
+	print("[long] train: idx=%d selected=%d '%s'" % [hst_idx, int(m._selected_train), str(m._trains[int(m._selected_train)].get("name", "")) if m._selected_train < m._trains.size() else "?"])
+	# 2. Start station by live search.
+	var sres: Dictionary = await _long_search_pick(m, start_q)
+	if sres.is_empty():
+		print("[long] FAILED: search for start '%s' returned no results" % start_q)
+		get_tree().quit(1)
+		return
+	await _wait_map_idle(m, 10.0)
+	print("[long] start picked: '%s' -> start='%s'" % [str(sres.get("name", "")), str(m._start.get("name", ""))])
+	# 3. End station: Set end, then live search.
+	await _click_at(_map_btn_center(m, "set_end"))
+	await _frames(2)
+	var eres: Dictionary = await _long_search_pick(m, end_q)
+	if eres.is_empty():
+		print("[long] FAILED: search for end '%s' returned no results" % end_q)
+		get_tree().quit(1)
+		return
+	var pstate: String = await _wait_map_preview(m, 180000.0)
+	await _wait_map_idle(m, 15.0)
+	await _save(dir, "61_route_preview.png")
+	var plan: Dictionary = m._plan
+	var map_len: float = float(plan.get("length_m", 0.0))
+	print("[long] map route: state=%s start='%s' end='%s' len=%.0f m ways=%d stations=%s can_drive=%s points=%d error='%s'" % [pstate, str(m._start.get("name", "")), str(m._end.get("name", "")), map_len, int(plan.get("way_count", 0)), str(plan.get("stations", [])), str(plan.get("can_drive", false)), int(plan.get("points", PackedFloat64Array()).size() / 2), str(m._preview_error)])
+	if pstate != "ready" or map_len < 100.0:
+		print("[long] FAILED: route preview not ready (state=%s len=%.0f error='%s')" % [pstate, map_len, str(m._preview_error)])
+		get_tree().quit(1)
+		return
+	# 4. START DRIVING: the game fetches map + terrain, then builds the world.
+	var sd_pos := _map_btn_center(m, "start_driving")
+	var t_sd := Time.get_ticks_msec()
+	await _click_at(sd_pos)
+	var last_status := ""
+	var spin := 0
+	while session == null or world == null or path == null:
+		await get_tree().process_frame
+		spin += 1
+		var s_now := str(m._status)
+		if s_now != last_status:
+			last_status = s_now
+			print("[long] loading status after %.1f s: '%s'" % [(Time.get_ticks_msec() - t_sd) / 1000.0, s_now])
+		if not m._start_busy and not m._corridor_busy and session == null and s_now != "" and spin > 30:
+			print("[long] FAILED: START DRIVING failed: %s" % s_now)
+			get_tree().quit(1)
+			return
+		if Time.get_ticks_msec() - t_sd > 1500000:
+			print("[long] FAILED: START DRIVING timed out (status='%s')" % s_now)
+			get_tree().quit(1)
+			return
+	var t_driving_ms := Time.get_ticks_msec() - t_sd
+	var st0: Dictionary = world.stream_stats()
+	print("[long] START DRIVING: t_to_driving_s=%.1f map_route_m=%.0f path_len_m=%.0f route_first_s=%.0f route_last_s=%.0f tiles=%d tile_len=%.0f first_built_end_s=%.0f first_built_ahead_m=%.0f window_behind=%.0f window_ahead=%.0f workers=%d" % [
+		t_driving_ms / 1000.0, map_len, path.length, float(world.route_first_s()), float(world.route_last_s()),
+		int(world.tile_count()), float(world.tile_len()), float(st0.get("first_built_end_s", 0.0)), float(st0.get("first_built_ahead_m", 0.0)),
+		float(st0.get("behind", 0.0)), float(st0.get("ahead", 0.0)), int(st0.get("worker_threads", 0))])
+	print("[long] after START: loaded=%s queued=%s loaded_mb=%.1f rss_mb=%.0f initial_load_ms=%.1f" % [str(st0.get("tiles_loaded", [])), str(st0.get("tiles_queued", [])), float(st0.get("loaded_mb", 0.0)), float(st0.get("rss_mb", 0.0)), float(st0.get("initial_load_ms", 0.0))])
+	# 5. Drive: cab view, HST at full throttle, simulated 30 Hz steps paced at speedup x real time.
+	_freeze()
+	session.set_camera_mode("cab")
+	session.reset_look()
+	session.sim.set_reverser(0)
+	session.sim.set_brake(0)
+	session.sim.set_throttle(7)
+	session.refresh_view()
+	await _save(dir, "62_cab_start.png")
+	var first_s := float(world.route_first_s())
+	var dest_s: float = first_s + float(path.length)
+	var first_end_s := float(st0.get("first_built_end_s", 0.0))
+	var drive_start_s: float = session.sim.get_s_front() + first_s
+	var DT := 1.0 / 30.0
+	var frames := 0
+	var sim_time := 0.0
+	var rss_max := 0.0
+	var loaded_ahead_max := 0.0
+	var built_ahead_events := 0
+	var seen_built := {}
+	for e in st0.get("tile_info", []):
+		var sname0 := str(e.get("state", ""))
+		if sname0 == "loaded" or sname0 == "ready" or sname0 == "integrating" or sname0 == "building":
+			seen_built[int(e.get("index", -1))] = true
+	var beyond_done := false
+	var near_end_done := false
+	var next_poll_s := first_s
+	var next_log_s := first_s + 500.0
+	var stop_reason := "frame cap"
+	var wall0 := Time.get_ticks_msec()
+	while frames < 40000:
+		var sf: float = session.sim.get_s_front()
+		var smp: Dictionary = path.sample(sf)
+		session.sim.step(DT, float(smp["grade"]), path.speed_limit_for(sf, session.sim.consist_length()))
+		if session.sim.get_s_front() > path.length:
+			session.sim.set_s_front(path.length)
+			session.sim.set_speed_mps(0.0)
+		var s_world: float = session.sim.get_s_front() + first_s
+		world.update_stream(s_world, false)
+		session._place()
+		session._update_camera()
+		frames += 1
+		sim_time += DT
+		# Pace the simulated drive so worker tiles keep ahead as in real play.
+		var want_ms := sim_time * 1000.0 / speedup
+		var got_ms := float(Time.get_ticks_msec() - wall0)
+		if want_ms > got_ms:
+			OS.delay_msec(int(minf(want_ms - got_ms, 25.0)))
+		# Streaming poll: log tiles built ahead while the train moves.
+		if s_world >= next_poll_s:
+			next_poll_s = s_world + 40.0
+			var ls: Dictionary = world.stream_stats()
+			if float(ls.get("rss_mb", 0.0)) > rss_max:
+				rss_max = float(ls.get("rss_mb", 0.0))
+			var cur_k: int = int(world.tile_of_s(s_world))
+			var loaded_ahead := 0.0
+			for e in ls.get("tile_info", []):
+				var k := int(e.get("index", -1))
+				var sname := str(e.get("state", ""))
+				if sname == "loaded" or sname == "ready" or sname == "building" or sname == "integrating":
+					if not seen_built.has(k):
+						seen_built[k] = true
+						if k > cur_k and float(e.get("s1", 0.0)) > s_world + 20.0:
+							built_ahead_events += 1
+							print("[long] built ahead during drive: tile %d [%.0f..%.0f] is %s while train at s=%.0f m (ahead %.0f m) sim=%.0f s" % [k, float(e["s0"]), float(e["s1"]), sname, s_world, float(e["s1"]) - s_world, sim_time])
+				if sname == "loaded" and float(e.get("s1", 0.0)) > s_world:
+					loaded_ahead = maxf(loaded_ahead, float(e["s1"]) - s_world)
+			if loaded_ahead > loaded_ahead_max:
+				loaded_ahead_max = loaded_ahead
+			if s_world >= next_log_s:
+				next_log_s = s_world + 500.0
+				print("[long] drive s=%.0f/%.0f speed_kmh=%.0f tiles_loaded=%d queued=%d loaded_mb=%.1f rss_mb=%.0f built_ahead_m=%.0f max_ahead_m=%.0f builds=%d unloads=%d sim=%.0f s" % [
+					s_world, dest_s, session.sim.speed_kmh(), int(ls.get("loaded_count", 0)), int(ls.get("queued_count", 0)),
+					float(ls.get("loaded_mb", 0.0)), float(ls.get("rss_mb", 0.0)), loaded_ahead, float(ls.get("max_ahead_m", 0.0)),
+					int(ls.get("tiles_built_total", 0)), int(ls.get("tiles_unloaded_total", 0)), sim_time])
+		# Frame: beyond the end of the first built part.
+		if not beyond_done and s_world > first_end_s + 25.0:
+			beyond_done = true
+			var bs: Dictionary = world.stream_stats()
+			print("[long] frame beyond first built part: s=%.0f m (first built end %.0f m, +25 m into tiles built while driving) built_ahead_current=%.0f max_ahead_m=%.0f" % [s_world, first_end_s, float(bs.get("built_end_s", 0.0)) - s_world, float(bs.get("max_ahead_m", 0.0))])
+			await _save(dir, "63_cab_beyond_first_built.png")
+		# Frame: near the destination.
+		if not near_end_done and s_world >= dest_s - 160.0:
+			near_end_done = true
+			var ns: Dictionary = world.stream_stats()
+			print("[long] frame near destination: s=%.0f m of %.0f m (%.0f m to go) loaded=%s built_end_s=%.0f" % [s_world, dest_s, dest_s - s_world, str(ns.get("tiles_loaded", [])), float(ns.get("built_end_s", 0.0))])
+			await _save(dir, "64_cab_near_destination.png")
+		if s_world >= dest_s - 6.0 or (near_end_done and session.sim.speed_kmh() < 1.0 and s_world > dest_s - 60.0):
+			stop_reason = "destination"
+			break
+	var fin: Dictionary = world.stream_stats()
+	if float(fin.get("rss_mb", 0.0)) > rss_max:
+		rss_max = float(fin.get("rss_mb", 0.0))
+	var s_end: float = session.sim.get_s_front() + first_s
+	print("[long] SUMMARY planned_route_m=%.0f built_path_m=%.0f max_ahead_m=%.0f built_end_s=%.0f first_built_end_s=%.0f first_built_ahead_m=%.0f loaded_ahead_max_m=%.0f distance_driven_m=%.0f s_end=%.0f dest_s=%.0f stop=%s sim_time_s=%.0f wall_s=%.0f frames=%d speed_kmh=%.1f built_ahead_events=%d" % [
+		map_len, path.length, float(fin.get("max_ahead_m", 0.0)), float(fin.get("built_end_s", 0.0)), first_end_s,
+		float(st0.get("first_built_ahead_m", 0.0)), loaded_ahead_max, s_end - drive_start_s, s_end, dest_s, stop_reason,
+		sim_time, (Time.get_ticks_msec() - wall0) / 1000.0, frames, session.sim.speed_kmh(), built_ahead_events])
+	print("[long] MEMORY peak_loaded_mb=%.1f rss_mb_max=%.0f rss_mb_end=%.0f loaded_mb_end=%.1f" % [
+		float(fin.get("peak_loaded_mb", 0.0)), rss_max, float(fin.get("rss_mb", 0.0)), float(fin.get("loaded_mb", 0.0))])
+	print("[long] TIMES t_to_driving_s=%.1f" % (t_driving_ms / 1000.0))
+	print("[long] TILES built_total=%d unloaded_total=%d loaded_end=%s" % [int(fin.get("tiles_built_total", 0)), int(fin.get("tiles_unloaded_total", 0)), str(fin.get("tiles_loaded", []))])
+	print("[long] done")
 	get_tree().quit(0)
 
 

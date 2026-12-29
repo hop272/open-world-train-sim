@@ -467,8 +467,12 @@ bool build(const Input &in, Output &out) {
         out.error = "driven line is empty";
         return false;
     }
+    const bool tm_on = std::getenv("OW_TIMING") != nullptr;
+    const auto now_ms = []() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+    const double t_b0 = now_ms();
     ow::Projection proj({in.origin_lat, in.origin_lon});
     ow::CorridorData data = parse_corridor(in.osm_json, ow::Bbox(in.south, in.west, in.north, in.east));
+    const double t_b1 = now_ms();
     if (data.rail_ways.empty() && data.roads.empty() && data.platforms.empty()) {
         out.error = "cached OSM data has no rail ways, roads or platforms";
         return false;
@@ -504,6 +508,7 @@ bool build(const Input &in, Output &out) {
     };
 
     ow::DrivenLine line(ll, proj, rail_top_at);
+    const double t_b2 = now_ms();
     ow::LinesideOptions opt;
     std::vector<ow::ExtraRail> extra;
     extra.reserve(in.rails.size());
@@ -516,6 +521,9 @@ bool build(const Input &in, Output &out) {
         extra.push_back(std::move(er));
     }
     ow::LinesideScene sc = ow::build_lineside(data, proj, line, rail_top_at, ground_at, opt, extra);
+    if (tm_on)
+        std::fprintf(stderr, "[ow_timing] ls_build: parse=%.0f line=%.0f build=%.0f ms (osm=%zu MB)\n", t_b1 - t_b0, t_b2 - t_b1,
+                     now_ms() - t_b2, in.osm_json.size() / 1048576);
 
     // Lineside results the scenery needs: the level crossing centres (the lineside
     // builder already draws their roads, ramps and decks) and the platform footprints
@@ -670,6 +678,8 @@ struct SceneryState {
     std::vector<ow::ExtraRail> extra;
     std::vector<ow::RailSpan> spans;
     ow::SceneryOptions base;
+    ow::SceneryIndex index;
+    bool has_index = false;
 };
 
 SceneryState *scenery_open(const Input &in) {
@@ -714,6 +724,10 @@ SceneryState *scenery_open(const Input &in) {
         }
         st->base.platforms.push_back(sp);
     }
+    // One-time per-feature route s ranges so each streamed tile builds only its
+    // own stretch of scenery.
+    ow::build_scenery_index(st->sd, *st->proj, *st->line, st->extra, st->index);
+    st->has_index = true;
     return st.release();
 }
 
@@ -727,7 +741,8 @@ bool scenery_window(SceneryState *st, double tile_s0, double tile_s1, double t_m
     so.tile_s0 = tile_s0;
     so.tile_s1 = tile_s1;
     if (t_max > 0.0) so.t_max = t_max;
-    ow::SceneryScene ss = ow::build_scenery(st->sd, *st->proj, *st->line, st->rail_top_at, st->ground_at, st->extra, st->spans, so);
+    ow::SceneryScene ss = ow::build_scenery(st->sd, *st->proj, *st->line, st->rail_top_at, st->ground_at, st->extra, st->spans, so,
+                                             st->has_index ? &st->index : nullptr);
     fill_scenery_output(ss, out);
     return true;
 }

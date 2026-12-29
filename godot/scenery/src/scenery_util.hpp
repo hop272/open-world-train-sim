@@ -199,6 +199,16 @@ struct Ctx {
   // Streamed tiles: this tile owns DrivenLine s in [tile_s0, tile_s1).
   bool tile_partition = false;
   double tile_s0 = 0.0, tile_s1 = 1e12;
+  // Local-plane box around the tile window's corridor (line span +- t_max + 40 m).
+  // Features and scatter cells outside it cannot be owned or seen by this tile.
+  bool has_win = false;
+  V2 win_lo{0, 0}, win_hi{0, 0};
+  bool in_win(V2 p, double margin = 0.0) const {
+    return !has_win || (p.x >= win_lo.x - margin && p.x <= win_hi.x + margin && p.y >= win_lo.y - margin &&
+                        p.y <= win_hi.y + margin);
+  }
+  // -1 = detect from data, 0 = not electrified, 1 = electrified (from SceneryIndex).
+  int electrified_override = -1;
   bool owned(double s) const { return !tile_partition || (s >= tile_s0 && s < tile_s1); }
   // Reference s of a way or area for the per-corridor counts, clamped inside the
   // corridor so exactly one tile counts it.

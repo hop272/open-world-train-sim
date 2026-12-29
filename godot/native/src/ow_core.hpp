@@ -4,6 +4,8 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -177,6 +179,11 @@ public:
     Impl *impl_ = nullptr;
     struct StreamData;
     StreamData *stream_ = nullptr;
+
+    // Lazy whole-corridor totals: build_tile_geom() adds each tile's numbers
+    // once, under this lock, as the tiles are built while the train drives.
+    mutable std::shared_ptr<std::mutex> acc_mu_ = std::make_shared<std::mutex>();
+    mutable std::vector<char> tile_counted_;
 };
 
 } // namespace ow

@@ -21,6 +21,7 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <thread>
 #include <unordered_map>
 
 namespace ow {
@@ -142,8 +143,35 @@ struct World::Impl {
     std::vector<Track> tracks;
     std::vector<V2> route_pts; // uniform spacing kRouteStep, s = s0 + i*step
     double route_s0 = 0, route_step = 5.0;
+    bool planned_route = false; // route follows a map polyline from start to end
+    double route_end_s = 0.0;   // world s of the route end
     std::vector<double> R; // smoothed rail level per route sample index (same spacing)
     double r_s0 = 0, r_step = 5.0;
+
+    // Spatial hash of the route vertices for fast s_of_point() on long routes.
+    bool rg_built = false;
+    double rg_cell = 64.0, rg_x0 = 0.0, rg_z0 = 0.0;
+    double rg_minx = 0.0, rg_maxx = 0.0, rg_minz = 0.0, rg_maxz = 0.0;
+    std::unordered_map<long long, std::vector<int>> rg_cells;
+    void build_route_grid() {
+        rg_built = false;
+        rg_cells.clear();
+        if (route_pts.size() < 2) return;
+        double minx = route_pts[0].x, maxx = route_pts[0].x, minz = route_pts[0].z, maxz = route_pts[0].z;
+        for (const V2 &p : route_pts) {
+            minx = std::min(minx, p.x); maxx = std::max(maxx, p.x);
+            minz = std::min(minz, p.z); maxz = std::max(maxz, p.z);
+        }
+        rg_minx = minx; rg_maxx = maxx; rg_minz = minz; rg_maxz = maxz;
+        rg_x0 = minx - rg_cell;
+        rg_z0 = minz - rg_cell;
+        for (int i = 0; i < (int)route_pts.size(); ++i) {
+            long long ix = (long long)std::floor((route_pts[i].x - rg_x0) / rg_cell);
+            long long iz = (long long)std::floor((route_pts[i].z - rg_z0) / rg_cell);
+            rg_cells[(ix << 32) ^ (iz & 0xffffffffLL)].push_back(i);
+        }
+        rg_built = true;
+    }
 
     // ground grid in corridor coordinates
     int ns = 0, nt = 0;
@@ -201,10 +229,36 @@ struct World::Impl {
         if (route_pts.empty()) return 0;
         int best = 0;
         double bd = 1e30;
-        for (size_t i = 0; i < route_pts.size(); ++i) {
-            double dx = route_pts[i].x - p.x, dz = route_pts[i].z - p.z;
-            double d = dx * dx + dz * dz;
-            if (d < bd) { bd = d; best = (int)i; }
+        if (rg_built) {
+            // Nearest route vertex by expanding rings on the route grid; the
+            // result is the same as the full scan (ties take the lower index).
+            long long cx = (long long)std::floor((p.x - rg_x0) / rg_cell);
+            long long cz = (long long)std::floor((p.z - rg_z0) / rg_cell);
+            auto proc = [&](long long ix, long long iz) {
+                auto it = rg_cells.find((ix << 32) ^ (iz & 0xffffffffLL));
+                if (it == rg_cells.end()) return;
+                for (int i : it->second) {
+                    double dx = route_pts[i].x - p.x, dz = route_pts[i].z - p.z;
+                    double d = dx * dx + dz * dz;
+                    if (d < bd || (d == bd && i < best)) { bd = d; best = i; }
+                }
+            };
+            for (int r = 0; r < 4000; ++r) {
+                if (r == 0) {
+                    proc(cx, cz);
+                } else {
+                    for (long long ix = cx - r; ix <= cx + r; ++ix) { proc(ix, cz - r); proc(ix, cz + r); }
+                    for (long long iz = cz - r + 1; iz <= cz + r - 1; ++iz) { proc(cx - r, iz); proc(cx + r, iz); }
+                }
+                double lim = (double)r * rg_cell;
+                if (bd < 1e29 && bd <= lim * lim) break;
+            }
+        } else {
+            for (size_t i = 0; i < route_pts.size(); ++i) {
+                double dx = route_pts[i].x - p.x, dz = route_pts[i].z - p.z;
+                double d = dx * dx + dz * dz;
+                if (d < bd) { bd = d; best = (int)i; }
+            }
         }
         double bs = route_s0 + best * route_step, bt = 0;
         V2 bdir{1, 0}, bpos = route_pts[best];
@@ -546,8 +600,11 @@ void World::build_route() {
         for (size_t i = 1; i < full.size(); ++i) cum[i] = cum[i - 1] + dist2(full[i - 1], full[i]);
         double total = cum.back();
         if (total < 1.0) { error = "planned route is too short"; return; }
+        // The planned route is the whole map route from start to destination.
+        // The world streams its tiles along it while the train drives; the
+        // ahead window is a streaming window, not a route limit.
+        I.planned_route = true;
         double s_lo = 0.0, s_hi = total;
-        if (cfg.ahead > 1.0 && cfg.ahead < s_hi) s_hi = cfg.ahead;
         I.route_s0 = s_lo;
         I.route_step = 5.0;
         I.route_pts.clear();
@@ -572,6 +629,8 @@ void World::build_route() {
             route.push_back(rp);
         }
         stats.route_len = s_hi;
+        I.route_end_s = s_hi;
+        I.build_route_grid();
         // Rail level profile: DEM along the route, smoothed, then grade limited to 2.5%.
         I.r_s0 = s_lo;
         I.r_step = I.route_step;
@@ -717,6 +776,9 @@ void World::build_route() {
         RoutePoint rp; rp.s = s; rp.p = {I.route_pts.back().x, I.route_pts.back().z};
         route.push_back(rp);
     }
+    I.planned_route = false;
+    I.route_end_s = s_hi;
+    I.build_route_grid();
     stats.route_len = std::max(0.0, s_hi);
 
     // Rail level profile: DEM along the route, smoothed, then grade limited to 2.5%.
@@ -826,91 +888,166 @@ struct Piece {
 };
 } // namespace
 
-static std::vector<Piece> clip_edge(const World::Impl &I, const RawEdge &re, double s_lo, double s_hi, double t_max) {
-    // densify to <= 4 m so clipping follows the real shape
-    std::vector<V2> pts;
-    for (size_t i = 0; i + 1 < re.pts.size(); ++i) {
-        V2 a = re.pts[i], b = re.pts[i + 1];
-        double L = dist2(a, b);
-        int n = std::max(1, (int)std::ceil(L / 4.0));
-        for (int k = 0; k < n; ++k) pts.push_back(a + (b - a) * (k / (double)n));
+// Liang-Barsky: clip segment a-b to an axis-aligned rectangle.
+static bool clip_seg_rect(V2 a, V2 b, double x0, double x1, double z0, double z1, V2 &oa, V2 &ob) {
+    double t0 = 0.0, t1 = 1.0;
+    double dx = b.x - a.x, dz = b.z - a.z;
+    const double p[4] = {-dx, dx, -dz, dz};
+    const double q[4] = {a.x - x0, x1 - a.x, a.z - z0, z1 - a.z};
+    for (int i = 0; i < 4; ++i) {
+        if (std::abs(p[i]) < 1e-12) {
+            if (q[i] < 0) return false;
+            continue;
+        }
+        double r = q[i] / p[i];
+        if (p[i] < 0) {
+            if (r > t1) return false;
+            if (r > t0) t0 = r;
+        } else {
+            if (r < t0) return false;
+            if (r < t1) t1 = r;
+        }
     }
-    pts.push_back(re.pts.back());
+    oa = a + (b - a) * t0;
+    ob = a + (b - a) * t1;
+    return true;
+}
+
+static std::vector<Piece> clip_edge(const World::Impl &I, const RawEdge &re, double s_lo, double s_hi, double t_max) {
+    std::vector<Piece> out;
+    if (re.pts.size() < 2) return out;
+    // Fast reject the parts of the way that are nowhere near the route before
+    // densifying: Overpass returns whole ways, so a rail way can run far past
+    // the fetched corridor.
+    const bool use_grid = I.rg_built;
+    const double margin = t_max + 12.0;
+    const double bx0 = I.rg_minx - margin, bx1 = I.rg_maxx + margin;
+    const double bz0 = I.rg_minz - margin, bz1 = I.rg_maxz + margin;
     auto inside = [&](V2 p) {
         double t = 0;
         double s = I.s_of_point(p, &t);
         return s >= s_lo && s <= s_hi && std::abs(t) <= t_max && p.x > -1e6;
     };
-    std::vector<Piece> out;
-    Piece cur;
-    bool open = false;
-    bool prev_in = inside(pts[0]);
-    bool any = false;
-    auto push_pt = [&](V2 p) { cur.pts.push_back(p); };
-    auto close = [&](bool reachedEnd) {
-        if (cur.pts.size() >= 2) {
-            Piece pc = cur;
-            if (cur.pts.back().x == re.pts.back().x && cur.pts.back().z == re.pts.back().z) pc.has_end = true;
-            (void)reachedEnd;
-            out.push_back(std::move(pc));
-        }
-        cur = Piece();
-        open = false;
-    };
-    if (prev_in) { push_pt(pts[0]); cur.has_start = true; open = true; any = true; }
-    for (size_t i = 0; i + 1 < pts.size(); ++i) {
-        V2 a = pts[i], b = pts[i + 1];
-        bool ina = prev_in, inb = inside(b);
-        if (ina && inb) {
-            push_pt(b);
-            any = true;
-        } else if (ina && !inb) {
-            // bisect crossing
-            double lo = 0, hi = 1;
-            for (int k = 0; k < 14; ++k) { double mid = (lo + hi) / 2; if (inside(a + (b - a) * mid)) lo = mid; else hi = mid; }
-            push_pt(a + (b - a) * lo);
-            close(false);
-            any = true;
-        } else if (!ina && inb) {
-            double lo = 0, hi = 1;
-            for (int k = 0; k < 14; ++k) { double mid = (lo + hi) / 2; if (!inside(a + (b - a) * mid)) lo = mid; else hi = mid; }
-            cur = Piece();
-            push_pt(a + (b - a) * hi);
-            push_pt(b);
-            open = true;
-            any = true;
-        } else {
-            // both outside: keep a short piece that crosses the corner region
-            bool mid_in = inside((a + b) * 0.5);
-            if (mid_in) {
-                double lo = 0, hi = 0.5;
-                for (int k = 0; k < 12; ++k) { double mid = (lo + hi) / 2; if (!inside(a + (b - a) * mid)) lo = mid; else hi = mid; }
-                V2 e1 = a + (b - a) * hi;
-                double lo2 = 0.5, hi2 = 1;
-                for (int k = 0; k < 12; ++k) { double mid = (lo2 + hi2) / 2; if (inside(a + (b - a) * mid)) lo2 = mid; else hi2 = mid; }
-                V2 e2 = a + (b - a) * lo2;
-                cur = Piece();
-                push_pt(e1); push_pt(e2);
-                close(false);
-                any = true;
+    // Split the raw way into runs of segments that touch the expanded route box.
+    std::vector<std::vector<V2>> runs;
+    bool open_run = false;
+    for (size_t i = 0; i + 1 < re.pts.size(); ++i) {
+        V2 a = re.pts[i], b = re.pts[i + 1];
+        if (use_grid) {
+            if (std::max(a.x, b.x) < bx0 || std::min(a.x, b.x) > bx1 || std::max(a.z, b.z) < bz0 ||
+                std::min(a.z, b.z) > bz1) {
+                open_run = false;
+                continue;
             }
         }
-        prev_in = inb;
+        V2 ca = a, cb = b;
+        if (use_grid && !clip_seg_rect(a, b, bx0, bx1, bz0, bz1, ca, cb)) {
+            open_run = false;
+            continue;
+        }
+        if (!open_run) {
+            runs.emplace_back();
+            runs.back().push_back(ca);
+            open_run = true;
+        } else {
+            V2 &last = runs.back().back();
+            if (dist2(last, ca) > 1e-6) runs.back().push_back(ca);
+        }
+        runs.back().push_back(cb);
+        if (!(cb.x == b.x && cb.z == b.z)) open_run = false; // clipped at the box edge
     }
-    if (open) close(true);
-    (void)any;
+    for (const std::vector<V2> &run : runs) {
+        // densify to <= 4 m so clipping follows the real shape
+        std::vector<V2> pts;
+        for (size_t i = 0; i + 1 < run.size(); ++i) {
+            V2 a = run[i], b = run[i + 1];
+            double L = dist2(a, b);
+            if (L < 1e-9) continue;
+            int n = std::max(1, (int)std::ceil(L / 4.0));
+            for (int k = 0; k < n; ++k) pts.push_back(a + (b - a) * (k / (double)n));
+        }
+        pts.push_back(run.back());
+        if (pts.size() < 2) continue;
+        const bool run_at_start = run.front().x == re.pts.front().x && run.front().z == re.pts.front().z;
+        const bool run_at_end = run.back().x == re.pts.back().x && run.back().z == re.pts.back().z;
+        Piece cur;
+        bool open = false;
+        bool prev_in = inside(pts[0]);
+        auto push_pt = [&](V2 p) { cur.pts.push_back(p); };
+        auto close = [&](bool reachedEnd) {
+            if (cur.pts.size() >= 2) {
+                Piece pc = cur;
+                if (cur.pts.back().x == re.pts.back().x && cur.pts.back().z == re.pts.back().z) pc.has_end = true;
+                (void)reachedEnd;
+                out.push_back(std::move(pc));
+            }
+            cur = Piece();
+            open = false;
+        };
+        if (prev_in) {
+            push_pt(pts[0]);
+            cur.has_start = run_at_start;
+            open = true;
+        }
+        for (size_t i = 0; i + 1 < pts.size(); ++i) {
+            V2 a = pts[i], b = pts[i + 1];
+            bool ina = prev_in, inb = inside(b);
+            if (ina && inb) {
+                push_pt(b);
+            } else if (ina && !inb) {
+                double lo = 0, hi = 1;
+                for (int k = 0; k < 14; ++k) { double mid = (lo + hi) / 2; if (inside(a + (b - a) * mid)) lo = mid; else hi = mid; }
+                push_pt(a + (b - a) * lo);
+                close(false);
+            } else if (!ina && inb) {
+                double lo = 0, hi = 1;
+                for (int k = 0; k < 14; ++k) { double mid = (lo + hi) / 2; if (!inside(a + (b - a) * mid)) lo = mid; else hi = mid; }
+                cur = Piece();
+                push_pt(a + (b - a) * hi);
+                push_pt(b);
+                open = true;
+            } else {
+                bool mid_in = inside((a + b) * 0.5);
+                if (mid_in) {
+                    double lo = 0, hi = 0.5;
+                    for (int k = 0; k < 12; ++k) { double mid = (lo + hi) / 2; if (!inside(a + (b - a) * mid)) lo = mid; else hi = mid; }
+                    V2 e1 = a + (b - a) * hi;
+                    double lo2 = 0.5, hi2 = 1;
+                    for (int k = 0; k < 12; ++k) { double mid = (lo2 + hi2) / 2; if (inside(a + (b - a) * mid)) lo2 = mid; else hi2 = mid; }
+                    V2 e2 = a + (b - a) * lo2;
+                    cur = Piece();
+                    push_pt(e1); push_pt(e2);
+                    close(false);
+                }
+            }
+            prev_in = inb;
+        }
+        if (open) {
+            if (!run_at_end) {
+                // run was clipped at the box edge; close it like a corridor exit
+                close(false);
+            } else {
+                close(true);
+            }
+        }
+    }
     return out;
 }
 
 // ---------------------------------------------------------------- prepare tracks
 
 static void prepare_tracks(World::Impl &I, const WorldConfig &cfg) {
+    const double tm0 = ow_now_ms();
+    double tm_clip = 0, tm_pts = 0, tm_y = 0;
     I.tracks.clear();
-    double s_lo = -cfg.back - 20.0, s_hi = cfg.ahead + 20.0;
+    double s_lo = I.planned_route ? (I.route_s0 - 20.0) : (-cfg.back - 20.0);
+    double s_hi = I.planned_route ? (I.route_end_s + 20.0) : (cfg.ahead + 20.0);
     for (int ei = 0; ei < (int)I.raw.size(); ++ei) {
         const RawEdge &re = I.raw[ei];
         if (re.tunnel) continue;  // bores are under the hill: the scenery bore carries the track
+        double c0 = ow_now_ms();
         std::vector<Piece> pieces = clip_edge(I, re, s_lo, s_hi, cfg.track_half);
+        tm_clip += ow_now_ms() - c0;
         for (Piece &pc : pieces) {
             if (pc.pts.size() < 2) continue;
             // resample to ~3 m
@@ -946,13 +1083,19 @@ static void prepare_tracks(World::Impl &I, const WorldConfig &cfg) {
             tr.length = tr.arc.back();
             if (tr.length < 0.8) continue;
             tr.y.resize(tr.pts.size());
+            double y0 = ow_now_ms();
             for (size_t i = 0; i < tr.pts.size(); ++i) {
                 double s = I.s_of_point(tr.pts[i]);
                 tr.y[i] = I.rail_level(s);
             }
+            tm_y += ow_now_ms() - y0;
             I.tracks.push_back(std::move(tr));
         }
     }
+    if (std::getenv("OW_TIMING"))
+        std::fprintf(stderr, "[ow_timing] prepare_tracks: raw=%d tracks=%d clip=%.0f y=%.0f total=%.0f ms\n", (int)I.raw.size(),
+                     (int)I.tracks.size(), tm_clip, tm_y, ow_now_ms() - tm0);
+    (void)tm_pts;
 }
 
 // ---------------------------------------------------------------- junctions
@@ -1213,7 +1356,8 @@ double World::ground_rule(double x, double z) const {
 // rows shared by two tiles (and their normals) are the same numbers.
 static void build_ground_field_impl(World::Impl &I, const WorldConfig &cfg, WorldStats &stats) {
     double cell = cfg.ground_cell;
-    double s0 = -cfg.back - 80.0, s1 = cfg.ahead + 30.0;
+    double s0 = I.planned_route ? (I.route_s0 - 80.0) : (-cfg.back - 80.0);
+    double s1 = I.planned_route ? (I.route_end_s + 30.0) : (cfg.ahead + 30.0);
     double fine_half = std::min(cfg.ground_fine_half, cfg.ground_half);
     I.g_s0 = s0; I.g_ds = cell;
     // s columns: uniform cell, plus two columns at every tunnel portal plane
@@ -1282,7 +1426,11 @@ static void build_ground_field_impl(World::Impl &I, const WorldConfig &cfg, Worl
             if (sp.kind == kind && s > sp.s0 + 1e-6 && s < sp.s1 - 1e-6) return &sp;
         return nullptr;
     };
-    for (int i = 0; i < I.ns; ++i) {
+    // Rows are independent (each row only sweeps along its own lateral profile),
+    // so long routes build the height field on several threads. Every row writes
+    // its own slice, so the numbers are the same as a single-threaded build.
+    auto process_row = [&](int i, double &lcut, double &lfill, std::vector<double> &row,
+                           std::vector<char> &flat, std::vector<double> &drow, std::vector<double> &frow) {
         double s = I.scols[i];
         V2 rp, dir, lat;
         I.route_frame(s, rp, dir, lat);
@@ -1319,10 +1467,10 @@ static void build_ground_field_impl(World::Impl &I, const WorldConfig &cfg, Worl
                 size_t id = (size_t)i * I.nt + j;
                 double nat = I.gn[id];
                 I.gh[id] = row[j];
-                cut_max = std::max(cut_max, nat - row[j]);
-                fill_max = std::max(fill_max, row[j] - nat);
+                lcut = std::max(lcut, nat - row[j]);
+                lfill = std::max(lfill, row[j] - nat);
             }
-            continue;
+            return;
         }
         bool any_flat = false;
         for (int j = 0; j < I.nt; ++j) {
@@ -1375,8 +1523,30 @@ static void build_ground_field_impl(World::Impl &I, const WorldConfig &cfg, Worl
             size_t id = (size_t)i * I.nt + j;
             double nat = I.gn[id];
             I.gh[id] = row[j];
-            cut_max = std::max(cut_max, nat - row[j]);
-            fill_max = std::max(fill_max, row[j] - nat);
+            lcut = std::max(lcut, nat - row[j]);
+            lfill = std::max(lfill, row[j] - nat);
+        }
+    };
+    unsigned hw = std::thread::hardware_concurrency();
+    int nth = (int)std::min(4u, std::max(1u, hw));
+    if (I.ns < 160) nth = 1;
+    if (nth <= 1) {
+        for (int i = 0; i < I.ns; ++i) process_row(i, cut_max, fill_max, row, flat, drow, frow);
+    } else {
+        std::vector<double> cts((size_t)nth, 0.0), fts((size_t)nth, 0.0);
+        std::vector<std::thread> threads;
+        for (int t = 0; t < nth; ++t) {
+            int a = (int)((long long)I.ns * t / nth), b = (int)((long long)I.ns * (t + 1) / nth);
+            threads.emplace_back([&, t, a, b]() {
+                std::vector<double> r2((size_t)I.nt), d2((size_t)I.nt), f2((size_t)I.nt);
+                std::vector<char> fl2((size_t)I.nt);
+                for (int i = a; i < b; ++i) process_row(i, cts[(size_t)t], fts[(size_t)t], r2, fl2, d2, f2);
+            });
+        }
+        for (std::thread &th : threads) th.join();
+        for (int t = 0; t < nth; ++t) {
+            cut_max = std::max(cut_max, cts[(size_t)t]);
+            fill_max = std::max(fill_max, fts[(size_t)t]);
         }
     }
     stats.cut_max = cut_max; stats.fill_max = fill_max;
@@ -1753,11 +1923,30 @@ void World::build_lineside() {
     in.osm_json = std::move(text);
     in.origin_lat = c.start_lat;
     in.origin_lon = c.start_lon;
-    double reach = std::max(c.ahead, c.back) + c.ground_half + 200.0;
-    in.south = c.start_lat - reach / I.mlat;
-    in.north = c.start_lat + reach / I.mlat;
-    in.west = c.start_lon - reach / I.mlon;
-    in.east = c.start_lon + reach / I.mlon;
+    if (I.planned_route && !I.route_pts.empty()) {
+        // Long planned route: take the corridor around the whole route, not a
+        // box around the start point.
+        double pad = c.ground_half + 200.0;
+        double minx = I.route_pts[0].x, maxx = I.route_pts[0].x;
+        double minz = I.route_pts[0].z, maxz = I.route_pts[0].z;
+        for (const V2 &p : I.route_pts) {
+            minx = std::min(minx, p.x); maxx = std::max(maxx, p.x);
+            minz = std::min(minz, p.z); maxz = std::max(maxz, p.z);
+        }
+        double la0 = 0, lo0 = 0, la1 = 0, lo1 = 0;
+        I.to_geo(minx, maxz, la0, lo0); // north-west corner
+        I.to_geo(maxx, minz, la1, lo1); // south-east corner
+        in.south = std::min(la0, la1) - pad / I.mlat;
+        in.north = std::max(la0, la1) + pad / I.mlat;
+        in.west = std::min(lo0, lo1) - pad / I.mlon;
+        in.east = std::max(lo0, lo1) + pad / I.mlon;
+    } else {
+        double reach = std::max(c.ahead, c.back) + c.ground_half + 200.0;
+        in.south = c.start_lat - reach / I.mlat;
+        in.north = c.start_lat + reach / I.mlat;
+        in.west = c.start_lon - reach / I.mlon;
+        in.east = c.start_lon + reach / I.mlon;
+    }
     for (size_t i = 0; i < I.route_pts.size() && i < I.R.size(); ++i) {
         double lat = 0, lon = 0;
         I.to_geo(I.route_pts[i].x, I.route_pts[i].z, lat, lon);
@@ -1818,7 +2007,9 @@ void World::build_lineside() {
     if (stream_) {
         in.cross_excl = out.scen_excl;
         in.platform_quads = out.scen_plat_quads;
+        const double sc0 = ow_now_ms();
         I.scenery = owx::scenery_open(in);
+        if (std::getenv("OW_TIMING")) std::fprintf(stderr, "[ow_timing] scenery_open: %.0f ms\n", ow_now_ms() - sc0);
         if (!I.scenery) scenery_note = "scenery state could not be opened";
     }
     road = std::move(out.road);
@@ -1927,9 +2118,27 @@ bool World::load_and_build(const WorldConfig &c) {
 
 // ---------------------------------------------------------------- streaming tiles
 
+// One sample along a track: position, tangent, rail-top height, route s and
+// arc length along the full track. Boundary samples are inserted where a
+// track crosses a tile boundary so both tiles use the same point.
+struct TSample {
+    V2 p;
+    V2 tan;
+    double y = 0, s = 0, arc = 0;
+};
+
 struct World::StreamData {
     // Per tile: road, ramp, deck, platform, safety, board, bridge, subway
     std::vector<std::array<owx::MeshData, 8>> lineside;
+    // Per-tile track/sleeper/steel/buffer parts, prepared once so a tile only
+    // builds the part of the corridor it owns (not the whole route).
+    struct TrackRun { int track; int a; int b; bool gf; bool gl; };
+    struct SleeperRun { int track; long long i0; int count; };
+    std::vector<std::vector<TSample>> track_samples;
+    std::vector<std::vector<TrackRun>> track_runs;
+    std::vector<std::vector<SleeperRun>> sleeper_runs;
+    std::vector<std::vector<int>> steel_by_tile, buffer_by_tile;
+    std::vector<int> board_tile;
 };
 
 int TileGeom::size_bytes() const {
@@ -1960,15 +2169,6 @@ static void prepare_track_samples(World::Impl &I) {
         }
     }
 }
-
-// One sample along a track: position, tangent, rail-top height, route s and
-// arc length along the full track. Boundary samples are inserted where a
-// track crosses a tile boundary so both tiles use the same point.
-struct TSample {
-    V2 p;
-    V2 tan;
-    double y = 0, s = 0, arc = 0;
-};
 
 static double track_s_at_arc(const Track &tr, double a, double *y_out, V2 *p_out, V2 *tan_out) {
     if (tr.pts.empty()) return 0;
@@ -2165,45 +2365,87 @@ static void emit_track_piece(const WorldConfig &cfg, const Track &tr, const std:
 // One tile's track geometry from the global tracks. Track runs are split at
 // exact tile boundary samples, sleepers keep their global arc spacing, and
 // steel/buffer boxes go to the tile that holds their centre.
-static void build_track_tile(const World::Impl &I, const WorldConfig &cfg, int k, TileGeom &out) {
-    std::vector<TSample> sm;
-    for (int ti0 = 0; ti0 < (int)I.tracks.size(); ++ti0) {
-        const Track &tr = I.tracks[ti0];
-        if (tr.pts.size() < 2) continue;
-        int ti = ti0 + 1;
-        double eps = 0.006 * (ti % 5);  // per-track ballast lift (same as build_track)
-        split_track_samples(I, tr, sm);
-        if (sm.size() < 2) continue;
-        // Runs of consecutive segments whose midpoint s lies in tile k.
-        size_t run_start = 0;
-        int run_tile = tile_of_s_impl(I, 0.5 * (sm[0].s + sm[1].s));
-        for (size_t i = 1; i < sm.size(); ++i) {
-            int seg_tile = (i + 1 < sm.size()) ? tile_of_s_impl(I, 0.5 * (sm[i].s + sm[i + 1].s)) : -999;
-            if (seg_tile != run_tile || i + 1 == sm.size()) {
-                if (run_tile == k) {
-                    bool gf = run_start == 0, gl = i == sm.size() - 1;
-                    emit_track_piece(cfg, tr, sm, run_start, i, gf, gl, ti, out.ballast, out.sleepers, out.rails);
-                }
-                run_start = i;
-                run_tile = seg_tile;
-            }
-        }
-        // Sleepers: global arc positions, each assigned by its own route s.
+static void build_track_tile(const World::Impl &I, const WorldConfig &cfg, const World::StreamData &S, int k, TileGeom &out) {
+    for (const auto &run : S.track_runs[(size_t)k]) {
+        const Track &tr = I.tracks[(size_t)run.track];
+        emit_track_piece(cfg, tr, S.track_samples[(size_t)run.track], (size_t)run.a, (size_t)run.b,
+                         run.gf, run.gl, run.track + 1, out.ballast, out.sleepers, out.rails);
+    }
+    for (const auto &sr : S.sleeper_runs[(size_t)k]) {
+        const Track &tr = I.tracks[(size_t)sr.track];
+        double eps = 0.006 * ((sr.track + 1) % 5);
         double start = tr.connector ? 2.0 : 0.3;
-        for (double a = start; a <= tr.length - 0.2; a += cfg.sleeper_spacing) {
+        for (int j = 0; j < sr.count; ++j) {
+            double a = start + (double)(sr.i0 + j) * cfg.sleeper_spacing;
             double y = 0; V2 p, tan;
-            double ss = track_s_at_arc(tr, a, &y, &p, &tan);
-            if (tile_of_s_impl(I, ss) != k) continue;
+            track_s_at_arc(tr, a, &y, &p, &tan);
             V2 l = perp2(tan);
             Vec3 c{p.x, y - cfg.rail_height - 0.08 + eps, p.z};
             add_box(out.sleepers, c, Vec3{l.x, 0, l.z}, Vec3{0, 1, 0}, Vec3{tan.x, 0, tan.z},
                     (float)(cfg.sleeper_len * 0.5), 0.08f, 0.13f, 1.0f);
         }
     }
-    for (const BoxItem &b : I.steel_boxes)
-        if (tile_of_s_impl(I, b.s) == k) add_box(out.steel, b.c, b.ax, b.ay, b.az, b.hx, b.hy, b.hz, 1.0f);
-    for (const BoxItem &b : I.buffer_boxes)
-        if (tile_of_s_impl(I, b.s) == k) add_box(out.buffers, b.c, b.ax, b.ay, b.az, b.hx, b.hy, b.hz, 1.0f);
+    for (int bi : S.steel_by_tile[(size_t)k]) {
+        const BoxItem &b = I.steel_boxes[(size_t)bi];
+        add_box(out.steel, b.c, b.ax, b.ay, b.az, b.hx, b.hy, b.hz, 1.0f);
+    }
+    for (int bi : S.buffer_by_tile[(size_t)k]) {
+        const BoxItem &b = I.buffer_boxes[(size_t)bi];
+        add_box(out.buffers, b.c, b.ax, b.ay, b.az, b.hx, b.hy, b.hz, 1.0f);
+    }
+}
+
+// One-time partition of the global track data into per-tile runs. Linear in the
+// route length, so a tile builds only its own stretch of track and sleepers.
+static void prepare_tile_partitions(World::Impl &I, World::StreamData &S, const WorldConfig &cfg) {
+    const int nt = I.tile_n;
+    S.track_samples.assign(I.tracks.size(), {});
+    S.track_runs.assign((size_t)std::max(nt, 0), {});
+    S.sleeper_runs.assign((size_t)std::max(nt, 0), {});
+    S.steel_by_tile.assign((size_t)std::max(nt, 0), {});
+    S.buffer_by_tile.assign((size_t)std::max(nt, 0), {});
+    for (int ti0 = 0; ti0 < (int)I.tracks.size(); ++ti0) {
+        const Track &tr = I.tracks[(size_t)ti0];
+        if (tr.pts.size() < 2) continue;
+        split_track_samples(I, tr, S.track_samples[(size_t)ti0]);
+        const std::vector<TSample> &smp = S.track_samples[(size_t)ti0];
+        if (smp.size() < 2) continue;
+        size_t run_start = 0;
+        int run_tile = tile_of_s_impl(I, 0.5 * (smp[0].s + smp[1].s));
+        for (size_t i = 1; i < smp.size(); ++i) {
+            int seg_tile = (i + 1 < smp.size()) ? tile_of_s_impl(I, 0.5 * (smp[i].s + smp[i + 1].s)) : -999;
+            if (seg_tile != run_tile || i + 1 == smp.size()) {
+                if (run_tile >= 0 && run_tile < nt)
+                    S.track_runs[(size_t)run_tile].push_back(
+                        {ti0, (int)run_start, (int)i, run_start == 0, i == smp.size() - 1});
+                run_start = i;
+                run_tile = seg_tile;
+            }
+        }
+        double start = tr.connector ? 2.0 : 0.3;
+        long long idx = 0, cur_i0 = 0;
+        int cur_tile = -1;
+        for (double a = start; a <= tr.length - 0.2; a += cfg.sleeper_spacing, ++idx) {
+            double ss = track_s_at_arc(tr, a, nullptr, nullptr, nullptr);
+            int tl = tile_of_s_impl(I, ss);
+            if (tl != cur_tile) {
+                if (cur_tile >= 0 && cur_tile < nt && idx > cur_i0)
+                    S.sleeper_runs[(size_t)cur_tile].push_back({ti0, cur_i0, (int)(idx - cur_i0)});
+                cur_tile = tl;
+                cur_i0 = idx;
+            }
+        }
+        if (cur_tile >= 0 && cur_tile < nt && idx > cur_i0)
+            S.sleeper_runs[(size_t)cur_tile].push_back({ti0, cur_i0, (int)(idx - cur_i0)});
+    }
+    for (int bi = 0; bi < (int)I.steel_boxes.size(); ++bi) {
+        int k = tile_of_s_impl(I, I.steel_boxes[(size_t)bi].s);
+        if (k >= 0 && k < nt) S.steel_by_tile[(size_t)k].push_back(bi);
+    }
+    for (int bi = 0; bi < (int)I.buffer_boxes.size(); ++bi) {
+        int k = tile_of_s_impl(I, I.buffer_boxes[(size_t)bi].s);
+        if (k >= 0 && k < nt) S.buffer_by_tile[(size_t)k].push_back(bi);
+    }
 }
 
 static void append_tri(owx::MeshData &dst, const owx::MeshData &src, uint32_t a, uint32_t b, uint32_t c) {
@@ -2276,8 +2518,23 @@ bool World::prepare_stream(const WorldConfig &c) {
             if (I.tile_cut[(size_t)k] < I.tile_cut[(size_t)k - 1]) I.tile_cut[(size_t)k] = I.tile_cut[(size_t)k - 1];
     }
     tm_mark("tiles", tm_tiles);
+    prepare_tile_partitions(*impl_, *stream_, cfg);
     build_lineside();
     tm_mark("lineside", tm_lineside);
+    // Per-tile board ownership once the station boards exist.
+    stream_->board_tile.resize(boards.size());
+    for (size_t bi = 0; bi < boards.size(); ++bi)
+        stream_->board_tile[bi] = tile_of_s_impl(*impl_, impl_->s_of_point({boards[bi].x, boards[bi].z}));
+    // Totals are summed lazily by build_tile_geom() as tiles are built.
+    s_mesh_tris = {};
+    scenery_tris = 0.0;
+    rail_bridges = rail_tunnels = tunnel_portals = 0;
+    s_signal_marks.clear();
+    s_building_marks.clear();
+    scenery_stats.clear();
+    stats.ground_verts = 0; stats.ballast_tris = 0; stats.sleeper_tris = 0; stats.rail_tris = 0;
+    stats.steel_tris = 0; stats.buffer_tris = 0; stats.ground_tris = 0; stats.track_tris = 0;
+    tile_counted_.assign((size_t)std::max(1, impl_->tile_n), 0);
     // Partition the lineside scene into tiles by triangle centroid route s.
     {
         Impl &I = *impl_;
@@ -2299,54 +2556,6 @@ bool World::prepare_stream(const WorldConfig &c) {
         for (owx::MeshData *m : {&road, &ramp, &deck, &platform, &safety, &board, &bridge, &subway}) *m = owx::MeshData();
     }
     tm_mark("partition", tm_part);
-    // Whole-corridor totals for stats(): sum the tile geometry once. The same
-    // loop sums the scenery counts, triangle counts and marks of every tile, so
-    // stats() and scenery_info() report the whole corridor while each tile
-    // builds its own scenery.
-    {
-        TileGeom tmp;
-        double gv = 0, bt = 0, st = 0, rt = 0, set = 0, bft = 0, gt = 0, tt = 0;
-        std::map<std::string, int> sc_stats;
-        std::array<int, 8> sc_tris{};
-        double sc_tot = 0.0;
-        int sc_bridges = 0, sc_tunnels = 0, sc_portals = 0;
-        std::vector<std::array<double, 3>> sc_smarks, sc_bmarks;
-        for (int k = 0; k < impl_->tile_n; ++k) {
-            build_tile_geom(k, tmp);
-            gv += (double)tmp.ground.vert_count();
-            bt += (double)tmp.ballast.tri_count();
-            st += (double)tmp.sleepers.tri_count();
-            rt += (double)tmp.rails.tri_count();
-            set += (double)tmp.steel.tri_count();
-            bft += (double)tmp.buffers.tri_count();
-            gt += (double)tmp.ground.tri_count() + (double)tmp.ground_shell.tri_count();
-            tt += (double)tmp.ballast.tri_count() + (double)tmp.sleepers.tri_count() + (double)tmp.rails.tri_count() +
-                  (double)tmp.steel.tri_count() + (double)tmp.buffers.tri_count();
-            const owx::MeshData *scm[8] = {&tmp.s_building, &tmp.s_signal, &tmp.s_tree, &tmp.s_bush,
-                                           &tmp.s_barrier, &tmp.s_water, &tmp.s_road, &tmp.s_structure};
-            for (int m = 0; m < 8; ++m) sc_tris[(size_t)m] += (int)scm[m]->tri_count();
-            sc_tot += tmp.scenery_tris;
-            sc_bridges += tmp.rail_bridges;
-            sc_tunnels += tmp.rail_tunnels;
-            sc_portals += tmp.tunnel_portals;
-            for (const auto &kv : tmp.scenery_stats) sc_stats[kv.first] += kv.second;
-            sc_smarks.insert(sc_smarks.end(), tmp.s_signal_marks.begin(), tmp.s_signal_marks.end());
-            sc_bmarks.insert(sc_bmarks.end(), tmp.s_building_marks.begin(), tmp.s_building_marks.end());
-        }
-        s_mesh_tris = sc_tris;
-        scenery_tris = sc_tot;
-        rail_bridges = sc_bridges;
-        rail_tunnels = sc_tunnels;
-        tunnel_portals = sc_portals;
-        s_signal_marks = std::move(sc_smarks);
-        s_building_marks = std::move(sc_bmarks);
-        scenery_stats.clear();
-        for (const auto &kv : sc_stats) scenery_stats.emplace_back(kv.first, kv.second);
-        stats.ground_verts = gv;
-        stats.ballast_tris = bt; stats.sleeper_tris = st; stats.rail_tris = rt;
-        stats.steel_tris = set; stats.buffer_tris = bft;
-        stats.ground_tris = gt; stats.track_tris = tt;
-    }
     tm_mark("totals", tm_totals);
     if (std::getenv("OW_TIMING"))
         std::fprintf(stderr, "[ow_timing] prepare total=%.0f ms: load=%.0f tracks=%.0f spans=%.0f ground=%.0f tile_grid=%.0f lineside=%.0f partition=%.0f totals=%.0f\n",
@@ -2376,7 +2585,7 @@ void World::build_tile_geom(int k, TileGeom &out) const {
     if (i0 < I.ns - 1 && i1 > i0)
         emit_ground_rows(I, c, i0, i1, k == 0, k == I.tile_n - 1, out.ground, out.ground_shell, nullptr);
     double tm_g = tm_on ? ow_now_ms() : 0.0;
-    build_track_tile(I, c, k, out);
+    build_track_tile(I, c, *stream_, k, out);
     double tm_t = tm_on ? ow_now_ms() : 0.0;
     owx::MeshData *dst[8] = {&out.road, &out.ramp, &out.deck, &out.platform, &out.safety, &out.board, &out.bridge, &out.subway};
     for (int m = 0; m < 8; ++m)
@@ -2407,9 +2616,48 @@ void World::build_tile_geom(int k, TileGeom &out) const {
             out.tunnel_portals = so.tunnel_portals;
         }
     }
-    for (int bi = 0; bi < (int)boards.size(); ++bi) {
-        double ss = I.s_of_point({boards[bi].x, boards[bi].z});
-        if (tile_of_s_impl(I, ss) == k) out.boards.push_back(bi);
+    if (stream_->board_tile.size() == boards.size()) {
+        for (int bi = 0; bi < (int)boards.size(); ++bi)
+            if (stream_->board_tile[(size_t)bi] == k) out.boards.push_back(bi);
+    } else {
+        for (int bi = 0; bi < (int)boards.size(); ++bi) {
+            double ss = I.s_of_point({boards[bi].x, boards[bi].z});
+            if (tile_of_s_impl(I, ss) == k) out.boards.push_back(bi);
+        }
+    }
+    // Whole-corridor totals: add this tile once, as it is built.
+    {
+        World *self = const_cast<World *>(this);
+        static std::mutex fallback_mu;
+        std::lock_guard<std::mutex> lk(acc_mu_ ? *acc_mu_ : fallback_mu);
+        if ((size_t)k < tile_counted_.size() && !tile_counted_[(size_t)k]) {
+            tile_counted_[(size_t)k] = 1;
+            self->stats.ground_verts += (double)out.ground.vert_count();
+            self->stats.ballast_tris += (double)out.ballast.tri_count();
+            self->stats.sleeper_tris += (double)out.sleepers.tri_count();
+            self->stats.rail_tris += (double)out.rails.tri_count();
+            self->stats.steel_tris += (double)out.steel.tri_count();
+            self->stats.buffer_tris += (double)out.buffers.tri_count();
+            self->stats.ground_tris += (double)out.ground.tri_count() + (double)out.ground_shell.tri_count();
+            self->stats.track_tris += (double)out.ballast.tri_count() + (double)out.sleepers.tri_count() +
+                                      (double)out.rails.tri_count() + (double)out.steel.tri_count() +
+                                      (double)out.buffers.tri_count();
+            const owx::MeshData *scm[8] = {&out.s_building, &out.s_signal, &out.s_tree, &out.s_bush,
+                                           &out.s_barrier, &out.s_water, &out.s_road, &out.s_structure};
+            for (int m = 0; m < 8; ++m) self->s_mesh_tris[(size_t)m] += (int)scm[m]->tri_count();
+            self->scenery_tris += out.scenery_tris;
+            self->rail_bridges += out.rail_bridges;
+            self->rail_tunnels += out.rail_tunnels;
+            self->tunnel_portals += out.tunnel_portals;
+            for (const auto &kv : out.scenery_stats) {
+                bool found = false;
+                for (auto &e : self->scenery_stats)
+                    if (e.first == kv.first) { e.second += kv.second; found = true; break; }
+                if (!found) self->scenery_stats.emplace_back(kv.first, kv.second);
+            }
+            self->s_signal_marks.insert(self->s_signal_marks.end(), out.s_signal_marks.begin(), out.s_signal_marks.end());
+            self->s_building_marks.insert(self->s_building_marks.end(), out.s_building_marks.begin(), out.s_building_marks.end());
+        }
     }
     if (tm_on) {
         double t_end = ow_now_ms();

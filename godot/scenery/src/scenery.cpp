@@ -449,14 +449,88 @@ std::vector<RailSpan> find_rail_spans(const SceneryData& data, const Projection&
   return out;
 }
 
+// ------------------------------------------------------------------ index
+
+static std::array<float, 2> s_range_of(const Projection& proj, const DrivenLine& line, const std::vector<LatLon>& pts) {
+  if (pts.empty()) return {0.0f, 0.0f};
+  double lo = 1e30, hi = -1e30;
+  for (const LatLon& ll : pts) {
+    double s = line.project(proj.to_local(ll)).s;
+    lo = std::min(lo, s);
+    hi = std::max(hi, s);
+  }
+  return {(float)lo, (float)hi};
+}
+static std::array<float, 2> s_range_one(const Projection& proj, const DrivenLine& line, LatLon ll) {
+  float s = (float)line.project(proj.to_local(ll)).s;
+  return {s, s};
+}
+
+void build_scenery_index(const SceneryData& data, const Projection& proj, const DrivenLine& line,
+                         const std::vector<ExtraRail>& extra_rails, SceneryIndex& out) {
+  out = SceneryIndex();
+  out.buildings.reserve(data.buildings.size());
+  for (const BuildingOutline& b : data.buildings) out.buildings.push_back(s_range_of(proj, line, b.outer));
+  out.areas.reserve(data.areas.size());
+  for (const AreaFeature& a : data.areas) out.areas.push_back(s_range_of(proj, line, a.outer));
+  out.water_lines.reserve(data.water_lines.size());
+  for (const LineFeature& l : data.water_lines) out.water_lines.push_back(s_range_of(proj, line, l.points));
+  out.barriers.reserve(data.barriers.size());
+  for (const LineFeature& l : data.barriers) out.barriers.push_back(s_range_of(proj, line, l.points));
+  out.roads.reserve(data.roads.size());
+  for (const LineFeature& l : data.roads) out.roads.push_back(s_range_of(proj, line, l.points));
+  out.rail_ways.reserve(data.rail_ways.size());
+  for (const LineFeature& l : data.rail_ways) out.rail_ways.push_back(s_range_of(proj, line, l.points));
+  out.trees.reserve(data.trees.size());
+  for (const TreeFeature& t : data.trees) out.trees.push_back(s_range_one(proj, line, t.pos));
+  out.items.reserve(data.items.size());
+  for (const ItemFeature& t : data.items) out.items.push_back(s_range_one(proj, line, t.pos));
+  out.extra_rails.reserve(extra_rails.size());
+  for (const ExtraRail& er : extra_rails) out.extra_rails.push_back(s_range_of(proj, line, er.points));
+  // Corridor electrification from the full rail list (every tile needs the same flag).
+  for (const LineFeature& lf : data.rail_ways) {
+    if (lf.kind != "railway:rail" && lf.kind != "railway:light_rail") continue;
+    std::string el = lf.tags.get("electrified");
+    if (el.empty() || el == "no") continue;
+    for (const LatLon& ll : lf.points) {
+      DrivenLine::Hit h = line.project(proj.to_local(ll));
+      if (h.dist < 20.0 && h.s >= 0.0 && h.s <= line.length()) {
+        out.electrified = true;
+        break;
+      }
+    }
+    if (out.electrified) break;
+  }
+}
+
 // ------------------------------------------------------------------ orchestrator
 
 SceneryScene build_scenery(const SceneryData& data, const Projection& proj, const DrivenLine& line,
                            HeightFn rail_top_at, HeightFn ground_at, const std::vector<ExtraRail>& extra_rails,
-                           const std::vector<RailSpan>& spans, const SceneryOptions& opt) {
+                           const std::vector<RailSpan>& spans, const SceneryOptions& opt, const SceneryIndex* index) {
   SceneryScene sc;
+  // Streamed tiles: keep only the features whose route s range can touch this
+  // tile window (>= 320 m pad). Everything outside is rejected by the builders
+  // anyway, so the tile sees exactly the same data for its own stretch.
+  SceneryData local;
+  if (opt.tile_partition && index) {
+    const double PAD = 320.0;
+    const double w0 = opt.tile_s0 - PAD, w1 = opt.tile_s1 + PAD;
+    auto keep = [&](const std::vector<std::array<float, 2>>& r, size_t i) {
+      if (i >= r.size()) return true;
+      return (double)r[i][1] >= w0 && (double)r[i][0] <= w1;
+    };
+    for (size_t i = 0; i < data.buildings.size(); ++i) if (keep(index->buildings, i)) local.buildings.push_back(data.buildings[i]);
+    for (size_t i = 0; i < data.areas.size(); ++i) if (keep(index->areas, i)) local.areas.push_back(data.areas[i]);
+    for (size_t i = 0; i < data.water_lines.size(); ++i) if (keep(index->water_lines, i)) local.water_lines.push_back(data.water_lines[i]);
+    for (size_t i = 0; i < data.barriers.size(); ++i) if (keep(index->barriers, i)) local.barriers.push_back(data.barriers[i]);
+    for (size_t i = 0; i < data.roads.size(); ++i) if (keep(index->roads, i)) local.roads.push_back(data.roads[i]);
+    for (size_t i = 0; i < data.rail_ways.size(); ++i) if (keep(index->rail_ways, i)) local.rail_ways.push_back(data.rail_ways[i]);
+    for (size_t i = 0; i < data.trees.size(); ++i) if (keep(index->trees, i)) local.trees.push_back(data.trees[i]);
+    for (size_t i = 0; i < data.items.size(); ++i) if (keep(index->items, i)) local.items.push_back(data.items[i]);
+  }
   Ctx c;
-  c.data = &data;
+  c.data = (opt.tile_partition && index) ? &local : &data;
   c.proj = &proj;
   c.line = &line;
   c.opt = &opt;
@@ -475,7 +549,28 @@ SceneryScene build_scenery(const SceneryData& data, const Projection& proj, cons
   c.tile_partition = opt.tile_partition;
   c.tile_s0 = opt.tile_s0;
   c.tile_s1 = opt.tile_s1;
+  if (opt.tile_partition && index) c.electrified_override = index->electrified ? 1 : 0;
   if (c.s_max <= c.s_min) return sc;
+  if (c.tile_partition) {
+    // Local-plane box around this tile's corridor stretch: samples along the
+    // driven line plus t_max + 40 m each side.
+    double a = std::max(c.s_min, std::max(0.0, c.tile_s0));
+    double b = std::min(c.s_max, std::min(c.tile_s1, line.length()));
+    if (b < a) b = a;
+    double x0 = 1e30, y0 = 1e30, x1 = -1e30, y1 = -1e30;
+    const double ds = 25.0;
+    for (double s = a;; s += ds) {
+      double ss = std::min(s, b);
+      V2 p = c.pos_right(ss, 0.0);
+      x0 = std::min(x0, p.x); x1 = std::max(x1, p.x);
+      y0 = std::min(y0, p.y); y1 = std::max(y1, p.y);
+      if (ss >= b) break;
+    }
+    double pad = c.t_max + 40.0;
+    c.win_lo = {x0 - pad, y0 - pad};
+    c.win_hi = {x1 + pad, y1 + pad};
+    c.has_win = true;
+  }
 
   // Tracks in the local plane: driven line + extra rails, all in the clearance grid.
   c.track_grid.cell = 24.0;
@@ -489,8 +584,13 @@ SceneryScene build_scenery(const SceneryData& data, const Projection& proj, cons
     for (const LocalPoint& lp : line.points()) dl.push_back({lp.x, lp.north});
     add_track(dl);
   }
-  for (const ExtraRail& er : extra_rails) {
+  for (size_t ei = 0; ei < extra_rails.size(); ++ei) {
+    const ExtraRail& er = extra_rails[ei];
     if (er.points.size() < 2) continue;
+    if (c.tile_partition && index && ei < index->extra_rails.size()) {
+      const std::array<float, 2>& r = index->extra_rails[ei];
+      if ((double)r[1] < opt.tile_s0 - 320.0 || (double)r[0] > opt.tile_s1 + 320.0) continue;
+    }
     std::vector<V2> pts;
     pts.reserve(er.points.size());
     for (const LatLon& ll : er.points) {
@@ -512,7 +612,7 @@ SceneryScene build_scenery(const SceneryData& data, const Projection& proj, cons
   // owned buildings are added again by build_buildings().
   if (c.tile_partition && opt.build_buildings) {
     const double margin = 220.0;
-    for (const BuildingOutline& b : data.buildings) {
+    for (const BuildingOutline& b : c.data->buildings) {
       if (b.outer.size() < 3) continue;
       std::vector<V2> poly;
       poly.reserve(b.outer.size());
