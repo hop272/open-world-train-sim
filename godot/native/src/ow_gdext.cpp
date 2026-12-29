@@ -588,6 +588,30 @@ public:
         d["count"] = n; d["worst_spread"] = w; d["x"] = x; d["z"] = z;
         return d;
     }
+    Dictionary curve_proof(double s0, double s1) const {
+        ow::World::CurveProofResult cp = world_.curve_proof(s0, s1);
+        Dictionary d;
+        d["max_angle_before"] = cp.max_angle_before;
+        d["max_angle_after"] = cp.max_angle_after;
+        d["mean_angle_after"] = cp.mean_angle_after;
+        d["max_route_track_gap"] = cp.max_route_track_gap;
+        d["max_span_s_error"] = cp.max_span_s_error;
+        d["bend_s"] = cp.bend_s;
+        d["tight_s"] = cp.tight_s;
+        d["window_max_before"] = cp.window_max_before;
+        d["window_max_after"] = cp.window_max_after;
+        d["joints"] = cp.joints;
+        Array bef, aft, tbef, taft;
+        for (double v : cp.before) bef.push_back(v);
+        for (double v : cp.after) aft.push_back(v);
+        for (double v : cp.tight_before) tbef.push_back(v);
+        for (double v : cp.tight_after) taft.push_back(v);
+        d["before"] = bef;
+        d["after"] = aft;
+        d["tight_before"] = tbef;
+        d["tight_after"] = taft;
+        return d;
+    }
     double route_length() const { return world_.stats.route_len; }
     double route_first_s() const { return world_.route.empty() ? 0.0 : world_.route.front().s; }
     double route_last_s() const { return world_.route.empty() ? 0.0 : world_.route.back().s; }
@@ -909,6 +933,7 @@ protected:
         ClassDB::bind_method(D_METHOD("natural_height", "x", "z"), &OWWorld::natural_height);
         ClassDB::bind_method(D_METHOD("ground_base", "x", "z"), &OWWorld::ground_base);
         ClassDB::bind_method(D_METHOD("pad_check"), &OWWorld::pad_check);
+        ClassDB::bind_method(D_METHOD("curve_proof", "s0", "s1"), &OWWorld::curve_proof);
         ClassDB::bind_method(D_METHOD("route_length"), &OWWorld::route_length);
         ClassDB::bind_method(D_METHOD("route_first_s"), &OWWorld::route_first_s);
         ClassDB::bind_method(D_METHOD("route_last_s"), &OWWorld::route_last_s);

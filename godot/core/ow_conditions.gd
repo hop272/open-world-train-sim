@@ -141,7 +141,7 @@ static func preset(name: String, wind_ms: float = NAN, visibility_m: float = NAN
 	var st := {}
 	match n:
 		"clear":
-			st = _state("Clear", 0, 0.03, 0.0, 0.0, 0.0, 12.0, 24000.0, 60.0, 2.0, 240.0)
+			st = _state("Clear", 0, 0.03, 0.0, 0.0, 0.0, 12.0, 40000.0, 60.0, 2.0, 240.0)
 		"partly cloudy", "partly-cloudy", "partly_cloudy":
 			st = _state("Cloud", 2, 0.42, 0.0, 0.0, 0.0, 13.0, 23000.0, 65.0, 3.0, 230.0)
 		"cloudy", "overcast", "cloud":

@@ -366,11 +366,11 @@ static func state(hour: float, weather = null) -> Dictionary:
 	var sun_energy: float = 0.04 + 2.05 * smoothstep(-0.05, 0.35, s)
 	var fog_col: Color = hor.lerp(zen, 0.30)
 	var morning: float = exp(-pow((hour - 7.0) / 1.6, 2.0)) + 0.55 * exp(-pow((hour - 19.0) / 1.8, 2.0))
-	var fog_density: float = 0.00022 + 0.00055 * morning + 0.0002 * (1.0 - day)
-	var ambient_col: Color = (hor.lerp(zen, 0.25) as Color).lerp(Color(0.60, 0.64, 0.70), 0.55)
-	var ambient_energy: float = lerpf(0.35, 1.05, day)
-	var fill_energy: float = lerpf(0.10, 0.28, day)
-	var exposure: float = lerpf(1.45, 0.92, day)
+	var fog_density: float = 0.00004 + 0.00008 * morning + 0.00004 * (1.0 - day)
+	var ambient_col: Color = (hor.lerp(zen, 0.25) as Color).lerp(Color(0.60, 0.64, 0.70), 0.35)
+	var ambient_energy: float = lerpf(0.22, 0.55, day)
+	var fill_energy: float = lerpf(0.04, 0.14, day)
+	var exposure: float = lerpf(1.25, 0.82, day)
 	var cloud_cover := 0.40
 	if weather is Dictionary and not (weather as Dictionary).is_empty():
 		var w: Dictionary = weather
@@ -406,14 +406,14 @@ static func state(hour: float, weather = null) -> Dictionary:
 		var cloud_tint: float = clampf(overcast * 0.62 + rain * 0.22 + fog * 0.35 + snow * 0.35, 0.0, 0.9)
 		sun_col = sun_col.lerp(grey, cloud_tint)
 		sun_energy *= light
-		var vis: float = clampf(float(w.get("visibility_m", 24000.0)), 40.0, 40000.0)
-		var vis_density: float = 1.75 / vis
+		var vis: float = clampf(float(w.get("visibility_m", 40000.0)), 40.0, 40000.0)
+		var vis_density: float = 1.55 / vis
 		fog_density = maxf(fog_density, vis_density) * (1.0 + 0.25 * rain + 0.15 * snow)
-		fog_col = hor.lerp(Color(0.82, 0.85, 0.88) * maxf(day_sky_scale, 0.13), fog * 0.55 + snow * 0.25)
-		ambient_col = ambient_col.lerp(hor, 0.45)
+		fog_col = hor.lerp(Color(0.86, 0.89, 0.93) * maxf(day_sky_scale, 0.13), fog * 0.55 + snow * 0.22)
+		ambient_col = ambient_col.lerp(hor, 0.25)
 		ambient_energy *= (0.35 + 0.65 * light)
 		fill_energy *= light
-		exposure += -(0.55 * pow(cloud, 1.5) + 0.35 * rain + 0.20 * fog)
+		exposure += -(0.30 * pow(cloud, 1.5) + 0.20 * rain + 0.15 * fog)
 		cloud_cover = clampf(cloud, 0.0, 1.0)
 	var sun_vis: float = smoothstep(-0.10, 0.02, s)
 	if weather is Dictionary and not (weather as Dictionary).is_empty():
@@ -575,17 +575,17 @@ static func install(parent: Node3D, hour: float = 12.0) -> Dictionary:
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.ambient_light_color = st["ambient_col"]
-	env.ambient_light_sky_contribution = 0.65
+	env.ambient_light_sky_contribution = 0.35
 	env.ambient_light_energy = st["ambient_energy"]
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
 	env.tonemap_exposure = st["exposure"]
-	env.tonemap_white = 6.0
+	env.tonemap_white = 1.35
 	env.glow_enabled = true
-	env.glow_intensity = 0.30
+	env.glow_intensity = 0.16
 	env.glow_strength = 1.0
-	env.glow_bloom = 0.05
-	env.glow_hdr_threshold = 1.05
+	env.glow_bloom = 0.02
+	env.glow_hdr_threshold = 1.20
 	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
 	env.ssr_enabled = true
 	env.ssr_max_steps = 48
@@ -603,12 +603,12 @@ static func install(parent: Node3D, hour: float = 12.0) -> Dictionary:
 	env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
 	env.fog_light_color = st["fog_col"]
 	env.fog_light_energy = 1.0
-	env.fog_sun_scatter = 0.20
+	env.fog_sun_scatter = 0.08
 	env.fog_density = st["fog_density"]
-	env.fog_aerial_perspective = 0.45
-	env.fog_sky_affect = 0.22
-	env.volumetric_fog_enabled = true
-	env.volumetric_fog_density = 0.0035
+	env.fog_aerial_perspective = 0.0
+	env.fog_sky_affect = 0.0
+	env.volumetric_fog_enabled = false
+	env.volumetric_fog_density = 0.0
 	env.volumetric_fog_albedo = Color(0.88, 0.92, 0.97)
 	env.volumetric_fog_emission = Color(0.0, 0.0, 0.0)
 	env.volumetric_fog_emission_energy = 0.0
@@ -621,9 +621,9 @@ static func install(parent: Node3D, hour: float = 12.0) -> Dictionary:
 	env.volumetric_fog_temporal_reprojection_amount = 0.9
 	env.adjustment_enabled = true
 	env.adjustment_brightness = 1.0
-	env.adjustment_contrast = 1.05
-	env.adjustment_saturation = 1.03
-	env.adjustment_color_correction = _grade_lut()
+	env.adjustment_contrast = 1.12
+	env.adjustment_saturation = 1.10
+	env.adjustment_color_correction = null
 	if OS.get_environment("OW_LOOK_NOPOST") == "1":
 		env.glow_enabled = false
 		env.ssr_enabled = false
@@ -708,9 +708,13 @@ static func apply_time(nodes: Dictionary, hour: float, force: bool = false) -> v
 		env.ambient_light_color = st["ambient_col"]
 		env.ambient_light_energy = st["ambient_energy"]
 		env.fog_light_color = st["fog_col"]
-		env.fog_density = st["fog_density"] * (1.5 if _last_quality == "Low" else 1.0)
+		env.fog_density = st["fog_density"]
+		env.fog_aerial_perspective = 0.0
+		env.fog_sky_affect = 0.0
+		env.volumetric_fog_enabled = false
+		env.volumetric_fog_density = 0.0
 		env.volumetric_fog_albedo = (st["fog_col"] as Color).lerp(Color(0.92, 0.95, 1.0), 0.5)
-		env.tonemap_exposure = st["exposure"] * (1.08 if _last_quality == "Low" else 1.0)
+		env.tonemap_exposure = st["exposure"]
 		env.background_energy_multiplier = st["bg_energy"]
 	if skymat != null:
 		var bucket: float = round(fposmod(hour, 24.0) * 4.0) / 4.0
@@ -749,11 +753,11 @@ static func apply_quality(nodes: Dictionary, quality: String) -> void:
 		env.ssao_radius = 1.9 if q == "High" else 1.5
 		env.ssao_intensity = 2.5 if q == "High" else 2.0
 		env.ssao_power = 1.6 if q == "High" else 1.4
-		env.volumetric_fog_enabled = q != "Low"
+		env.volumetric_fog_enabled = false
 		env.volumetric_fog_length = 110.0 if q == "High" else 70.0
-		env.volumetric_fog_density = 0.005 if q == "High" else 0.0035
+		env.volumetric_fog_density = 0.0
 		env.volumetric_fog_detail_spread = 3.0 if q == "High" else 2.0
-		env.fog_density = 0.00060 if q == "Low" else 0.00022
+		env.fog_density = 0.00004
 		env.adjustment_enabled = q != "Low"
 	if sun != null:
 		if q == "Low":

@@ -94,6 +94,11 @@ func _ready() -> void:
 	if opt_dir != "":
 		await _run_options_proof(opt_dir)
 		return
+	var curve_dir := OS.get_environment("OW_CURVE_PROOF").strip_edges()
+	var haze_dir := OS.get_environment("OW_HAZE_PROOF").strip_edges()
+	if curve_dir != "" or haze_dir != "":
+		await _run_curve_haze_proof(curve_dir if curve_dir != "" else haze_dir, curve_dir != "", haze_dir != "")
+		return
 	var ground_dir := OS.get_environment("OW_GROUND_SHOTS")
 	if ground_dir != "":
 		await _run_ground_proof(ground_dir)
@@ -2906,6 +2911,308 @@ func _ground_rule_test(first_s: float, spans: Array) -> Dictionary:
 		s += 60.0
 	return {"samples": ns, "max_side_slope": max_side, "max_rail_grade": max_grade}
 
+
+
+# ---------------------------------------------------------- curve + haze proof --
+# OW_CURVE_PROOF=<dir> and/or OW_HAZE_PROOF=<dir>. Runs Stirling and Tuebingen.
+# Curve: prints angle change per joint on a bend before (OSM chords) and after
+# (smooth spline, 2 m samples), plus route/track gap and span seam error, and
+# saves a top-down frame of the bend.
+# Haze: same clear-weather camera before (old haze values) and after the fix,
+# prints fog/exposure/tonemap values, then cycles fog/rain/snow/clear presets
+# and checks clear returns to the baseline without leftover haze.
+func _haze_snapshot() -> Dictionary:
+	var env: Environment = (_env_nodes["env"] as WorldEnvironment).environment
+	var sun: DirectionalLight3D = _env_nodes["sun"]
+	var fill: DirectionalLight3D = _env_nodes["fill"]
+	return {
+		"fog_enabled": env.fog_enabled, "fog_density": env.fog_density,
+		"fog_light_color": env.fog_light_color, "fog_light_energy": env.fog_light_energy,
+		"fog_sun_scatter": env.fog_sun_scatter, "fog_aerial": env.fog_aerial_perspective,
+		"fog_sky": env.fog_sky_affect, "vol_enabled": env.volumetric_fog_enabled,
+		"vol_density": env.volumetric_fog_density, "vol_length": env.volumetric_fog_length,
+		"vol_albedo": env.volumetric_fog_albedo, "tonemap_mode": env.tonemap_mode,
+		"tonemap_exposure": env.tonemap_exposure, "tonemap_white": env.tonemap_white,
+		"glow_enabled": env.glow_enabled, "glow_intensity": env.glow_intensity,
+		"glow_bloom": env.glow_bloom, "glow_threshold": env.glow_hdr_threshold,
+		"adj_enabled": env.adjustment_enabled, "adj_brightness": env.adjustment_brightness,
+		"adj_contrast": env.adjustment_contrast, "adj_saturation": env.adjustment_saturation,
+		"adj_cc": env.adjustment_color_correction,
+		"ambient_color": env.ambient_light_color, "ambient_energy": env.ambient_light_energy,
+		"ambient_sky": env.ambient_light_sky_contribution,
+		"sun_color": sun.light_color, "sun_energy": sun.light_energy,
+		"fill_color": fill.light_color, "fill_energy": fill.light_energy,
+	}
+
+func _haze_restore(d: Dictionary) -> void:
+	var env: Environment = (_env_nodes["env"] as WorldEnvironment).environment
+	var sun: DirectionalLight3D = _env_nodes["sun"]
+	var fill: DirectionalLight3D = _env_nodes["fill"]
+	env.fog_enabled = bool(d["fog_enabled"]); env.fog_density = float(d["fog_density"])
+	env.fog_light_color = d["fog_light_color"]; env.fog_light_energy = float(d["fog_light_energy"])
+	env.fog_sun_scatter = float(d["fog_sun_scatter"]); env.fog_aerial_perspective = float(d["fog_aerial"])
+	env.fog_sky_affect = float(d["fog_sky"]); env.volumetric_fog_enabled = bool(d["vol_enabled"])
+	env.volumetric_fog_density = float(d["vol_density"]); env.volumetric_fog_length = float(d["vol_length"])
+	env.volumetric_fog_albedo = d["vol_albedo"]; env.tonemap_mode = int(d["tonemap_mode"])
+	env.tonemap_exposure = float(d["tonemap_exposure"]); env.tonemap_white = float(d["tonemap_white"])
+	env.glow_enabled = bool(d["glow_enabled"]); env.glow_intensity = float(d["glow_intensity"])
+	env.glow_bloom = float(d["glow_bloom"]); env.glow_hdr_threshold = float(d["glow_threshold"])
+	env.adjustment_enabled = bool(d["adj_enabled"]); env.adjustment_brightness = float(d["adj_brightness"])
+	env.adjustment_contrast = float(d["adj_contrast"]); env.adjustment_saturation = float(d["adj_saturation"])
+	env.adjustment_color_correction = d["adj_cc"]
+	env.ambient_light_color = d["ambient_color"]; env.ambient_light_energy = float(d["ambient_energy"])
+	env.ambient_light_sky_contribution = float(d["ambient_sky"])
+	sun.light_color = d["sun_color"]; sun.light_energy = float(d["sun_energy"])
+	fill.light_color = d["fill_color"]; fill.light_energy = float(d["fill_energy"])
+
+# Re-create the old washed-out look for the before frame: dense fog, strong
+# volumetric haze, low contrast, high ambient, ACES white 6.
+func _haze_legacy(keep: Dictionary) -> void:
+	var env: Environment = (_env_nodes["env"] as WorldEnvironment).environment
+	var sun: DirectionalLight3D = _env_nodes["sun"]
+	var fill: DirectionalLight3D = _env_nodes["fill"]
+	env.fog_enabled = true
+	env.fog_density = 0.00022
+	env.fog_aerial_perspective = 0.45
+	env.fog_sky_affect = 0.22
+	env.fog_sun_scatter = 0.20
+	env.volumetric_fog_enabled = true
+	env.volumetric_fog_density = 0.0035
+	env.volumetric_fog_length = 70.0
+	env.volumetric_fog_albedo = Color(0.88, 0.92, 0.97)
+	env.glow_enabled = true
+	env.glow_intensity = 0.30
+	env.glow_bloom = 0.05
+	env.glow_hdr_threshold = 1.05
+	env.tonemap_mode = Environment.TONE_MAPPER_ACES
+	env.tonemap_exposure = 0.92
+	env.tonemap_white = 6.0
+	env.adjustment_enabled = true
+	env.adjustment_brightness = 1.0
+	env.adjustment_contrast = 1.05
+	env.adjustment_saturation = 1.03
+	env.adjustment_color_correction = WorldLook._grade_lut()
+	env.ambient_light_energy = float(keep["ambient_energy"]) * 1.9
+	env.ambient_light_sky_contribution = 0.65
+	fill.light_energy = float(keep["fill_energy"]) * 2.0
+
+func _haze_report(tag: String) -> String:
+	var env: Environment = (_env_nodes["env"] as WorldEnvironment).environment
+	var sun: DirectionalLight3D = _env_nodes["sun"]
+	var w: Dictionary = conditions.weather_state if conditions != null else {}
+	return "%s fog_enabled=%s fog_density=%.6f fog_aerial=%.2f fog_sky=%.2f vol=%s vol_density=%.4f vol_length=%.0f exposure=%.3f tonemap=%d white=%.2f contrast=%.2f saturation=%.2f brightness=%.2f ambient_energy=%.2f ambient_sky=%.2f sun_energy=%.2f glow=%.2f/%.2f preset=%s kind=%s cloud=%.2f fog=%.2f vis=%.0f" % [
+		tag, str(env.fog_enabled), env.fog_density, env.fog_aerial_perspective, env.fog_sky_affect,
+		str(env.volumetric_fog_enabled), env.volumetric_fog_density, env.volumetric_fog_length,
+		env.tonemap_exposure, int(env.tonemap_mode), env.tonemap_white,
+		env.adjustment_contrast, env.adjustment_saturation, env.adjustment_brightness,
+		env.ambient_light_energy, env.ambient_light_sky_contribution, sun.light_energy,
+		env.glow_intensity, env.glow_bloom,
+		str(store.settings.get("ow_weather_preset", "clear")), str(w.get("kind", "Clear")),
+		float(w.get("cloud", 0.0)), float(w.get("fog", 0.0)), float(w.get("visibility_m", 0.0))]
+
+func _proof_set_weather(pname: String) -> void:
+	store.settings["ow_time_mode"] = "Fixed"
+	store.settings["ow_fixed_hour"] = 12.0
+	store.settings["ow_weather_mode"] = "Preset"
+	store.settings["ow_weather_preset"] = pname
+	var pst: Dictionary = OwConditions.preset(pname)
+	if not pst.is_empty():
+		store.settings["ow_wind_ms"] = float(pst.get("wind_ms", 2.0))
+		store.settings["ow_visibility_m"] = float(pst.get("visibility_m", 40000.0))
+	for wk in ["clear", "rain", "fog", "snow"]:
+		if pname == wk:
+			store.settings["weather"] = wk.capitalize()
+	conditions.sync_weather(0.0)
+	conditions.update(9.0, store)
+	conditions.update(9.0, store)
+	conditions.update(9.0, store)
+	if session != null:
+		session.clock_s = 12.0 * 3600.0
+		session.conditions = conditions
+	WorldLook.apply_conditions(_env_nodes, 12.0, conditions.weather_state, conditions.surface)
+
+func _haze_clear_matches(base: Dictionary, cur: Dictionary) -> bool:
+	var ok := true
+	if absf(float(base["fog_density"]) - float(cur["fog_density"])) > 0.0000005: ok = false
+	if absf(float(base["tonemap_exposure"]) - float(cur["tonemap_exposure"])) > 0.0005: ok = false
+	if absf(float(base["tonemap_white"]) - float(cur["tonemap_white"])) > 0.001: ok = false
+	if absf(float(base["ambient_energy"]) - float(cur["ambient_energy"])) > 0.0005: ok = false
+	if absf(float(base["sun_energy"]) - float(cur["sun_energy"])) > 0.0005: ok = false
+	if bool(cur["vol_enabled"]) or float(cur["vol_density"]) > 0.00001: ok = false
+	if absf(float(cur["fog_aerial"])) > 0.0001 or absf(float(cur["fog_sky"])) > 0.0001: ok = false
+	var bfc: Color = base["fog_light_color"]
+	var cfc: Color = cur["fog_light_color"]
+	if Vector3(bfc.r, bfc.g, bfc.b).distance_to(Vector3(cfc.r, cfc.g, cfc.b)) > 0.002: ok = false
+	var bac: Color = base["sky_ambient_color"]
+	var cac: Color = cur["ambient_color"]
+	if Vector3(bac.r, bac.g, bac.b).distance_to(Vector3(cac.r, cac.g, cac.b)) > 0.002: ok = false
+	if absf(float(base["ambient_sky"]) - float(cur["ambient_sky"])) > 0.001: ok = false
+	if absf(float(base["adj_contrast"]) - float(cur["adj_contrast"])) > 0.001: ok = false
+	return ok
+
+func _run_curve_haze_proof(dir: String, do_curve: bool, do_haze: bool) -> void:
+	DirAccess.make_dir_recursive_absolute(dir)
+	_ensure_env()
+	_open_menu()
+	await _frames(2)
+	var failed := false
+	var curve_failed := false
+	var haze_failed := false
+	# The hidden Tuebingen scenario is needed for the second curve proof.
+	if OS.get_environment("OW_DEBUG_POINT").strip_edges() == "":
+		OS.set_environment("OW_DEBUG_POINT", "tuebingen")
+	var scens: Array = ["scenario_stirling", "scenario_tuebingen"]
+	var one_scen: String = OS.get_environment("OW_PROOF_ONE").strip_edges()
+	if one_scen == "stirling":
+		scens = ["scenario_stirling"]
+	elif one_scen == "tuebingen":
+		scens = ["scenario_tuebingen"]
+	for scen in scens:
+		var tag: String = "stirling" if scen == "scenario_stirling" else "tuebingen"
+		menu.start_requested.emit(1, scen)
+		for _w in range(120):
+			await _frames(1)
+			if _load_state != "done":
+				break
+		var ok: bool = await _wait_drive_ready(600.0)
+		if not ok or session == null or world == null or path == null:
+			print("[OW_CURVE_PROOF] FAILED: no driving session for %s" % scen)
+			print("[OW_HAZE_PROOF] FAILED: no driving session for %s" % scen)
+			get_tree().quit(1)
+			return
+		_freeze()
+		session.rig.visible = false
+		session.hud.visible = false
+		session.minimap.visible = false
+		_proof_set_weather("clear")
+		session.refresh_view()
+		await _frames(4)
+		_proof_set_weather("clear")
+		await _frames(2)
+		var first_s: float = float(world.route_first_s())
+		var last_s: float = float(world.route_last_s())
+		if do_curve:
+			var cp: Dictionary = world.curve_proof(first_s + 30.0, last_s - 30.0)
+			var before: Array = cp.get("before", [])
+			var after: Array = cp.get("after", [])
+			var maxb: float = float(cp.get("max_angle_before", 0.0))
+			var maxa: float = float(cp.get("max_angle_after", 0.0))
+			var meana: float = float(cp.get("mean_angle_after", 0.0))
+			var gap: float = float(cp.get("max_route_track_gap", 0.0))
+			var serr: float = float(cp.get("max_span_s_error", 0.0))
+			var bend_s: float = float(cp.get("bend_s", first_s + 100.0))
+			var tight_s: float = float(cp.get("tight_s", bend_s))
+			var wmaxb: float = float(cp.get("window_max_before", 0.0))
+			var wmaxa: float = float(cp.get("window_max_after", 0.0))
+			var sb := ""
+			for v in before: sb += "%.2f " % float(v)
+			var sa := ""
+			for v in after: sa += "%.2f " % float(v)
+			var even_ratio: float = wmaxa / maxf(meana, 0.001)
+			print("[OW_CURVE_PROOF] %s joints=%d max_before=%.2f deg max_after=%.2f deg window_before=%.2f window_after=%.2f mean_after=%.2f even_ratio=%.2f bend_s=%.1f tight_s=%.1f gap=%.3f m span_s_error=%.3f m" % [
+				tag, int(cp.get("joints", 0)), maxb, maxa, wmaxb, wmaxa, meana, even_ratio, bend_s, tight_s, gap, serr])
+			print("[OW_CURVE_PROOF] %s before=[%s] after=[%s]" % [tag, sb.strip_edges(), sa.strip_edges()])
+			var stb := ""
+			for v in cp.get("tight_before", []): stb += "%.2f " % float(v)
+			var sta := ""
+			for v in cp.get("tight_after", []): sta += "%.2f " % float(v)
+			print("[OW_CURVE_PROOF] %s tight_before=[%s] tight_after=[%s]" % [tag, stb.strip_edges(), sta.strip_edges()])
+			# Eye reads a curve when each 1 m joint turns a small, even angle:
+			# no joint above 2.8 degrees, window spike below 3x the mean,
+			# and the old node spike is gone (window drop to 75% or less).
+			var dropped: bool = wmaxa <= wmaxb * 0.75 or wmaxb <= 0.5
+			var ok_curve: bool = int(cp.get("joints", 0)) >= 8 and maxa <= 2.8 and even_ratio <= 3.0 and dropped and gap <= 0.35 and serr <= 0.5
+			print("[OW_CURVE_PROOF] %s check angle_after<=2.8=%s even_ratio<=3.0=%s max_dropped=%s gap<=0.35=%s span_join<=0.5=%s -> %s" % [
+				tag, str(maxa <= 2.8), str(even_ratio <= 3.0), str(dropped),
+				str(gap <= 0.35), str(serr <= 0.5), "PASS" if ok_curve else "FAIL"])
+			if not ok_curve:
+				curve_failed = true
+				failed = true
+			# Top-down proof frame of the tightest bend, with its tiles loaded.
+			var frame_s: float = tight_s if tight_s != 0.0 else bend_s
+			var bp: Vector3 = world.rail_point(frame_s, 0.0, 0.0)
+			session.sim.set_s_front(clampf(_path_s_near(bp.x, bp.z), 5.0, maxf(6.0, path.length - 5.0)))
+			session.sim.set_speed_mps(0.0)
+			session.refresh_view()
+			await _frames(8)
+			var beye := Vector3(bp.x, bp.y + 30.0, bp.z + 0.05)
+			_cam(beye, Vector3(bp.x, bp.y, bp.z), 50.0, Vector3(0.0, 0.0, -1.0))
+			await _frames(6)
+			_cam(beye, Vector3(bp.x, bp.y, bp.z), 50.0, Vector3(0.0, 0.0, -1.0))
+			await _save(dir, tag + "_bend_top.png")
+			print("[OW_CURVE_PROOF] %s bend top frame at s=%.1f point=(%.1f,%.1f,%.1f)" % [tag, frame_s, bp.x, bp.y, bp.z])
+		if do_haze:
+			# Same clear-weather camera for the before/after frames.
+			var cam_s: float = first_s + minf(520.0, maxf(120.0, (last_s - first_s) * 0.25))
+			var look_p: Vector3 = world.rail_point(cam_s + 110.0, 0.0, 1.0)
+			var eye_p: Vector3 = world.rail_point(cam_s - 20.0, 26.0, 14.0)
+			eye_p.y = maxf(eye_p.y, float(world.ground_height(eye_p.x, eye_p.z)) + 10.0)
+			session.sim.set_s_front(clampf(_path_s_near(eye_p.x, eye_p.z), 5.0, maxf(6.0, path.length - 5.0)))
+			session.sim.set_speed_mps(0.0)
+			session.refresh_view()
+			await _frames(8)
+			_cam(eye_p, look_p, 58.0)
+			await _frames(8)
+			_cam(eye_p, look_p, 58.0)
+			await _save(dir, tag + "_clear_after.png")
+			var base: Dictionary = _haze_snapshot()
+			base["sky_ambient_color"] = base["ambient_color"]
+			print("[OW_HAZE_PROOF] %s start clear | %s" % [tag, _haze_report("after")])
+			# Old look: recreate the haze values for the before frame. Stop the
+			# world FX node so it does not re-apply the new clear state.
+			var keep: Dictionary = _haze_snapshot()
+			if _fx != null:
+				_fx.set_process(false)
+			_haze_legacy(keep)
+			_cam(eye_p, look_p, 58.0)
+			await _save(dir, tag + "_clear_before.png")
+			print("[OW_HAZE_PROOF] %s legacy before | %s" % [tag, _haze_report("before")])
+			_haze_restore(keep)
+			if _fx != null:
+				_fx.set_process(true)
+			await _frames(2)
+			_cam(eye_p, look_p, 58.0)
+			# Weather presets: each adds haze/weather, and clear must restore all.
+			var presets: Array = ["fog", "rain", "snow", "clear"]
+			var all_presets_ok := true
+			var restored := false
+			for pname in presets:
+				_proof_set_weather(pname)
+				await _frames(3)
+				WorldLook.apply_conditions(_env_nodes, 12.0, conditions.weather_state, conditions.surface)
+				await _frames(1)
+				var cur: Dictionary = _haze_snapshot()
+				cur["sky_ambient_color"] = cur["ambient_color"]
+				var env: Environment = (_env_nodes["env"] as WorldEnvironment).environment
+				var preset_ok: bool = (not env.volumetric_fog_enabled) and env.volumetric_fog_density <= 0.00001 and env.fog_enabled and absf(env.fog_aerial_perspective) <= 0.0001 and absf(env.fog_sky_affect) <= 0.0001
+				if pname != "clear":
+					preset_ok = preset_ok and env.fog_density > float(base["fog_density"]) * 1.5
+				else:
+					restored = _haze_clear_matches(base, cur)
+					preset_ok = preset_ok and restored
+				if pname == "fog":
+					_cam(eye_p, look_p, 58.0)
+					await _frames(3)
+					await _save(dir, tag + "_fog_preset.png")
+				print("[OW_HAZE_PROOF] %s preset=%s ok=%s | %s" % [tag, pname, str(preset_ok), _haze_report("preset")])
+				if not preset_ok:
+					all_presets_ok = false
+			# Clear return frame from the same camera.
+			_cam(eye_p, look_p, 58.0)
+			await _frames(4)
+			await _save(dir, tag + "_clear_return.png")
+			var ok_haze: bool = all_presets_ok and restored
+			print("[OW_HAZE_PROOF] %s clear_restored=%s presets_ok=%s camera=(%.1f,%.1f,%.1f) -> %s" % [
+				tag, str(restored), str(all_presets_ok), eye_p.x, eye_p.y, eye_p.z, "PASS" if ok_haze else "FAIL"])
+			if not ok_haze:
+				haze_failed = true
+				failed = true
+	if do_curve:
+		print("[OW_CURVE_PROOF] RESULT %s" % ("PASS" if not curve_failed else "FAIL"))
+	if do_haze:
+		print("[OW_HAZE_PROOF] RESULT %s" % ("PASS" if not haze_failed else "FAIL"))
+	print("[proof] curve_haze %s" % ("PASS" if not failed else "FAIL"))
+	get_tree().quit(0 if not failed else 1)
 
 func _run_ground_proof(dir: String) -> void:
 	DirAccess.make_dir_recursive_absolute(dir)

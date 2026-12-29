@@ -219,11 +219,13 @@ struct World::Impl {
 
     std::vector<Track> tracks;
     std::vector<V2> route_pts; // uniform spacing kRouteStep, s = s0 + i*step
-    double route_s0 = 0, route_step = 5.0;
+    double route_s0 = 0, route_step = 2.0;
     bool planned_route = false; // route follows a map polyline from start to end
     double route_end_s = 0.0;   // world s of the route end
     std::vector<double> R; // smoothed rail level per route sample index (same spacing)
-    double r_s0 = 0, r_step = 5.0;
+    double r_s0 = 0, r_step = 2.0;
+    std::vector<V2> route_before; // chord centreline before smoothing (curve proof)
+    bool smooth_pass = false;     // false for the first route pass, true after smoothing
 
     // Spatial hash of the route vertices for fast s_of_point() on long routes.
     bool rg_built = false;
@@ -1275,6 +1277,236 @@ bool World::load_data() {
     return !I.raw.empty();
 }
 
+
+// ---------------------------------------------------------------- smoothing
+// Fit a C1 cubic Hermite curve through a sparse polyline and resample it at a
+// fixed short spacing. Hermite slopes follow arc length; at an edge end the
+// tangent continues into the straightest neighbouring edge at the same OSM
+// node, so joins stay smooth. The curve passes through every original point.
+static const double kSmoothStep = 1.0;
+
+static std::vector<V2> hermite_sample(const std::vector<V2> &pts, const std::vector<V2> &der,
+                                      double step) {
+    std::vector<V2> dense;
+    const size_t n = pts.size();
+    if (n < 2) return pts;
+    for (size_t i = 0; i + 1 < n; ++i) {
+        V2 p0 = pts[i], p1 = pts[i + 1];
+        double L = dist2(p0, p1);
+        if (L < 1e-6) continue;
+        V2 m0 = der[i] * L, m1 = der[i + 1] * L;
+        if (len2(m0) > 1.6 * L) m0 = norm2(m0) * (1.6 * L);
+        if (len2(m1) > 1.6 * L) m1 = norm2(m1) * (1.6 * L);
+        if (i == 0) dense.push_back(p0);
+        int k = std::max(6, (int)std::ceil(L / 0.5));
+        for (int q = 1; q <= k; ++q) {
+            double t = (double)q / (double)k, t2 = t * t, t3 = t2 * t;
+            double h00 = 2 * t3 - 3 * t2 + 1, h10 = t3 - 2 * t2 + t;
+            double h01 = -2 * t3 + 3 * t2, h11 = t3 - t2;
+            dense.push_back(p0 * h00 + m0 * h10 + p1 * h01 + m1 * h11);
+        }
+    }
+    if (dense.size() < 2) return pts;
+    std::vector<V2> out;
+    out.push_back(dense.front());
+    double next = step, acc = 0.0;
+    for (size_t i = 0; i + 1 < dense.size(); ++i) {
+        V2 a = dense[i], b = dense[i + 1];
+        double L = dist2(a, b);
+        if (L < 1e-9) continue;
+        while (next <= acc + L) {
+            V2 q = a + (b - a) * ((next - acc) / L);
+            if (dist2(out.back(), q) > 1e-4) out.push_back(q);
+            next += step;
+        }
+        acc += L;
+    }
+    if (dist2(out.back(), dense.back()) > 0.05) out.push_back(dense.back());
+    else out.back() = dense.back();
+    // Round any remaining local corner within a tolerance: tight bends keep
+    // their radius (the points may move at most kSmoothTol), while a small
+    // node kink is spread over a few metres. Endpoints stay fixed.
+    if (out.size() >= 5) {
+        std::vector<V2> orig = out;
+        const double tol = 0.9;
+        for (int pass = 0; pass < 6; ++pass) {
+            for (size_t i = 1; i + 1 < out.size(); ++i) {
+                V2 avg = (out[i - 1] + out[i + 1]) * 0.5;
+                V2 q = out[i] + (avg - out[i]) * 0.5;
+                V2 dv = q - orig[i];
+                double dl = len2(dv);
+                if (dl > tol) q = orig[i] + dv * (tol / dl);
+                out[i] = q;
+            }
+        }
+    }
+    return out;
+}
+
+static std::vector<V2> free_derivatives(const std::vector<V2> &p) {
+    std::vector<V2> d(p.size(), V2{1, 0});
+    for (size_t i = 0; i < p.size(); ++i) {
+        if (i == 0) d[i] = p.size() > 1 ? norm2(p[1] - p[0]) : V2{1, 0};
+        else if (i + 1 == p.size()) d[i] = norm2(p[i] - p[i - 1]);
+        else {
+            double dl = dist2(p[i - 1], p[i]), dr = dist2(p[i], p[i + 1]);
+            d[i] = dl + dr > 1e-9 ? (p[i + 1] - p[i - 1]) * (1.0 / (dl + dr)) : norm2(p[i + 1] - p[i - 1]);
+            if (len2(d[i]) > 1.5) d[i] = norm2(d[i]) * 1.5;
+        }
+    }
+    return d;
+}
+
+static std::vector<V2> smooth_free_polyline(const std::vector<V2> &p) {
+    if (p.size() < 3) return p;
+    return hermite_sample(p, free_derivatives(p), kSmoothStep);
+}
+
+// Smooth every raw rail edge through its OSM nodes. Endpoint tangents join
+// the straightest neighbouring edge at the same node, so a joint between two
+// OSM ways has one shared tangent. The endpoints themselves do not move.
+static void smooth_raw_edges(World::Impl &I) {
+    std::vector<std::vector<V2>> done(I.raw.size());
+    for (size_t ei = 0; ei < I.raw.size(); ++ei) {
+        const RawEdge &re = I.raw[ei];
+        const std::vector<V2> &p = re.pts;
+        if (p.size() < 2) { done[ei] = p; continue; }
+        const size_t n = p.size();
+        std::vector<V2> der(n, V2{1, 0});
+        for (size_t i = 1; i + 1 < n; ++i) {
+            double dl = dist2(p[i - 1], p[i]), dr = dist2(p[i], p[i + 1]);
+            der[i] = dl + dr > 1e-9 ? (p[i + 1] - p[i - 1]) * (1.0 / (dl + dr)) : norm2(p[i + 1] - p[i - 1]);
+            if (len2(der[i]) > 1.5) der[i] = norm2(der[i]) * 1.5;
+        }
+        auto endpoint_der = [&](bool at_start) -> V2 {
+            long long node = at_start ? re.start_node : re.end_node;
+            V2 out_e = at_start ? norm2(p[1] - p[0]) : norm2(p[n - 2] - p[n - 1]);
+            V2 best_d = at_start ? out_e : V2{-out_e.x, -out_e.z};
+            if (node) {
+                auto it = I.node_adj.find(node);
+                if (it != I.node_adj.end()) {
+                    double best = 0.2;
+                    for (const auto &cand : it->second) {
+                        if (cand.first == (int)ei) continue;
+                        const RawEdge &f = I.raw[(size_t)cand.first];
+                        if (f.pts.size() < 2) continue;
+                        size_t fn = f.pts.size();
+                        bool f_start = cand.second;
+                        V2 out_f = f_start ? norm2(f.pts[1] - f.pts[0]) : norm2(f.pts[fn - 2] - f.pts[fn - 1]);
+                        double score = dot2(out_f, V2{-out_e.x, -out_e.z});
+                        if (score > best) {
+                            best = score;
+                            V2 f_inner = f_start ? f.pts[1] : f.pts[fn - 2];
+                            double den = dist2(p[at_start ? 0 : n - 1], f_inner) + dist2(p[0], p[1]);
+                            V2 delta = at_start ? (p[1] - f_inner) : (f_inner - p[n - 2]);
+                            best_d = den > 1e-9 ? delta * (1.0 / den) : out_e;
+                            if (len2(best_d) > 1.5) best_d = norm2(best_d) * 1.5;
+                        }
+                    }
+                }
+            }
+            return best_d;
+        };
+        der[0] = endpoint_der(true);
+        der[n - 1] = endpoint_der(false);
+        done[ei] = hermite_sample(p, der, kSmoothStep);
+    }
+    for (size_t ei = 0; ei < I.raw.size(); ++ei) I.raw[ei].pts = std::move(done[ei]);
+}
+
+// Round the route centreline at any remaining joint (for example a switch toe
+// where two OSM ways meet). Moves interior points only, within a tolerance so
+// tight bends keep their shape.
+static void polish_route(World &W, World::Impl &I) {
+    std::vector<V2> &p = I.route_pts;
+    if (p.size() < 5) return;
+    std::vector<V2> orig = p;
+    const double tol = 0.9;
+    for (int pass = 0; pass < 8; ++pass) {
+        for (size_t i = 1; i + 1 < p.size(); ++i) {
+            V2 avg = (p[i - 1] + p[i + 1]) * 0.5;
+            V2 q = p[i] + (avg - p[i]) * 0.5;
+            V2 dv = q - orig[i];
+            double dl = len2(dv);
+            if (dl > tol) q = orig[i] + dv * (tol / dl);
+            p[i] = q;
+        }
+    }
+    // Keep route[] in step with route_pts (world s spacing is unchanged).
+    W.route.resize(p.size());
+    for (size_t i = 0; i < p.size(); ++i) {
+        W.route[i].s = I.route_s0 + (double)i * I.route_step;
+        W.route[i].p = {p[i].x, p[i].z};
+    }
+}
+
+// Round every raw track polyline, including shared OSM nodes. Shared node
+// ends move together to the average corner-cut target, so two track pieces
+// that meet stay joined while the kink is spread over nearby points.
+static void polish_tracks(World::Impl &I) {
+    if (I.tracks.empty()) return;
+    const double tol = 0.9;
+    std::vector<std::vector<V2>> orig(I.tracks.size());
+    std::unordered_map<long long, std::vector<std::pair<int, bool>>> ends;
+    for (size_t ti = 0; ti < I.tracks.size(); ++ti) {
+        Track &tr = I.tracks[ti];
+        if (tr.connector || tr.pts.size() < 2) continue;
+        orig[ti] = tr.pts;
+        if (tr.start_node) ends[tr.start_node].emplace_back((int)ti, true);
+        if (tr.end_node) ends[tr.end_node].emplace_back((int)ti, false);
+    }
+    for (int pass = 0; pass < 8; ++pass) {
+        // Shared node endpoints: average the corner-cut target of every track
+        // that meets at this node, then move the node there within tolerance.
+        for (auto &kv : ends) {
+            auto &vec = kv.second;
+            V2 sum{0, 0};
+            int cnt = 0;
+            for (const auto &e : vec) {
+                Track &tr = I.tracks[(size_t)e.first];
+                if (tr.pts.size() < 2) continue;
+                V2 end = e.second ? tr.pts.front() : tr.pts.back();
+                V2 inner = e.second ? tr.pts[1] : tr.pts[tr.pts.size() - 2];
+                sum = sum + (end + inner) * 0.5;
+                ++cnt;
+            }
+            if (cnt == 0) continue;
+            V2 target = sum * (1.0 / (double)cnt);
+            for (const auto &e : vec) {
+                Track &tr = I.tracks[(size_t)e.first];
+                if (tr.pts.size() < 2) continue;
+                V2 &endp = e.second ? tr.pts.front() : tr.pts.back();
+                V2 base = e.second ? orig[(size_t)e.first].front() : orig[(size_t)e.first].back();
+                V2 dv = target - base;
+                double dl = len2(dv);
+                endp = dl > tol ? base + dv * (tol / dl) : target;
+            }
+        }
+        for (size_t ti = 0; ti < I.tracks.size(); ++ti) {
+            Track &tr = I.tracks[ti];
+            if (tr.connector || tr.pts.size() < 5) continue;
+            for (size_t i = 1; i + 1 < tr.pts.size(); ++i) {
+                V2 avg = (tr.pts[i - 1] + tr.pts[i + 1]) * 0.5;
+                V2 q = tr.pts[i] + (avg - tr.pts[i]) * 0.5;
+                V2 dv = q - orig[ti][i];
+                double dl = len2(dv);
+                if (dl > tol) q = orig[ti][i] + dv * (tol / dl);
+                tr.pts[i] = q;
+            }
+        }
+    }
+    for (size_t ti = 0; ti < I.tracks.size(); ++ti) {
+        Track &tr = I.tracks[ti];
+        if (tr.connector || tr.pts.size() < 2) continue;
+        tr.arc.assign(tr.pts.size(), 0.0);
+        for (size_t i = 1; i < tr.pts.size(); ++i)
+            tr.arc[i] = tr.arc[i - 1] + dist2(tr.pts[i - 1], tr.pts[i]);
+        tr.length = tr.arc.back();
+        tr.y.resize(tr.pts.size());
+        for (size_t i = 0; i < tr.pts.size(); ++i) tr.y[i] = I.rail_level(I.s_of_point(tr.pts[i]));
+    }
+}
+
 // ---------------------------------------------------------------- route
 
 void World::build_route() {
@@ -1286,6 +1518,7 @@ void World::build_route() {
         full.reserve(cfg.route_lat.size());
         for (size_t i = 0; i < cfg.route_lat.size(); ++i)
             full.push_back(I.to_local(cfg.route_lat[i], cfg.route_lon[i]));
+        if (I.smooth_pass) full = smooth_free_polyline(full);
         std::vector<double> cum(full.size(), 0.0);
         for (size_t i = 1; i < full.size(); ++i) cum[i] = cum[i - 1] + dist2(full[i - 1], full[i]);
         double total = cum.back();
@@ -1296,7 +1529,7 @@ void World::build_route() {
         I.planned_route = true;
         double s_lo = 0.0, s_hi = total;
         I.route_s0 = s_lo;
-        I.route_step = 5.0;
+        I.route_step = kSmoothStep;
         I.route_pts.clear();
         auto at = [&](double arc) {
             arc = clampd(arc, 0.0, total);
@@ -1318,6 +1551,8 @@ void World::build_route() {
             RoutePoint rp; rp.s = s_hi; rp.p = {I.route_pts.back().x, I.route_pts.back().z};
             route.push_back(rp);
         }
+        if (!I.smooth_pass && I.route_before.empty()) I.route_before = I.route_pts;
+        if (I.smooth_pass) polish_route(*this, I);
         stats.route_len = s_hi;
         I.route_end_s = s_hi;
         I.build_route_grid();
@@ -1333,7 +1568,7 @@ void World::build_route() {
             dmin = std::min(dmin, raw[i]); dmax = std::max(dmax, raw[i]);
         }
         stats.dem_min = dmin; stats.dem_max = dmax;
-        const int win = 18;
+        const int win = std::max(6, (int)std::llround(90.0 / I.r_step));
         for (int i = 0; i < n; ++i) {
             double sum = 0, wsum = 0;
             for (int k = -win; k <= win; ++k) {
@@ -1398,7 +1633,7 @@ void World::build_route() {
             double endArc = cur > 0 ? L : 0.0;
             // append points between arc and endArc
             std::vector<double> ss;
-            double step = 10.0;
+            double step = kSmoothStep;
             if (cur > 0) {
                 for (double a = arc + step; a < endArc; a += step) ss.push_back(a);
             } else {
@@ -1450,7 +1685,7 @@ void World::build_route() {
     double s_lo = -std::min(cfg.back + 90.0, sP0 - 2.0);
     double s_hi = std::min(cfg.ahead + 90.0, total - sP0 - 2.0);
     I.route_s0 = s_lo;
-    I.route_step = 5.0;
+    I.route_step = kSmoothStep;
     I.route_pts.clear();
     auto at = [&](double arc) {
         arc = clampd(arc, 0.0, total);
@@ -1468,6 +1703,8 @@ void World::build_route() {
     }
     I.planned_route = false;
     I.route_end_s = s_hi;
+    if (!I.smooth_pass && I.route_before.empty()) I.route_before = I.route_pts;
+    if (I.smooth_pass) polish_route(*this, I);
     I.build_route_grid();
     stats.route_len = std::max(0.0, s_hi);
 
@@ -1483,7 +1720,7 @@ void World::build_route() {
         dmin = std::min(dmin, raw[i]); dmax = std::max(dmax, raw[i]);
     }
     stats.dem_min = dmin; stats.dem_max = dmax;
-    const int win = 18; // +-90 m smoothing
+    const int win = std::max(6, (int)std::llround(90.0 / I.r_step));
     for (int i = 0; i < n; ++i) {
         double sum = 0, wsum = 0;
         for (int k = -win; k <= win; ++k) {
@@ -1653,7 +1890,7 @@ static std::vector<Piece> clip_edge(const World::Impl &I, const RawEdge &re, dou
             V2 a = run[i], b = run[i + 1];
             double L = dist2(a, b);
             if (L < 1e-9) continue;
-            int n = std::max(1, (int)std::ceil(L / 4.0));
+            int n = std::max(1, (int)std::ceil(L / kSmoothStep));
             for (int k = 0; k < n; ++k) pts.push_back(a + (b - a) * (k / (double)n));
         }
         pts.push_back(run.back());
@@ -1754,7 +1991,7 @@ static void prepare_tracks(World::Impl &I, const WorldConfig &cfg) {
                 V2 a = pc.pts[i], b = pc.pts[i + 1];
                 double L = dist2(a, b);
                 if (L < 1e-6) continue;
-                int n = std::max(1, (int)std::ceil(L / 3.0));
+                int n = std::max(1, (int)std::ceil(L / kSmoothStep));
                 for (int k = 1; k <= n; ++k) rawp.push_back(a + (b - a) * (k / (double)n));
             }
             (void)acc;
@@ -2006,6 +2243,109 @@ double World::natural_height(double x, double z) const { return impl_ ? impl_->d
 
 // Natural ground rule without pads, water or roads (filtered DEM plus the
 // track formation strip and 2.5 % side slope). Used by the height-rule test.
+
+World::CurveProofResult World::curve_proof(double s0, double s1) const {
+    CurveProofResult out;
+    if (!impl_ || impl_->route_pts.size() < 4) return out;
+    const Impl &I = *impl_;
+    const double step = I.route_step;
+    auto joint_angles = [&](const std::vector<V2> &pts) {
+        std::vector<double> a(pts.size(), 0.0);
+        for (size_t i = 1; i + 1 < pts.size(); ++i) {
+            V2 d0 = norm2(pts[i] - pts[i - 1]);
+            V2 d1 = norm2(pts[i + 1] - pts[i]);
+            double c = clampd(dot2(d0, d1), -1.0, 1.0);
+            a[i] = std::acos(c) * 180.0 / 3.14159265358979323846;
+        }
+        return a;
+    };
+    std::vector<double> ab = joint_angles(I.route_before);
+    std::vector<double> aa = joint_angles(I.route_pts);
+    auto idx_of = [&](double s, size_t n) {
+        int i = (int)std::llround((s - I.route_s0) / step);
+        return (size_t)std::max(1, std::min((int)n - 2, i));
+    };
+    size_t ia0 = idx_of(s0, I.route_pts.size());
+    size_t ia1 = idx_of(s1, I.route_pts.size());
+    if (ia1 <= ia0 + 2) return out;
+    size_t ib0 = idx_of(s0, I.route_before.size());
+    size_t ib1 = idx_of(s1, I.route_before.size());
+    if (ib1 <= ib0 + 2) { ib0 = 1; ib1 = I.route_before.size() > 3 ? I.route_before.size() - 2 : 1; }
+    // Bend: the largest joint spike on the old chord line inside the window.
+    size_t spike = ib0;
+    double maxb = 0.0, maxa = 0.0;
+    for (size_t i = ib0; i <= ib1 && i < ab.size(); ++i)
+        if (ab[i] > maxb) { maxb = ab[i]; spike = i; }
+    for (size_t i = ia0; i <= ia1 && i < aa.size(); ++i) maxa = std::max(maxa, aa[i]);
+    out.max_angle_before = maxb;
+    out.max_angle_after = maxa;
+    // Compare a 16-joint window around the same arc length on both lines.
+    const int half = 8;
+    double bend_s = I.route_s0 + (double)spike * step;
+    out.bend_s = bend_s;
+    size_t ca = idx_of(bend_s, I.route_pts.size());
+    double sum = 0.0; int cnt = 0;
+    for (int k = -half; k <= half; ++k) {
+        long long ib = (long long)spike + k;
+        long long ia = (long long)ca + k;
+        if (ib >= 1 && ib + 1 < (long long)ab.size()) out.before.push_back(ab[(size_t)ib]);
+        if (ia >= 1 && ia + 1 < (long long)aa.size()) {
+            out.after.push_back(aa[(size_t)ia]);
+            sum += aa[(size_t)ia]; ++cnt;
+        }
+    }
+    out.joints = cnt;
+    out.mean_angle_after = cnt > 0 ? sum / (double)cnt : 0.0;
+    for (double v : out.before) out.window_max_before = std::max(out.window_max_before, v);
+    for (double v : out.after) out.window_max_after = std::max(out.window_max_after, v);
+    // Arc length of the tightest final joint (used for the top-down frame).
+    {
+        double best_t = 0.0;
+        size_t ti = ia0;
+        for (size_t i = ia0; i <= ia1 && i < aa.size(); ++i)
+            if (aa[i] > best_t) { best_t = aa[i]; ti = i; out.tight_s = I.route_s0 + (double)i * step; }
+        size_t tbi = idx_of(out.tight_s, I.route_before.size());
+        for (int k = -8; k <= 8; ++k) {
+            long long ib2 = (long long)tbi + k, ia2 = (long long)ti + k;
+            if (ib2 >= 1 && ib2 + 1 < (long long)ab.size()) out.tight_before.push_back(ab[(size_t)ib2]);
+            if (ia2 >= 1 && ia2 + 1 < (long long)aa.size()) out.tight_after.push_back(aa[(size_t)ia2]);
+        }
+    }
+    // Route centreline to nearest rail centreline: must be the same line.
+    // Compare where both exist (track pieces cover back/ahead, the route has
+    // a short tail beyond); bridge/tunnel spans are carried by deck or bore.
+    double gs0 = s0, gs1 = s1;
+    if (I.planned_route) {
+        gs0 = std::max(gs0, I.route_s0 + 25.0);
+        gs1 = std::min(gs1, I.route_end_s - 25.0);
+    } else {
+        gs0 = std::max(gs0, -cfg.back + 25.0);
+        gs1 = std::min(gs1, cfg.ahead - 25.0);
+    }
+    for (double s = gs0; s <= gs1 + 0.01; s += 2.0) {
+        bool in_span = false;
+        for (const owx::RailSpanInfo &sp : I.spans)
+            if (s >= sp.s0 - 4.0 && s <= sp.s1 + 4.0) { in_span = true; break; }
+        if (in_span) continue;
+        V2 p, d, l;
+        I.route_frame(s, p, d, l);
+        double gap = 1e15, f = 0;
+        I.nearest_track(p.x, p.z, &gap, &f);
+        if (gap < 1e14) out.max_route_track_gap = std::max(out.max_route_track_gap, gap);
+    }
+    // Bridge and tunnel span ends: s from the spline must match the span s.
+    for (const owx::RailSpanInfo &sp : I.spans) {
+        for (double sb : {sp.s0, sp.s1}) {
+            if (sb < s0 || sb > s1) continue;
+            V2 p, d, l;
+            I.route_frame(sb, p, d, l);
+            double ss = I.s_of_point(p);
+            out.max_span_s_error = std::max(out.max_span_s_error, std::abs(ss - sb));
+        }
+    }
+    return out;
+}
+
 double World::ground_base(double x, double z) const {
     if (!impl_) return 0.0;
     const Impl &I = *impl_;
@@ -2990,9 +3330,19 @@ bool World::load_and_build(const WorldConfig &c) {
     impl_ = new Impl();
     impl_->cfg = &cfg;
     if (!load_data()) { if (error.empty()) error = "data load failed"; return false; }
+    // First pass on the OSM chord centreline (kept as the before curve), then
+    // fit the smooth spline and build the final route and tracks from it.
     build_route();
     if (!error.empty()) return false;
+    if (!impl_->smooth_pass) {
+        smooth_raw_edges(*impl_);
+        impl_->smooth_pass = true;
+        error.clear();
+        build_route();
+        if (!error.empty()) return false;
+    }
     prepare_tracks(*impl_, cfg);
+    polish_tracks(*impl_);
     build_junctions(*this, *impl_, cfg);
     load_rail_spans(*this, *impl_, cfg);
     impl_->build_seg_grid();
@@ -3378,9 +3728,17 @@ bool World::prepare_stream(const WorldConfig &c) {
     report("Reading route", 0.22);
     build_route();
     if (!error.empty()) return false;
+    if (!impl_->smooth_pass) {
+        smooth_raw_edges(*impl_);
+        impl_->smooth_pass = true;
+        error.clear();
+        build_route();
+        if (!error.empty()) return false;
+    }
     tm_mark("load", tm_load);
     report("Building track", 0.34);
     prepare_tracks(*impl_, cfg);
+    polish_tracks(*impl_);
     build_junctions(*this, *impl_, cfg);
     tm_mark("tracks", tm_tracks);
     load_rail_spans(*this, *impl_, cfg);

@@ -189,6 +189,18 @@ public:
     void pad_check(int *count, double *worst, double *x, double *z) const;
     double ground_rule(double x, double z) const;
 
+    // Curve proof: angle change per joint along the route before and after
+    // smoothing, plus route/track gap and span seam error.
+    struct CurveProofResult {
+        double max_angle_before = 0.0, max_angle_after = 0.0, mean_angle_after = 0.0;
+        double max_route_track_gap = 0.0, max_span_s_error = 0.0;
+        double bend_s = 0.0, tight_s = 0.0;
+        double window_max_before = 0.0, window_max_after = 0.0;
+        int joints = 0;
+        std::vector<double> before, after, tight_before, tight_after;
+    };
+    CurveProofResult curve_proof(double s0, double s1) const;
+
     struct Impl;
     Impl *impl_ = nullptr;
     struct StreamData;
