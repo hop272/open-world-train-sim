@@ -33,10 +33,16 @@ varying vec3 wpos;
 varying vec3 wnrm;
 varying vec3 vcol;
 
+// Mesh vertex colours are authored in sRGB (as the old StandardMaterial3D
+// with vertex_color_is_srgb did); the albedo maps and lights work in linear.
+vec3 srgb_to_linear(vec3 c) {
+	return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c));
+}
+
 void vertex() {
 	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	wnrm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
-	vcol = use_vertex_color ? COLOR.rgb : vec3(1.0);
+	vcol = use_vertex_color ? srgb_to_linear(COLOR.rgb) : vec3(1.0);
 }
 
 vec2 tri_uv(vec3 p, int axis, float sc) {
