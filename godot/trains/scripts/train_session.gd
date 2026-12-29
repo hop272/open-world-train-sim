@@ -43,6 +43,15 @@ var look_base_yaw := 0.0     # radians, from the cab's start direction
 var look_base_pitch := 0.0   # radians, positive looks down
 var _cam_index := 0
 var _headlight: SpotLight3D
+# Save.ron version 2 hooks: camera pose fields and per-car state. Later jobs
+# fill the chase/free camera controls and the per-car physics restore.
+var chase_yaw := 0.0
+var chase_pitch := 0.30
+var chase_distance := 27.0
+var free_pos = null
+var free_yaw := 0.0
+var free_pitch := 0.0
+var _saved_car_state := {}
 
 
 func setup(core_obj, index: int, track_path, store_obj = null) -> void:
@@ -372,9 +381,41 @@ func _next_limit_ahead(sf: float, cur: float) -> Variant:
 
 # --- saves -------------------------------------------------------------------
 
+func _canon_weather(v: Variant) -> String:
+	var s := str(v).strip_edges().to_lower()
+	if s == "rain" or s == "overcast, rain" or s == "overcast" or s == "cloudy":
+		return "Rain"
+	if s == "fog":
+		return "Fog"
+	if s == "snow":
+		return "Snow"
+	return "Clear"
+
+
 # Snapshot of the driving state in the Rust save.ron layout (version 2).
 func save_snapshot(point_id: String, route_name: String, route_index: int) -> Dictionary:
 	var rv: int = sim.get_reverser()
+	var nv: int = int(info.get("vehicles", []).size())
+	var spd: float = sim.get_speed_mps()
+	var pipe: float = sim.brake_pipe_psi()
+	var cyl: float = sim.brake_cyl_psi()
+	var car_s: Array = []
+	var car_v: Array = []
+	var slack: Array = []
+	var pipe_arr: Array = []
+	var cyl_arr: Array = []
+	var tilt: Array = []
+	for i in range(nv):
+		car_s.append(float(sim.car_s(i)))
+		car_v.append(spd)
+		slack.append(0.0)
+		pipe_arr.append(pipe)
+		cyl_arr.append(cyl)
+		tilt.append(0.0)
+	var weather := _canon_weather(store.settings.get("weather", "Clear")) if store != null else "Clear"
+	var branches: Array = []
+	if store != null and store.settings.get("branch_switches", []) is Array:
+		branches = store.settings.get("branch_switches", []).duplicate()
 	return {
 		"version": 2,
 		"route_name": route_name,
@@ -383,23 +424,33 @@ func save_snapshot(point_id: String, route_name: String, route_index: int) -> Di
 		"train_index": train_index,
 		"start_point": point_id,
 		"s_front": sim.get_s_front(),
-		"speed_mps": sim.get_speed_mps(),
+		"speed_mps": spd,
 		"throttle": sim.get_throttle(),
 		"brake": sim.get_brake(),
 		"reverser": REVERSER_KEYS[clampi(rv, 0, 2)],
 		"camera_mode": CAMERA_NAMES.get(camera_mode, "Chase"),
-		"chase_yaw": 0.0,
-		"chase_pitch": 0.30,
-		"chase_distance": 27.0,
+		# Camera pose hooks (chase / free).
+		"chase_yaw": chase_yaw,
+		"chase_pitch": chase_pitch,
+		"chase_distance": chase_distance,
 		"cab_yaw": look_yaw,
 		"cab_pitch": look_pitch,
-		"free_yaw": 0.0,
-		"free_pitch": 0.0,
+		"free_pos": free_pos.duplicate() if free_pos is Array else null,
+		"free_yaw": free_yaw,
+		"free_pitch": free_pitch,
 		"drive_mode": "Explore",
 		"in_game_time_s": elapsed_s,
+		# Per-car hooks, filled from the current sim state.
+		"car_s_m": car_s,
+		"car_speed_mps": car_v,
+		"coupler_slack_m": slack,
+		"brake_pipe_psi": pipe_arr,
+		"brake_cylinder_psi": cyl_arr,
+		"tilt_rad": tilt,
 		"brake_command": float(clampi(sim.get_brake(), 0, 5)) / 5.0,
 		"time_of_day": fposmod(clock_s / 3600.0, 24.0),
-		"weather": "Clear",
+		"weather": weather,
+		"branch_switches": branches,
 	}
 
 
@@ -416,6 +467,32 @@ func apply_save(d: Dictionary) -> void:
 	clock_s = fposmod(float(d.get("time_of_day", 12.0)), 24.0) * 3600.0
 	look_yaw = clampf(float(d.get("cab_yaw", 0.0)), -look_yaw_limit, look_yaw_limit)
 	look_pitch = clampf(float(d.get("cab_pitch", CAB_PITCH_DEFAULT)), -look_pitch_limit, look_pitch_limit)
+	# Camera pose hooks.
+	chase_yaw = float(d.get("chase_yaw", chase_yaw))
+	chase_pitch = float(d.get("chase_pitch", chase_pitch))
+	chase_distance = clampf(float(d.get("chase_distance", chase_distance)), 1.0, 300.0)
+	var fp = d.get("free_pos", null)
+	free_pos = fp.duplicate() if fp is Array and fp.size() == 3 else null
+	free_yaw = float(d.get("free_yaw", free_yaw))
+	free_pitch = float(d.get("free_pitch", free_pitch))
+	# Per-car hooks: keep the saved lists for later jobs; TrainCore has no
+	# per-car restore setters yet.
+	_saved_car_state = {
+		"car_s_m": d.get("car_s_m", []),
+		"car_speed_mps": d.get("car_speed_mps", []),
+		"coupler_slack_m": d.get("coupler_slack_m", []),
+		"brake_pipe_psi": d.get("brake_pipe_psi", []),
+		"brake_cylinder_psi": d.get("brake_cylinder_psi", []),
+		"tilt_rad": d.get("tilt_rad", []),
+		"brake_command": float(d.get("brake_command", 0.0)),
+	}
+	# Clock and weather hooks: put saved values back into settings.
+	if store != null:
+		store.settings["time_of_day"] = fposmod(float(d.get("time_of_day", 12.0)), 24.0)
+		store.settings["weather"] = _canon_weather(d.get("weather", "Clear"))
+		var bs = d.get("branch_switches", [])
+		if bs is Array:
+			store.settings["branch_switches"] = bs.duplicate()
 	set_camera_mode(str(d.get("camera_mode", "Chase")).to_lower())
 	refresh_view()
 

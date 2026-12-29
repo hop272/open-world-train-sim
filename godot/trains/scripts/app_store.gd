@@ -19,6 +19,14 @@ const CAMERAS := ["Chase", "Cab", "Side"]
 const CAMERA_KEYS := {"Chase": "chase", "Cab": "cab", "Side": "side"}
 const CAMERA_NAMES := {"chase": "Chase", "cab": "Cab", "side": "Side"}
 const SPEED_UNITS := ["Kmh", "Mph"]
+# Rust Weather enum names (written to settings.ron / save.ron) and their menu labels.
+const WEATHERS := ["Clear", "Rain", "Fog", "Snow"]
+const WEATHER_LABELS := {"Clear": "Clear", "Rain": "Overcast, rain", "Fog": "Fog", "Snow": "Snow"}
+const OW_TIME_MODES := ["Live", "Fixed", "Running"]
+const OW_WEATHER_MODES := ["Live", "Preset"]
+const DRIVE_MODES := ["Explore", "Timetable"]
+const CLOCK_SPEED_MIN := 0.01
+const CLOCK_SPEED_MAX := 7200.0
 
 var settings: Dictionary = {}
 var save: Dictionary = {}  # empty when there is no valid saved session
@@ -31,21 +39,56 @@ func _init() -> void:
 	reload_save()
 
 
+static func canonical_weather(v: Variant) -> String:
+	var s := str(v).strip_edges().to_lower()
+	if s == "rain" or s == "overcast, rain" or s == "overcast" or s == "cloudy":
+		return "Rain"
+	if s == "fog":
+		return "Fog"
+	if s == "snow":
+		return "Snow"
+	return "Clear"
+
+
+static func weather_label(v: Variant) -> String:
+	return str(WEATHER_LABELS.get(canonical_weather(v), "Clear"))
+
+
 static func default_settings() -> Dictionary:
+	# The 28 Rust Settings fields, plus three Godot-only fields (camera_mode,
+	# show_fps, selected_start) that Rust ignores when it reads the file.
 	return {
 		"quality": "Medium",
+		"fsr": true,
+		"sharpen": true,
+		"sharpen_amount": 0.35,
 		"master_volume": 0.8,
 		"mouse_sensitivity": 1.0,
-		"camera_mode": "Chase",
-		"show_fps": false,
-		"enforce_speed_limit": true,
 		"speed_unit": "Kmh",
 		"selected_route": 0,
 		"selected_train": 1,
 		"selected_activity": 0,
-		"selected_start": "",
+		"openrails_folder": "",
+		"use_osm_openworld": true,
+		"drive_mode": "Explore",
+		"explore_start": 0.0,
+		"explore_reverse": false,
+		"enforce_speed_limit": true,
+		"aws_enabled": false,
+		"branch_switches": [],
 		"time_of_day": 12.0,
 		"weather": "Clear",
+		"ow_time_mode": "Live",
+		"ow_fixed_hour": 14.0,
+		"ow_start_hour": 8.0,
+		"ow_time_speed": 1.0,
+		"ow_weather_mode": "Live",
+		"ow_weather_preset": "clear",
+		"ow_wind_ms": 2.0,
+		"ow_visibility_m": 24000.0,
+		"camera_mode": "Chase",
+		"show_fps": false,
+		"selected_start": "",
 	}
 
 
@@ -184,10 +227,24 @@ static func _fnum(v: float) -> String:
 	return s
 
 
-static func _fmt_list(name: String, values: Array) -> String:
-	if values.is_empty():
-		return name + ": [],"
-	return name + ": [" + ", ".join(PackedStringArray(values)) + "],"
+static func _fmt_str_list(values: Variant) -> String:
+	var arr: Array = values if values is Array else []
+	if arr.is_empty():
+		return "[]"
+	var parts: PackedStringArray = []
+	for v in arr:
+		parts.append(_quoted(str(v)))
+	return "[" + ", ".join(parts) + "]"
+
+
+static func _fmt_float_list(values: Variant) -> String:
+	var arr: Array = values if values is Array else []
+	if arr.is_empty():
+		return "[]"
+	var parts: PackedStringArray = []
+	for v in arr:
+		parts.append(_fnum(float(v)))
+	return "[" + ", ".join(parts) + "]"
 
 
 # --- settings ---------------------------------------------------------------
@@ -215,39 +272,86 @@ func _sanitize() -> void:
 	settings["master_volume"] = clampf(mv, 0.0, 1.0) if is_finite(mv) else 0.8
 	var ms: float = float(settings.get("mouse_sensitivity", 1.0))
 	settings["mouse_sensitivity"] = clampf(ms, 0.2, 4.0) if is_finite(ms) else 1.0
+	var sa: float = float(settings.get("sharpen_amount", 0.35))
+	settings["sharpen_amount"] = clampf(sa, 0.0, 1.0) if is_finite(sa) else 0.35
 	if not QUALITIES.has(str(settings.get("quality", "Medium"))):
 		settings["quality"] = "Medium"
 	if not CAMERAS.has(str(settings.get("camera_mode", "Chase"))):
 		settings["camera_mode"] = "Chase"
 	if not SPEED_UNITS.has(str(settings.get("speed_unit", "Kmh"))):
 		settings["speed_unit"] = "Kmh"
-	settings["show_fps"] = bool(settings.get("show_fps", false))
-	settings["enforce_speed_limit"] = bool(settings.get("enforce_speed_limit", true))
+	for k in ["fsr", "sharpen", "show_fps", "use_osm_openworld", "explore_reverse", "enforce_speed_limit", "aws_enabled"]:
+		settings[k] = bool(settings.get(k, default_settings()[k]))
+	settings["drive_mode"] = "Timetable" if str(settings.get("drive_mode", "Explore")).to_lower() == "timetable" else "Explore"
+	settings["openrails_folder"] = str(settings.get("openrails_folder", ""))
+	var es: float = float(settings.get("explore_start", 0.0))
+	settings["explore_start"] = clampf(es, 0.0, 1.0) if is_finite(es) else 0.0
+	var bs = settings.get("branch_switches", [])
+	var clean_bs: Array = []
+	if bs is Array:
+		for v in bs:
+			clean_bs.append(str(v))
+	settings["branch_switches"] = clean_bs
 	settings["selected_route"] = maxi(0, int(settings.get("selected_route", 0)))
 	settings["selected_train"] = maxi(0, int(settings.get("selected_train", 1)))
 	settings["selected_activity"] = maxi(0, int(settings.get("selected_activity", 0)))
 	settings["selected_start"] = str(settings.get("selected_start", ""))
 	var tod: float = float(settings.get("time_of_day", 12.0))
 	settings["time_of_day"] = fposmod(tod, 24.0) if is_finite(tod) else 12.0
-	settings["weather"] = str(settings.get("weather", "Clear"))
+	settings["weather"] = canonical_weather(settings.get("weather", "Clear"))
+	var otm := str(settings.get("ow_time_mode", "Live")).capitalize()
+	settings["ow_time_mode"] = otm if OW_TIME_MODES.has(otm) else "Live"
+	var ofh: float = float(settings.get("ow_fixed_hour", 14.0))
+	settings["ow_fixed_hour"] = fposmod(ofh, 24.0) if is_finite(ofh) else 14.0
+	var osh: float = float(settings.get("ow_start_hour", 8.0))
+	settings["ow_start_hour"] = fposmod(osh, 24.0) if is_finite(osh) else 8.0
+	var ots: float = float(settings.get("ow_time_speed", 1.0))
+	settings["ow_time_speed"] = clampf(ots, CLOCK_SPEED_MIN, CLOCK_SPEED_MAX) if is_finite(ots) else 1.0
+	var owm := str(settings.get("ow_weather_mode", "Live")).capitalize()
+	settings["ow_weather_mode"] = owm if OW_WEATHER_MODES.has(owm) else "Live"
+	var preset := str(settings.get("ow_weather_preset", "clear")).strip_edges()
+	settings["ow_weather_preset"] = preset if preset != "" else "clear"
+	var owind: float = float(settings.get("ow_wind_ms", 2.0))
+	settings["ow_wind_ms"] = clampf(owind, 0.0, 40.0) if is_finite(owind) else 2.0
+	var ovis: float = float(settings.get("ow_visibility_m", 24000.0))
+	settings["ow_visibility_m"] = clampf(ovis, 40.0, 40000.0) if is_finite(ovis) else 24000.0
 
 
 func encode_settings() -> String:
 	_sanitize()
 	var lines: Array = ["("]
 	lines.append("    quality: %s," % str(settings["quality"]))
+	lines.append("    fsr: %s," % ("true" if bool(settings["fsr"]) else "false"))
+	lines.append("    sharpen: %s," % ("true" if bool(settings["sharpen"]) else "false"))
+	lines.append("    sharpen_amount: %s," % _fnum(float(settings["sharpen_amount"])))
 	lines.append("    master_volume: %s," % _fnum(float(settings["master_volume"])))
 	lines.append("    mouse_sensitivity: %s," % _fnum(float(settings["mouse_sensitivity"])))
-	lines.append("    camera_mode: %s," % _quoted(str(settings["camera_mode"])))
-	lines.append("    show_fps: %s," % ("true" if bool(settings["show_fps"]) else "false"))
-	lines.append("    enforce_speed_limit: %s," % ("true" if bool(settings["enforce_speed_limit"]) else "false"))
 	lines.append("    speed_unit: %s," % str(settings["speed_unit"]))
 	lines.append("    selected_route: %d," % int(settings["selected_route"]))
 	lines.append("    selected_train: %d," % int(settings["selected_train"]))
 	lines.append("    selected_activity: %d," % int(settings["selected_activity"]))
-	lines.append("    selected_start: %s," % _quoted(str(settings["selected_start"])))
+	lines.append("    openrails_folder: %s," % _quoted(str(settings["openrails_folder"])))
+	lines.append("    use_osm_openworld: %s," % ("true" if bool(settings["use_osm_openworld"]) else "false"))
+	lines.append("    drive_mode: %s," % str(settings["drive_mode"]))
+	lines.append("    explore_start: %s," % _fnum(float(settings["explore_start"])))
+	lines.append("    explore_reverse: %s," % ("true" if bool(settings["explore_reverse"]) else "false"))
+	lines.append("    enforce_speed_limit: %s," % ("true" if bool(settings["enforce_speed_limit"]) else "false"))
+	lines.append("    aws_enabled: %s," % ("true" if bool(settings["aws_enabled"]) else "false"))
+	lines.append("    branch_switches: %s," % _fmt_str_list(settings["branch_switches"]))
 	lines.append("    time_of_day: %s," % _fnum(float(settings["time_of_day"])))
 	lines.append("    weather: %s," % str(settings["weather"]))
+	lines.append("    ow_time_mode: %s," % str(settings["ow_time_mode"]))
+	lines.append("    ow_fixed_hour: %s," % _fnum(float(settings["ow_fixed_hour"])))
+	lines.append("    ow_start_hour: %s," % _fnum(float(settings["ow_start_hour"])))
+	lines.append("    ow_time_speed: %s," % _fnum(float(settings["ow_time_speed"])))
+	lines.append("    ow_weather_mode: %s," % str(settings["ow_weather_mode"]))
+	lines.append("    ow_weather_preset: %s," % _quoted(str(settings["ow_weather_preset"])))
+	lines.append("    ow_wind_ms: %s," % _fnum(float(settings["ow_wind_ms"])))
+	lines.append("    ow_visibility_m: %s," % _fnum(float(settings["ow_visibility_m"])))
+	# Godot-only fields (Rust ignores unknown fields when it reads the file).
+	lines.append("    camera_mode: %s," % _quoted(str(settings["camera_mode"])))
+	lines.append("    show_fps: %s," % ("true" if bool(settings["show_fps"]) else "false"))
+	lines.append("    selected_start: %s," % _quoted(str(settings["selected_start"])))
 	lines.append(")")
 	return "\n".join(PackedStringArray(lines)) + "\n"
 
@@ -279,10 +383,17 @@ func summary() -> String:
 	var t: float = float(save.get("in_game_time_s", 0.0))
 	var minutes: int = int(floor(t / 60.0))
 	var seconds: int = int(floor(fposmod(t, 60.0)))
-	var hour: float = fposmod(float(save.get("time_of_day", 12.0)), 24.0)
-	var hh: int = int(floor(hour))
-	var mm: int = int(floor((hour - float(hh)) * 60.0))
-	return "%s / %s / %.1f km / %02d:%02d / %02d:%02d" % [str(save.get("route_name", "")), str(save.get("train_name", "")), float(save.get("s_front", 0.0)) / 1000.0, minutes, seconds, hh, mm]
+	var total_min: int = int(round(fposmod(float(save.get("time_of_day", 12.0)), 24.0) * 60.0)) % 1440
+	return "%s / %s / %.1f km / %02d:%02d / %02d:%02d" % [str(save.get("route_name", "")), str(save.get("train_name", "")), float(save.get("s_front", 0.0)) / 1000.0, minutes, seconds, total_min / 60, total_min % 60]
+
+
+# Rust menu Resume info line: "Resume last save: ...", "Save slot: ..." or none.
+func resume_info() -> String:
+	if not save.is_empty():
+		return "Resume last save: %s" % summary()
+	if save_message != "":
+		return "Save slot: %s" % save_message
+	return "No saved session yet."
 
 
 func validate_save(d: Dictionary) -> String:
@@ -310,10 +421,44 @@ func validate_save(d: Dictionary) -> String:
 			return "Saved camera angles are not valid."
 	if not _finite(d.get("chase_distance", null)) or float(d.get("chase_distance", 0.0)) < 1.0 or float(d.get("chase_distance", 0.0)) > 300.0:
 		return "Saved camera distance is not valid."
+	var fp = d.get("free_pos", null)
+	if fp != null:
+		if not (fp is Array) or fp.size() != 3 or not _finite(fp[0]) or not _finite(fp[1]) or not _finite(fp[2]):
+			return "Saved free camera position is not valid."
 	if not _finite(d.get("in_game_time_s", null)) or float(d.get("in_game_time_s", -1.0)) < 0.0:
 		return "Saved time is not valid."
-	if not _finite(d.get("time_of_day", null)) or float(d.get("time_of_day", -1.0)) < 0.0 or float(d.get("time_of_day", 24.0)) > 24.0:
+	if not _finite(d.get("time_of_day", null)) or float(d.get("time_of_day", -1.0)) < 0.0 or float(d.get("time_of_day", 24.0)) >= 24.0:
 		return "Saved clock time is not valid."
+	if not WEATHERS.has(str(d.get("weather", ""))):
+		return "Saved weather is not valid."
+	for k in ["car_s_m", "car_speed_mps", "coupler_slack_m", "brake_pipe_psi", "brake_cylinder_psi", "tilt_rad", "branch_switches"]:
+		if d.has(k) and d[k] != null and not (d[k] is Array):
+			return "Saved session lists are not valid."
+	var cs: Array = d.get("car_s_m", []) if d.get("car_s_m", []) is Array else []
+	var cv: Array = d.get("car_speed_mps", []) if d.get("car_speed_mps", []) is Array else []
+	if cs.size() > 128 or cv.size() > 128:
+		return "Saved car positions or speeds are not valid."
+	for v in cs:
+		if not _finite(v):
+			return "Saved car positions or speeds are not valid."
+	for v in cv:
+		if not _finite(v) or absf(float(v)) > 150.0:
+			return "Saved car positions or speeds are not valid."
+	for v in (d.get("coupler_slack_m", []) if d.get("coupler_slack_m", []) is Array else []):
+		if not _finite(v) or absf(float(v)) > 1.0:
+			return "Saved coupler state is not valid."
+	for k in ["brake_pipe_psi", "brake_cylinder_psi"]:
+		for v in (d.get(k, []) if d.get(k, []) is Array else []):
+			if not _finite(v) or float(v) < 0.0 or float(v) > 250.0:
+				return "Saved brake pressure is not valid."
+	for v in (d.get("tilt_rad", []) if d.get("tilt_rad", []) is Array else []):
+		if not _finite(v) or absf(float(v)) > 1.0:
+			return "Saved tilt is not valid."
+	if not _finite(d.get("brake_command", 0.0)) or float(d.get("brake_command", 0.0)) < 0.0 or float(d.get("brake_command", 0.0)) > 1.0:
+		return "Saved brake command is not valid."
+	for sw in (d.get("branch_switches", []) if d.get("branch_switches", []) is Array else []):
+		if str(sw).length() > 200:
+			return "Saved switch list is not valid."
 	return ""
 
 
@@ -332,6 +477,7 @@ func reload_save() -> void:
 	if why != "":
 		save_message = why
 		return
+	d["weather"] = canonical_weather(d.get("weather", "Clear"))
 	save = d
 	save_message = ""
 
@@ -343,6 +489,7 @@ func encode_save(d: Dictionary) -> String:
 	lines.append("    route_index: %d," % int(d.get("route_index", 0)))
 	lines.append("    train_name: %s," % _quoted(str(d.get("train_name", ""))))
 	lines.append("    train_index: %d," % int(d.get("train_index", 1)))
+	# Godot-only field so Resume finds the start point again (Rust ignores it).
 	lines.append("    start_point: %s," % _quoted(str(d.get("start_point", ""))))
 	lines.append("    s_front: %s," % _fnum(float(d.get("s_front", 0.0))))
 	lines.append("    speed_mps: %s," % _fnum(float(d.get("speed_mps", 0.0))))
@@ -355,21 +502,25 @@ func encode_save(d: Dictionary) -> String:
 	lines.append("    chase_distance: %s," % _fnum(float(d.get("chase_distance", 24.0))))
 	lines.append("    cab_yaw: %s," % _fnum(float(d.get("cab_yaw", 0.0))))
 	lines.append("    cab_pitch: %s," % _fnum(float(d.get("cab_pitch", -0.02))))
-	lines.append("    free_pos: None,")
+	var fp = d.get("free_pos", null)
+	if fp is Array and fp.size() == 3:
+		lines.append("    free_pos: Some([%s, %s, %s])," % [_fnum(float(fp[0])), _fnum(float(fp[1])), _fnum(float(fp[2]))])
+	else:
+		lines.append("    free_pos: None,")
 	lines.append("    free_yaw: %s," % _fnum(float(d.get("free_yaw", 0.0))))
 	lines.append("    free_pitch: %s," % _fnum(float(d.get("free_pitch", 0.0))))
-	lines.append("    drive_mode: %s," % _quoted(str(d.get("drive_mode", "Explore"))))
+	lines.append("    drive_mode: %s," % ("Timetable" if str(d.get("drive_mode", "Explore")).to_lower() == "timetable" else "Explore"))
 	lines.append("    in_game_time_s: %s," % _fnum(float(d.get("in_game_time_s", 0.0))))
-	lines.append("    car_s_m: [],")
-	lines.append("    car_speed_mps: [],")
-	lines.append("    coupler_slack_m: [],")
-	lines.append("    brake_pipe_psi: [],")
-	lines.append("    brake_cylinder_psi: [],")
-	lines.append("    tilt_rad: [],")
+	lines.append("    car_s_m: %s," % _fmt_float_list(d.get("car_s_m", [])))
+	lines.append("    car_speed_mps: %s," % _fmt_float_list(d.get("car_speed_mps", [])))
+	lines.append("    coupler_slack_m: %s," % _fmt_float_list(d.get("coupler_slack_m", [])))
+	lines.append("    brake_pipe_psi: %s," % _fmt_float_list(d.get("brake_pipe_psi", [])))
+	lines.append("    brake_cylinder_psi: %s," % _fmt_float_list(d.get("brake_cylinder_psi", [])))
+	lines.append("    tilt_rad: %s," % _fmt_float_list(d.get("tilt_rad", [])))
 	lines.append("    brake_command: %s," % _fnum(float(d.get("brake_command", 0.0))))
 	lines.append("    time_of_day: %s," % _fnum(float(d.get("time_of_day", 12.0))))
-	lines.append("    weather: %s," % str(d.get("weather", "Clear")))
-	lines.append("    branch_switches: [],")
+	lines.append("    weather: %s," % canonical_weather(d.get("weather", "Clear")))
+	lines.append("    branch_switches: %s," % _fmt_str_list(d.get("branch_switches", [])))
 	lines.append(")")
 	return "\n".join(PackedStringArray(lines)) + "\n"
 

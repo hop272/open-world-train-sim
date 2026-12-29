@@ -57,7 +57,8 @@ const CAPTIONS := {
 	"weather": "Weather:",
 }
 const ROW_ORDER := ["route", "activity", "train", "start", "heading", "time", "weather"]
-const WEATHERS := ["Clear", "Cloudy", "Rain", "Snow", "Fog"]
+const WEATHERS := ["Clear", "Overcast, rain", "Fog", "Snow"]
+const WEATHER_KEYS := ["Clear", "Rain", "Fog", "Snow"]
 const HINT := "Click a box to open its list.  Up/Down: move.  Enter: pick.  Esc: close.  Type a letter: jump.  Left/Right: route.  M: activity.  [ / ]: start.  V: direction."
 const FOOTER := "Enter: Start   F2: Options   F1: Key Commands   F9: Resume/ Replay...   Esc: Quit"
 
@@ -149,7 +150,15 @@ func setup(core_obj, points: Array, route_points: Dictionary = {}, store_obj = n
 					_point_idx = i
 					break
 		_time_h = int(round(float(_store.settings.get("time_of_day", 12.0)))) % 24
-		var wi: int = WEATHERS.find(str(_store.settings.get("weather", "Clear")))
+		var wl := str(_store.settings.get("weather", "Clear")).strip_edges().to_lower()
+		var wv := "Clear"
+		if wl == "rain" or wl == "overcast, rain" or wl == "overcast" or wl == "cloudy":
+			wv = "Rain"
+		elif wl == "fog":
+			wv = "Fog"
+		elif wl == "snow":
+			wv = "Snow"
+		var wi: int = WEATHER_KEYS.find(wv)
 		_weather_i = wi if wi >= 0 else 0
 	_train_idx = clampi(_train_idx, 0, maxi(0, _trains.size() - 1))
 	_point_idx = clampi(_point_idx, 0, maxi(0, _points.size() - 1))
@@ -169,15 +178,13 @@ func _remember() -> void:
 	_store.settings["selected_activity"] = 0
 	_store.settings["selected_start"] = str(get_selected_point().get("id", ""))
 	_store.settings["time_of_day"] = float(_time_h)
-	_store.settings["weather"] = WEATHERS[_weather_i]
+	_store.settings["weather"] = WEATHER_KEYS[_weather_i]
 	_store.save_settings()
 
 
 func _subtext() -> String:
-	if _store != null and not _store.save.is_empty():
-		return _store.summary()
-	if _store != null and _store.save_message != "":
-		return _store.save_message
+	if _store != null:
+		return _store.resume_info()
 	return "No saved session yet."
 
 
@@ -662,7 +669,8 @@ func _trigger(id: String) -> void:
 			if _store != null and not _store.save.is_empty():
 				resume_requested.emit()
 			else:
-				_status = _store.save_message if _store != null and _store.save_message != "" else "Resume/ Replay: no saved session yet."
+				var why: String = _store.save_message if _store != null and _store.save_message != "" else "No saved session yet."
+				_status = "Resume refused: %s" % why
 				queue_redraw()
 
 

@@ -28,6 +28,7 @@ const TrackSource = preload("res://trains/scripts/track_source.gd")
 const AppStore = preload("res://trains/scripts/app_store.gd")
 const WorldLook = preload("res://core/world_look.gd")
 const LoadingScreen = preload("res://ui/loading_screen.gd")
+const PauseMenu = preload("res://ui/pause_menu.gd")
 
 var core
 var session
@@ -48,6 +49,11 @@ var _loading_layer
 var _load_state := ""
 var _load_note := ""
 var _loading_captured := true
+var _pause_menu
+var _paused := false
+var _pre_pause_process := true
+var _pre_pause_input := true
+var _pause_notice := ""
 
 
 func _ready() -> void:
@@ -78,6 +84,10 @@ func _ready() -> void:
 	if map_dir != "":
 		await _run_map_proof(map_dir)
 		return
+	var pause_dir := OS.get_environment("OW_PAUSE_SHOTS")
+	if pause_dir != "":
+		await _run_pause_proof(pause_dir)
+		return
 	var shots := OS.get_environment("OW_GAME_SHOTS")
 	if shots != "":
 		await _run_proof(shots)
@@ -96,8 +106,8 @@ func _ensure_env() -> void:
 
 
 func _process(delta: float) -> void:
-	# Autosave every 10 s while driving.
-	if session != null and _menu_layer != null and not _menu_layer.visible:
+	# Autosave every 10 s while driving (not while paused).
+	if session != null and _menu_layer != null and not _menu_layer.visible and not _paused:
 		_autosave_t += delta
 		if _autosave_t >= 10.0:
 			_autosave_t = 0.0
@@ -228,31 +238,65 @@ func _on_back_requested() -> void:
 
 # Write save.ron for the running session (last train, route, start point and
 # driving state), in the same file layout as the Rust mode.
-func _save_session_now() -> void:
+func _save_session_now() -> bool:
 	if session == null or _active_point.is_empty() or store == null:
-		return
+		return false
 	var d: Dictionary = session.save_snapshot(str(_active_point.get("id", "")), str(_active_point.get("name", "")), int(store.settings.get("selected_route", 0)))
-	store.write_save(d)
+	return store.write_save(d)
+
+
+func _find_save_point(d: Dictionary) -> Dictionary:
+	var sp := str(d.get("start_point", ""))
+	var rn := str(d.get("route_name", ""))
+	if not _active_point.is_empty() and (str(_active_point.get("id", "")) == sp or str(_active_point.get("name", "")) == rn):
+		return _active_point.duplicate(true)
+	var point := _find_point(sp)
+	if not point.is_empty():
+		return point
+	for p in TrackSource.all_points():
+		if str(p.get("name", "")) == rn:
+			return p
+	return {}
+
+
+func _find_save_train_index(d: Dictionary) -> int:
+	var n: int = core.train_count()
+	if n <= 0:
+		return -1
+	var tn := str(d.get("train_name", ""))
+	for i in range(n):
+		if str(core.train_info(i).get("name", "")) == tn:
+			return i
+	return clampi(int(d.get("train_index", 0)), 0, n - 1)
 
 
 func _on_resume_requested() -> void:
-	if store == null or store.save.is_empty():
+	if store == null:
+		return
+	store.reload_save()
+	if store.save.is_empty():
+		print("[game] resume refused: %s" % store.save_message)
 		return
 	var d: Dictionary = store.save.duplicate(true)
-	var point := _find_point(str(d.get("start_point", "")))
+	var point := _find_save_point(d)
 	if point.is_empty():
-		for p in TrackSource.all_points():
-			if str(p.get("name", "")) == str(d.get("route_name", "")):
-				point = p
-				break
-	if point.is_empty():
-		print("[game] saved session route is not in this build: %s" % str(d.get("route_name", "")))
+		print("[game] resume refused: saved session route is not in this build: %s" % str(d.get("route_name", "")))
 		return
-	await _start_drive(point, clampi(int(d.get("train_index", 1)), 0, core.train_count() - 1), d)
+	var ti := _find_save_train_index(d)
+	print("[game] loading saved session: %s" % store.summary())
+	var res: Dictionary = await _start_drive(point, ti, d)
+	if bool(res.get("ok", false)):
+		print("[game] loaded saved session: %s" % store.summary())
+	else:
+		print("[game] resume refused: %s" % str(res.get("note", "")))
 
 
 func _stop_drive() -> void:
 	_stop_fx()
+	if _paused:
+		_set_paused(false)
+	if _pause_menu != null:
+		_pause_menu.close()
 	if session != null:
 		session.queue_free()
 		session = null
@@ -289,6 +333,16 @@ func _hide_loading() -> void:
 		_loading_layer.hide_loading()
 
 
+# Show the screen that launched the drive again when a build fails.
+func _restore_menu_after_fail(from_map: bool) -> void:
+	if _menu_layer != null:
+		_menu_layer.visible = true
+	if from_map and map_screen != null:
+		map_screen.visible = true
+	elif menu != null:
+		menu.visible = true
+
+
 func _remove_world(w) -> void:
 	if w == null:
 		return
@@ -314,9 +368,19 @@ func _wait_drive_ready(max_s: float = 900.0) -> bool:
 
 func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) -> Dictionary:
 	var t_all := Time.get_ticks_msec()
+	if _paused:
+		_paused = false
+	if _pause_menu != null:
+		_pause_menu.close()
 	_stop_drive()
+	var from_map: bool = map_screen != null and map_screen.visible
 	if _menu_layer != null:
 		_menu_layer.visible = false
+	# Hide the menu and map screens too, so their Esc handler is not active.
+	if menu != null:
+		menu.visible = false
+	if map_screen != null:
+		map_screen.visible = false
 	_load_state = "loading"
 	_load_note = ""
 	_loading_captured = OS.get_environment("OW_MAP_SHOTS") == ""
@@ -326,8 +390,7 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 	var note := str(res.get("note", ""))
 	if world_async == null:
 		_hide_loading()
-		if _menu_layer != null:
-			_menu_layer.visible = true
+		_restore_menu_after_fail(from_map)
 		_load_state = "failed"
 		_load_note = note
 		print("[game] could not build %s: %s" % [str(point.get("name", "")), note])
@@ -353,8 +416,7 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 				note = "The world core could not build this line: %s." % str(pr.get("error", "unknown error"))
 				_hide_loading()
 				_remove_world(world_async)
-				if _menu_layer != null:
-					_menu_layer.visible = true
+				_restore_menu_after_fail(from_map)
 				_load_state = "failed"
 				_load_note = note
 				print("[game] could not build %s: %s" % [str(point.get("name", "")), note])
@@ -372,8 +434,7 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 	if world == null or path == null:
 		note = str(fin.get("note", ""))
 		_hide_loading()
-		if _menu_layer != null:
-			_menu_layer.visible = true
+		_restore_menu_after_fail(from_map)
 		_load_state = "failed"
 		_load_note = note
 		print("[game] could not build %s: %s" % [str(point.get("name", "")), note])
@@ -419,6 +480,7 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 	_hide_loading()
 	_load_state = "done"
 	_load_note = ""
+	_pause_notice = ""
 	return {"ok": true, "note": ""}
 
 
@@ -433,7 +495,355 @@ func _find_point(id: String) -> Dictionary:
 	return {}
 
 
+# ---------------------------------------------------------------- pause + save --
+func _ensure_pause_menu() -> void:
+	if _pause_menu == null:
+		_pause_menu = PauseMenu.new()
+		add_child(_pause_menu)
+		_pause_menu.setup(self)
+
+
+# Pause stops the train simulation and opens the Rust-style pause window.
+func _set_paused(p: bool) -> void:
+	if _paused == p:
+		return
+	_paused = p
+	if p:
+		if session != null:
+			_pre_pause_process = session.is_processing()
+			_pre_pause_input = session.input_enabled
+			session.set_process(false)
+			session.input_enabled = false
+		_ensure_pause_menu()
+		_pause_menu.open(_pause_notice)
+		print("[game] paused")
+	else:
+		if _pause_menu != null:
+			_pause_menu.close()
+		if session != null:
+			session.set_process(_pre_pause_process)
+			session.input_enabled = _pre_pause_input
+		print("[game] resumed")
+
+
+func _pause_continue() -> void:
+	if _paused:
+		_set_paused(false)
+
+
+# F6 / pause row Save your game: write save.ron now, even while driving.
+func _pause_save() -> void:
+	if session == null or store == null:
+		return
+	var ok: bool = _save_session_now()
+	if ok:
+		_pause_notice = "Session saved: %s" % store.summary()
+		print("[game] session saved: %s summary='%s'" % [store.save_path(), store.summary()])
+	else:
+		_pause_notice = "Save failed: could not write save.ron"
+		print("[game] save failed: %s" % store.save_path())
+	if _pause_menu != null:
+		_pause_menu.set_notice(_pause_notice)
+
+
+# F9 / pause row Load saved session: re-read save.ron, rebuild that route and
+# apply the saved train state (the loading screen runs as for Start).
+func _pause_load() -> bool:
+	if session == null or store == null:
+		return false
+	store.reload_save()
+	if store.save.is_empty():
+		var why: String = store.save_message if store.save_message != "" else "No saved session yet."
+		_pause_notice = "Resume refused: %s" % why
+		print("[game] resume refused: %s" % why)
+		if _pause_menu != null:
+			_pause_menu.set_notice(_pause_notice)
+		return false
+	var d: Dictionary = store.save.duplicate(true)
+	var point := _find_save_point(d)
+	var ti := _find_save_train_index(d)
+	if point.is_empty() or ti < 0:
+		_pause_notice = "Resume refused: saved session route or train is not in this build."
+		print("[game] %s" % _pause_notice)
+		if _pause_menu != null:
+			_pause_menu.set_notice(_pause_notice)
+		return false
+	var sum: String = store.summary()
+	_set_paused(false)
+	print("[game] loading saved session: %s" % sum)
+	var res: Dictionary = await _start_drive(point, ti, d)
+	if bool(res.get("ok", false)):
+		print("[game] loaded saved session: %s" % sum)
+		return true
+	_pause_notice = "Resume refused: %s" % str(res.get("note", ""))
+	print("[game] %s" % _pause_notice)
+	return false
+
+
+# Restart / Backspace: reload the same route at its start.
+func _pause_restart() -> void:
+	if session == null or _active_point.is_empty():
+		return
+	var point := _active_point.duplicate(true)
+	var ti: int = int(session.train_index)
+	var load_save: Dictionary = {}
+	_set_paused(false)
+	print("[game] restart: %s (train %d)" % [str(point.get("name", "")), ti])
+	var res: Dictionary = await _start_drive(point, ti, load_save)
+	print("[game] restart done: ok=%s" % str(res.get("ok", false)))
+
+
+func _pause_main_menu() -> void:
+	if session == null:
+		return
+	_save_session_now()
+	_set_paused(false)
+	_stop_drive()
+	_active_point = {}
+	if store != null:
+		store.reload_save()
+	_open_menu()
+	if menu != null:
+		menu.queue_redraw()
+	print("[game] main menu")
+
+
+func _pause_quit() -> void:
+	_save_session_now()
+	_set_paused(false)
+	print("[game] quit")
+	get_tree().quit(0)
+
+
+# Content Report page: the data the current drive is using.
+func _content_report_lines() -> Array:
+	var lines: Array = []
+	lines.append("Open World Train Sim - Content Report")
+	if _active_point.is_empty():
+		lines.append("Route: (none)")
+	else:
+		var pt: Dictionary = _active_point
+		lines.append("Route: %s" % str(pt.get("name", "")))
+		lines.append("Start point: %s   Area: %s" % [str(pt.get("id", "")), str(pt.get("area", "(map route)"))])
+		lines.append("Start lat/lon: %.5f, %.5f   Heading: %.1f deg" % [float(pt.get("lat", 0.0)), float(pt.get("lon", 0.0)), float(pt.get("heading_deg", 0.0))])
+		if pt.has("lat2") and pt.has("lon2"):
+			lines.append("End lat/lon: %.5f, %.5f" % [float(pt.get("lat2", 0.0)), float(pt.get("lon2", 0.0))])
+		var o: Dictionary = pt.get("opts", {})
+		lines.append("Route options: back=%.0f m ahead=%.0f m workers=%s" % [float(o.get("back", 0.0)), float(o.get("ahead", 0.0)), str(o.get("stream_workers", "default"))])
+	var cdir: String = TrackSource.cache_dir()
+	lines.append("Cache folder: %s" % cdir)
+	var d := DirAccess.open(cdir)
+	if d == null:
+		lines.append("Cache: folder not found")
+	else:
+		var files: Array = d.get_files()
+		files.sort()
+		var listed := 0
+		for f in files:
+			if f.ends_with(".json") or f.ends_with(".owdem"):
+				var fa := FileAccess.open(cdir.path_join(f), FileAccess.READ)
+				var sz: int = fa.get_length() if fa != null else 0
+				if fa != null:
+					fa.close()
+				lines.append("Cache: %s (%.1f MB)" % [f, float(sz) / 1048576.0])
+				listed += 1
+		if listed == 0:
+			lines.append("Cache: no OSM/DEM files yet")
+	if world != null:
+		var st: Dictionary = world.stats()
+		lines.append("World route: %.0f m (s %.0f..%.0f)   Tiles: %d x %.0f m" % [float(st.get("routes_last_s", 0.0)) - float(st.get("routes_first_s", 0.0)), float(st.get("routes_first_s", 0.0)), float(st.get("routes_last_s", 0.0)), int(world.tile_count()), float(world.tile_len())])
+		lines.append("Track: %.0f m; ways=%d track_edges=%d loose_ends=%d joins=%d dead_ends=%d frogs=%d buffers=%d osm_stops=%d" % [float(st.get("track_len", 0.0)), int(st.get("ways", 0)), int(st.get("track_edges", 0)), int(st.get("loose_ends", 0)), int(st.get("shared_junctions", 0)), int(st.get("dead_ends", 0)), int(st.get("frogs", 0)), int(st.get("buffer_stops", 0)), int(st.get("osm_buffer_stops", 0))])
+		lines.append("Ground: tris=%.0f verts=%d cut_max=%.1f m fill_max=%.1f m" % [float(st.get("ground_tris", 0.0)), int(st.get("ground_verts", 0)), float(st.get("cut_max", 0.0)), float(st.get("fill_max", 0.0))])
+		lines.append("Track meshes: rail_tris=%d ballast_tris=%d sleeper_tris=%d" % [int(st.get("rail_tris", 0)), int(st.get("ballast_tris", 0)), int(st.get("sleeper_tris", 0))])
+		lines.append("Lineside: crossings=%d stations=%d platforms=%d boards=%d footbridges=%d subways=%d" % [int(st.get("crossings", 0)), int(st.get("stations", 0)), int(st.get("platforms", 0)), int(st.get("station_boards", 0)), int(st.get("footbridges", 0)), int(st.get("subways", 0))])
+		var li: Dictionary = world.lineside_info()
+		for s in li.get("stations", []):
+			lines.append("Station: %s (%d platforms)" % [str(s.get("name", "")), int(s.get("platforms", 0))])
+		var sc: Dictionary = world.scenery_info()
+		lines.append("Scenery: buildings=%d signals=%d masts=%d trees=%d bushes=%d walls=%d roads=%d water=%d bridges=%d violations=%d tris=%d" % [int(sc.get("buildings_placed", 0)), int(sc.get("signals_placed", 0)), int(sc.get("masts_placed", 0)), int(sc.get("trees_placed", 0)), int(sc.get("bushes_placed", 0)), int(sc.get("wall_panels", 0)), int(sc.get("roads_placed", 0)), int(sc.get("water_areas_placed", 0)), int(sc.get("bridges_placed", 0)), int(sc.get("clearances_violations", 0)), int(sc.get("scenery_tris", 0))])
+		var ss: Dictionary = world.stream_stats()
+		lines.append("Stream: window [%d..%d] behind=%.0f ahead=%.0f loaded=%d queued=%d building=%d loaded_mb=%.1f workers=%d built_total=%d" % [int(ss.get("window_first", 0)), int(ss.get("window_last", 0)), float(ss.get("behind", 0.0)), float(ss.get("ahead", 0.0)), int(ss.get("loaded_count", 0)), int(ss.get("queued_count", 0)), int(ss.get("building_count", 0)), float(ss.get("loaded_mb", 0.0)), int(ss.get("worker_threads", 0)), int(ss.get("tiles_built_total", 0))])
+	if session != null:
+		var nveh: int = int(session.info.get("vehicles", []).size())
+		lines.append("Train: %s (%s)   vehicles=%d   drive path=%.0f m" % [str(session.info.get("name", "")), str(session.info.get("number", "")), nveh, path.length if path != null else 0.0])
+		lines.append("State: s=%.1f m speed=%.1f km/h throttle=%d brake=%d reverser=%d camera=%s elapsed=%.0f s" % [session.sim.get_s_front(), session.sim.speed_kmh(), session.sim.get_throttle(), session.sim.get_brake(), session.sim.get_reverser(), session.camera_mode, session.elapsed_s])
+		lines.append("Clock: time_of_day=%.3f h   weather=%s" % [fposmod(session.clock_s / 3600.0, 24.0), AppStore.canonical_weather(store.settings.get("weather", "Clear")) if store != null else "Clear"])
+	if store != null:
+		lines.append("Settings file: %s" % store.settings_path())
+		lines.append("Save file: %s" % store.save_path())
+		if store.save.is_empty():
+			lines.append("Save slot: %s" % store.save_message)
+		else:
+			lines.append("Save summary: %s" % store.summary())
+		var la: String = store.last_area_path()
+		var latxt := FileAccess.get_file_as_string(la).strip_edges() if FileAccess.file_exists(la) else "(none)"
+		lines.append("Last area file: %s -> %s" % [la, latxt])
+	var ver: Dictionary = Engine.get_version_info()
+	lines.append("Engine: Godot %s" % str(ver.get("string", "")))
+	return lines
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if not (event is InputEventKey):
+		return
+	var k: InputEventKey = event
+	if not k.pressed or k.echo:
+		return
+	if session == null:
+		return
+	if _paused:
+		if _pause_menu != null and _pause_menu.handle_key(k):
+			get_viewport().set_input_as_handled()
+		return
+	match k.keycode:
+		KEY_ESCAPE:
+			_set_paused(true)
+			get_viewport().set_input_as_handled()
+		KEY_F6:
+			_pause_save()
+			get_viewport().set_input_as_handled()
+		KEY_F9:
+			_pause_load()
+			get_viewport().set_input_as_handled()
+
+
 # ---------------------------------------------------------------- proof -------
+func _pause_row_center(id: String) -> Vector2:
+	if _pause_menu == null:
+		return Vector2(-1.0, -1.0)
+	_pause_menu._layout()
+	for i in range(_pause_menu.ROW_LABELS.size()):
+		if str(_pause_menu.ROW_LABELS[i][0]) == id:
+			var r: Rect2 = _pause_menu._row_rects[i]
+			return r.position + r.size * 0.5
+	return Vector2(-1.0, -1.0)
+
+
+# Pause / save / load / restart / main menu / quit proof (OW_PAUSE_SHOTS=<dir>).
+func _run_pause_proof(dir: String) -> void:
+	DirAccess.make_dir_recursive_absolute(dir)
+	_ensure_env()
+	_open_menu()
+	await _frames(2)
+	menu.select_train(1)
+	menu.select_point(0)
+	await _frames(2)
+	menu.start_requested.emit(1, "scenario_stirling")
+	await _wait_drive_ready()
+	if session == null or world == null or path == null:
+		print("[proof] FAILED: no real driving session for scenario_stirling")
+		get_tree().quit(1)
+		return
+	# Drive a little, then Esc opens the pause window.
+	session.input_enabled = false
+	session.sim.set_reverser(0)
+	session.sim.set_brake(0)
+	session.sim.set_throttle(4)
+	session.simulate(6.0)
+	session.refresh_view()
+	var s_before: float = session.sim.get_s_front()
+	await _frames(3)
+	var s_moving: float = session.sim.get_s_front()
+	# F6 while driving (not paused): save without pausing.
+	await _press_key(KEY_F6)
+	await _frames(2)
+	print("[proof] save F6 while driving: paused=%s notice='%s' exists=%s" % [str(_paused), str(_pause_notice), str(FileAccess.file_exists(store.save_path()))])
+	await _press_key(KEY_ESCAPE)
+	await _frames(3)
+	print("[proof] pause open: visible=%s paused=%s sim_process=%s rows=%d notice='%s' s_moving=%.2f -> %.2f" % [str(_pause_menu != null and _pause_menu.visible), str(_paused), str(session.is_processing()), _pause_menu.ROW_LABELS.size() if _pause_menu != null else 0, str(_pause_notice), s_before, s_moving])
+	await _save(dir, "70_pause_window.png")
+	var s_p1: float = session.sim.get_s_front()
+	await _frames(20)
+	var s_p2: float = session.sim.get_s_front()
+	print("[proof] pause holds simulation: s %.3f -> %.3f over 20 frames (moved %.4f m)" % [s_p1, s_p2, absf(s_p2 - s_p1)])
+	# Key Commands page (F1), then back.
+	await _press_key(KEY_F1)
+	await _frames(3)
+	print("[proof] key commands page: mode=%s visible=%s" % [str(_pause_menu._mode), str(_pause_menu.visible)])
+	await _save(dir, "71_pause_key_commands.png")
+	await _press_key(KEY_ESCAPE)
+	await _frames(2)
+	# Content report page (F10), then back.
+	await _press_key(KEY_F10)
+	await _frames(3)
+	print("[proof] content report page: mode=%s lines=%d" % [str(_pause_menu._mode), _pause_menu._report_lines.size()])
+	await _save(dir, "72_pause_content_report.png")
+	await _press_key(KEY_ESCAPE)
+	await _frames(2)
+	# F6 save while paused (pause window hotkey).
+	await _press_key(KEY_F6)
+	await _frames(2)
+	var save_txt: String = FileAccess.get_file_as_string(store.save_path())
+	print("[proof] pause save F6: notice='%s' path=%s exists=%s version2=%s weather=%s car_s=%s" % [str(_pause_notice), store.save_path(), str(FileAccess.file_exists(store.save_path())), str(save_txt.contains("version: 2")), str(save_txt.contains("weather: ")), str(save_txt.contains("car_s_m: ["))])
+	# settings.ron full Rust fields and weather names round-trip.
+	var stxt: String = FileAccess.get_file_as_string(store.settings_path())
+	var rust_fields := ["quality", "fsr", "sharpen", "sharpen_amount", "master_volume", "mouse_sensitivity", "speed_unit", "selected_route", "selected_train", "selected_activity", "openrails_folder", "use_osm_openworld", "drive_mode", "explore_start", "explore_reverse", "enforce_speed_limit", "aws_enabled", "branch_switches", "time_of_day", "weather", "ow_time_mode", "ow_fixed_hour", "ow_start_hour", "ow_time_speed", "ow_weather_mode", "ow_weather_preset", "ow_wind_ms", "ow_visibility_m"]
+	var missing: Array = []
+	for f in rust_fields:
+		if not stxt.contains("    %s:" % f):
+			missing.append(f)
+	var w_ok: bool = false
+	var w_label := ""
+	if store != null:
+		store.settings["weather"] = "Overcast, rain"
+		store.save_settings()
+		var fresh_s = AppStore.new()
+		w_ok = str(fresh_s.settings.get("weather", "")) == "Rain"
+		w_label = AppStore.weather_label(fresh_s.settings.get("weather", ""))
+		store.settings["weather"] = "Rain"
+		store.save_settings()
+		var stxt2: String = FileAccess.get_file_as_string(store.settings_path())
+		print("[proof] settings.ron: fields=%d missing=%s weather_value=Rain in_file=%s label='%s' roundtrip=%s" % [rust_fields.size(), str(missing), str(stxt2.contains("weather: Rain")), w_label, str(w_ok)])
+	# Fresh reader must read the save and settings (weather names and lists).
+	var fresh = AppStore.new()
+	print("[proof] save.ron reload: ok=%s version=%d route='%s' train='%s' s_front=%.1f throttle=%d weather=%s time_of_day=%.3f car_s=%d car_v=%d camera=%s cab_yaw=%.3f" % [str(not fresh.save.is_empty()), int(fresh.save.get("version", 0)), str(fresh.save.get("route_name", "")), str(fresh.save.get("train_name", "")), float(fresh.save.get("s_front", 0.0)), int(fresh.save.get("throttle", 0)), str(fresh.save.get("weather", "")), float(fresh.save.get("time_of_day", 0.0)), (fresh.save.get("car_s_m", []) as Array).size(), (fresh.save.get("car_speed_mps", []) as Array).size(), str(fresh.save.get("camera_mode", "")), float(fresh.save.get("cab_yaw", 0.0))])
+	# Continue playing row (mouse click) works.
+	session.input_enabled = false
+	await _press_key(KEY_ESCAPE)
+	await _frames(2)
+	await _click_at(_pause_row_center("resume"))
+	await _frames(2)
+	print("[proof] pause row Continue playing: paused=%s pause_visible=%s" % [str(_paused), str(_pause_menu.visible if _pause_menu != null else false)])
+	# F9 while driving (not paused): rebuild the route and restore the save.
+	var s_saved: float = session.sim.get_s_front()
+	var th_saved: int = session.sim.get_throttle()
+	await _press_key(KEY_F9)
+	await _frames(2)
+	await _wait_drive_ready()
+	var s_loaded: float = session.sim.get_s_front() if session != null else -1.0
+	print("[proof] load F9 while driving: paused=%s session=%s s %.1f -> %.1f throttle %d -> %d camera=%s" % [str(_paused), str(session != null), s_saved, s_loaded, th_saved, session.sim.get_throttle() if session != null else -1, session.camera_mode if session != null else "?"])
+	await _frames(3)
+	await _save(dir, "73_after_load.png")
+	# Restart row (mouse click): same route at its start.
+	var path_len_before: float = path.length
+	session.input_enabled = false
+	await _press_key(KEY_ESCAPE)
+	await _frames(2)
+	await _click_at(_pause_row_center("restart"))
+	await _frames(2)
+	await _wait_drive_ready()
+	var s_restart: float = session.sim.get_s_front() if session != null else -1.0
+	print("[proof] pause row Restart: session=%s s %.1f -> %.1f path %.0f -> %.0f paused=%s" % [str(session != null), s_loaded, s_restart, path_len_before, path.length if path != null else 0.0, str(_paused)])
+	await _frames(3)
+	# Main menu row (mouse click): stops the drive and returns to the menu.
+	session.input_enabled = false
+	await _press_key(KEY_ESCAPE)
+	await _frames(2)
+	await _click_at(_pause_row_center("menu"))
+	await _frames(4)
+	print("[proof] pause row Main menu: session=%s menu_visible=%s resume_wording='%s' last_area='%s'" % [str(session != null), str(menu != null and menu.visible), menu._subtext() if menu != null else "", FileAccess.get_file_as_string(store.last_area_path()).strip_edges()])
+	# Quit row (mouse click): open the pause window over the menu (no route
+	# rebuild needed) and confirm the click makes the app exit with code 0.
+	_ensure_pause_menu()
+	_pause_menu.open("")
+	await _frames(3)
+	print("[proof] pause row Quit click at %s" % str(_pause_row_center("quit")))
+	await _click_at(_pause_row_center("quit"))
+	await _frames(3)
+	print("[proof] FAILED: Quit row did not quit")
+	get_tree().quit(1)
+
+
 func _freeze() -> void:
 	if session != null:
 		session.set_process(false)
@@ -1263,7 +1673,7 @@ func _run_proof(dir: String) -> void:
 	print("[proof] reload from disk: settings equal=%s (quality=%s volume=%.2f camera=%s fps=%s train=%d start=%s); save equal=%s summary='%s'" % [str(same_settings), str(fresh.settings["quality"]), float(fresh.settings["master_volume"]), str(fresh.settings["camera_mode"]), str(fresh.settings["show_fps"]), int(fresh.settings["selected_train"]), str(fresh.settings["selected_start"]), str(same_save), fresh.summary()])
 	var prev_s: float = session.sim.get_s_front()
 	menu.resume_requested.emit()
-	await _frames(3)
+	await _wait_drive_ready()
 	if session == null or world == null or path == null:
 		print("[proof] FAILED: Resume did not rebuild the saved session")
 		get_tree().quit(1)
