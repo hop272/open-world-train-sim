@@ -1,6 +1,7 @@
 // Open World Train Sim - Godot 4 C++ core: data, ground, track and junctions.
 #include "ow_core.hpp"
 #include "ow_lineside.hpp"
+#include "ow/scenery_consts.hpp"
 
 #include <fstream>
 #include <iterator>
@@ -130,7 +131,9 @@ struct World::Impl {
     // ground grid in corridor coordinates
     int ns = 0, nt = 0;
     double g_s0 = 0, g_ds = 4;
+    std::vector<double> scols; // s coordinate of every grid row (world s; non-uniform at tunnel portals)
     std::vector<double> tcols; // lateral grid coordinates (fine near the route, coarser outward)
+    std::vector<owx::RailSpanInfo> spans; // rail bridges and tunnels on the driven line
     std::vector<double> gh, gn; // ground height and natural height
 
     // junction results
@@ -956,13 +959,13 @@ double World::natural_height(double x, double z) const { return impl_ ? impl_->d
 
 double World::ground_height(double x, double z) const {
     const Impl &I = *impl_;
-    if (I.ns > 1 && I.nt > 1) {
+    if (I.ns > 1 && I.nt > 1 && (int)I.scols.size() == I.ns) {
         double t = 0;
         double s = I.s_of_point({x, z}, &t);
-        double fs = (s - I.g_s0) / I.g_ds;
-        if (fs >= 0 && fs <= I.ns - 1 && t >= I.tcols.front() && t <= I.tcols.back()) {
-            int i = std::min(I.ns - 2, (int)fs);
-            double us = fs - i;
+        if (s >= I.scols.front() && s <= I.scols.back() && t >= I.tcols.front() && t <= I.tcols.back()) {
+            auto is = std::upper_bound(I.scols.begin(), I.scols.end(), s);
+            int i = std::min(I.ns - 2, std::max(0, (int)(is - I.scols.begin()) - 1));
+            double us = (s - I.scols[i]) / (I.scols[i + 1] - I.scols[i]);
             auto it = std::upper_bound(I.tcols.begin(), I.tcols.end(), t);
             int j = std::min(I.nt - 2, std::max(0, (int)(it - I.tcols.begin()) - 1));
             double ut = (t - I.tcols[j]) / (I.tcols[j + 1] - I.tcols[j]);
@@ -998,7 +1001,28 @@ void World::build_ground() {
     double s0 = -cfg.back - 80.0, s1 = cfg.ahead + 30.0;
     double fine_half = std::min(cfg.ground_fine_half, cfg.ground_half);
     I.g_s0 = s0; I.g_ds = cell;
-    I.ns = (int)std::ceil((s1 - s0) / cell) + 1;
+    // s columns: uniform cell, plus two columns at every tunnel portal plane
+    // (portal s +- 0.04 m) so the ground steps from the cutting up to the hill over
+    // the bore in one thin row pair, and the tunnel mouth can stay open between them.
+    {
+        std::vector<double> sc;
+        int ncol = (int)std::ceil((s1 - s0) / cell) + 1;
+        for (int i = 0; i < ncol; ++i) sc.push_back(s0 + i * cell);
+        for (const owx::RailSpanInfo &sp : I.spans) {
+            if (sp.kind != 1) continue;
+            for (double e : {sp.s0, sp.s1}) {
+                for (double off : {-0.04, 0.04}) {
+                    double v = e + off;
+                    if (v > s0 + 0.5 && v < s1 - 0.5) sc.push_back(v);
+                }
+            }
+        }
+        std::sort(sc.begin(), sc.end());
+        I.scols.clear();
+        for (double v : sc)
+            if (I.scols.empty() || v - I.scols.back() > 0.02) I.scols.push_back(v);
+        I.ns = (int)I.scols.size();
+    }
     // Lateral grid: fine cells near the route so every track keeps its flat formation strip,
     // then growing cells out to the edge of the loaded ground.
     {
@@ -1032,10 +1056,42 @@ void World::build_ground() {
     std::vector<double> row(static_cast<size_t>(I.nt));
     std::vector<char> flat(static_cast<size_t>(I.nt));
     std::vector<double> drow(static_cast<size_t>(I.nt)), frow(static_cast<size_t>(I.nt));
+    // Rail structures on the driven line (Rust rules):
+    //  * tunnel: every ground point over the bore is raised to hill cover (rail + 8.1 m);
+    //  * bridge: the terrain stays the raw valley, capped below the deck underside.
+    auto span_at = [&](double s, int kind) -> const owx::RailSpanInfo * {
+        for (const owx::RailSpanInfo &sp : I.spans)
+            if (sp.kind == kind && s > sp.s0 + 1e-6 && s < sp.s1 - 1e-6) return &sp;
+        return nullptr;
+    };
     for (int i = 0; i < I.ns; ++i) {
-        double s = s0 + i * cell;
+        double s = I.scols[i];
         V2 rp, dir, lat;
         I.route_frame(s, rp, dir, lat);
+        const owx::RailSpanInfo *tun = span_at(s, 1);
+        const owx::RailSpanInfo *brg = span_at(s, 0);
+        if (tun || brg) {
+            double cover = I.rail_level(s) + scenery_const::kTunnelCover;
+            double cap = I.rail_level(s) - scenery_const::kDeckTopDrop - scenery_const::kDeckThick - 0.35;
+            for (int j = 0; j < I.nt; ++j) {
+                double t = I.tcols[j];
+                double x = rp.x + lat.x * t, z = rp.z + lat.z * t;
+                size_t id = (size_t)i * I.nt + j;
+                wx[id] = x; wz[id] = z;
+                double nat = I.dem_at_xy(x, z);
+                I.gn[id] = nat;
+                drow[j] = 0; frow[j] = 0; flat[j] = 1;
+                row[j] = tun ? std::max(nat, cover) : std::min(nat, cap);
+            }
+            for (int j = 0; j < I.nt; ++j) {
+                size_t id = (size_t)i * I.nt + j;
+                double nat = I.gn[id];
+                I.gh[id] = row[j];
+                cut_max = std::max(cut_max, nat - row[j]);
+                fill_max = std::max(fill_max, row[j] - nat);
+            }
+            continue;
+        }
         bool any_flat = false;
         for (int j = 0; j < I.nt; ++j) {
             double t = I.tcols[j];
@@ -1096,9 +1152,9 @@ void World::build_ground() {
     auto normal_at = [&](int i, int j) {
         int ia = std::max(0, i - 1), ib = std::min(I.ns - 1, i + 1);
         int ja = std::max(0, j - 1), jb = std::min(I.nt - 1, j + 1);
-        double dhds = (I.gh[(size_t)ib * I.nt + j] - I.gh[(size_t)ia * I.nt + j]) / ((ib - ia) * I.g_ds);
+        double dhds = (I.gh[(size_t)ib * I.nt + j] - I.gh[(size_t)ia * I.nt + j]) / (I.scols[ib] - I.scols[ia]);
         double dhdt = (I.gh[(size_t)i * I.nt + jb] - I.gh[(size_t)i * I.nt + ja]) / (I.tcols[jb] - I.tcols[ja]);
-        double s = I.g_s0 + i * I.g_ds;
+        double s = I.scols[i];
         V2 rp, dir, lat;
         I.route_frame(s, rp, dir, lat);
         Vec3 slope{dir.x * dhds + lat.x * dhdt, 0, dir.z * dhds + lat.z * dhdt};
@@ -1117,8 +1173,21 @@ void World::build_ground() {
     double ref_sign = quad_area(I.ns / 2, I.nt / 2) >= 0 ? 1.0 : -1.0;
     auto quad_ok = [&](int i, int j) {
         double ar = quad_area(i, j) * ref_sign;
-        double nominal = I.g_ds * (I.tcols[j + 1] - I.tcols[j]);
+        double nominal = (I.scols[i + 1] - I.scols[i]) * (I.tcols[j + 1] - I.tcols[j]);
         return ar > 0.08 * nominal;
+    };
+    // Tunnel portals: the thin quad between the two portal columns is left open
+    // across the mouth (|t| <= 4.6 m); the stone headwall closes it from outside.
+    auto portal_open = [&](int i, int j) {
+        if (I.tcols[j] < -scenery_const::kTunnelOpeningHalf - 1e-6 ||
+            I.tcols[j + 1] > scenery_const::kTunnelOpeningHalf + 1e-6)
+            return false;
+        for (const owx::RailSpanInfo &sp : I.spans) {
+            if (sp.kind != 1) continue;
+            for (double e : {sp.s0, sp.s1})
+                if (I.scols[i] < e - 0.02 && I.scols[i + 1] > e + 0.02) return true;
+        }
+        return false;
     };
 
     // top surface
@@ -1148,6 +1217,7 @@ void World::build_ground() {
     for (int i = 0; i + 1 < I.ns; ++i) {
         for (int j = 0; j + 1 < I.nt; ++j) {
             if (!quad_ok(i, j)) { ++skipped; continue; }  // folded / collapsed inside a curve
+            if (portal_open(i, j)) continue;              // open tunnel mouth
             uint32_t a = top_id[(size_t)i * I.nt + j], b = top_id[(size_t)(i + 1) * I.nt + j];
             uint32_t c = top_id[(size_t)(i + 1) * I.nt + j + 1], d = top_id[(size_t)i * I.nt + j + 1];
             // Godot front faces wind clockwise: a,b,c,d is up-facing for this grid orientation.
@@ -1216,7 +1286,7 @@ void World::build_ground() {
     }
     for (int i = 0; i + 1 < I.ns; ++i) {
         for (int j = 0; j + 1 < I.nt; ++j) {
-            if (!quad_ok(i, j)) continue;
+            if (!quad_ok(i, j) || portal_open(i, j)) continue;
             uint32_t a = bot_id[(size_t)i * I.nt + j], b = bot_id[(size_t)(i + 1) * I.nt + j];
             uint32_t c = bot_id[(size_t)(i + 1) * I.nt + j + 1], d = bot_id[(size_t)i * I.nt + j + 1];
             ground_shell.add_tri(a, c, b);
@@ -1245,7 +1315,7 @@ void World::build_ground() {
         // t = t0 edge (j=0): outward normal is -lat; t = t1 edge (j=nt-1): +lat
         for (int side = 0; side < 2; ++side) {
             int j = side ? I.nt - 1 : 0;
-            double s = I.g_s0 + (i + 0.5) * I.g_ds;
+            double s = 0.5 * (I.scols[i] + I.scols[i + 1]);
             V2 rp, dir, lat;
             I.route_frame(s, rp, dir, lat);
             double sign = side ? 1.0 : -1.0;
@@ -1256,7 +1326,7 @@ void World::build_ground() {
         // s = s0 edge (i=0): outward is -dir; s = s1 edge: +dir
         for (int side = 0; side < 2; ++side) {
             int i = side ? I.ns - 1 : 0;
-            double s = I.g_s0 + (side ? (I.ns - 1) : 0) * I.g_ds;
+            double s = I.scols[i];
             V2 rp, dir, lat;
             I.route_frame(s, rp, dir, lat);
             double sign = side ? 1.0 : -1.0;
@@ -1473,6 +1543,20 @@ void World::build_lineside() {
         V2 p = I.to_local(lat, lon);
         return ground_height(p.x, p.z);
     };
+    in.natural_fn = [this, &I](double lat, double lon) {
+        V2 p = I.to_local(lat, lon);
+        return natural_height(p.x, p.z);
+    };
+    // Rail spans (world s -> DrivenLine s) and the placement window (inside the built ground).
+    for (const owx::RailSpanInfo &sp : I.spans)
+        in.spans.push_back(owx::RailSpanInfo{sp.kind, sp.s0 - I.route_s0, sp.s1 - I.route_s0});
+    {
+        double gs0 = I.scols.empty() ? I.g_s0 : I.scols.front();
+        double gs1 = I.scols.empty() ? I.g_s0 + (I.ns - 1) * I.g_ds : I.scols.back();
+        in.place_s_min = (gs0 + 1.0) - I.route_s0;
+        in.place_s_max = (gs1 - 1.0) - I.route_s0;
+        in.place_t_max = c.ground_half - 5.0;
+    }
     // Every track in the corridor, with its rail-top heights, so platforms of
     // other tracks can be built at their real height and offset from their own track.
     for (const Track &tr : I.tracks) {
@@ -1501,6 +1585,21 @@ void World::build_lineside() {
     board = std::move(out.board);
     bridge = std::move(out.bridge);
     subway = std::move(out.subway);
+    s_building = std::move(out.s_building);
+    s_signal = std::move(out.s_signal);
+    s_tree = std::move(out.s_tree);
+    s_bush = std::move(out.s_bush);
+    s_barrier = std::move(out.s_barrier);
+    s_water = std::move(out.s_water);
+    s_road = std::move(out.s_road);
+    s_structure = std::move(out.s_structure);
+    scenery_stats = std::move(out.scenery_stats);
+    s_signal_marks = std::move(out.signal_marks);
+    s_building_marks = std::move(out.building_marks);
+    scenery_tris = out.scenery_tris;
+    rail_bridges = out.rail_bridges;
+    rail_tunnels = out.rail_tunnels;
+    tunnel_portals = out.tunnel_portals;
     boards = std::move(out.boards);
     cross_list = std::move(out.cross_list);
     station_list = std::move(out.station_list);
@@ -1522,6 +1621,40 @@ void World::build_lineside() {
     for (const auto &d : out.diagnoses) { lineside_note += d; lineside_note += "\n"; }
 }
 
+// Rail bridge and tunnel spans on the route (OSM rail way bridge / tunnel tags and
+// the natural DEM). Runs before build_ground so the terrain can leave the valley
+// under a bridge and raise the hill cover over a tunnel bore.
+static void load_rail_spans(World &W, World::Impl &I, const WorldConfig &c) {
+    I.spans.clear();
+    std::string path = c.cache_dir + "/osm_" + c.area + ".json";
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return;
+    std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    if (text.size() < 64) return;
+    owx::Input in;
+    in.osm_json = std::move(text);
+    in.origin_lat = c.start_lat;
+    in.origin_lon = c.start_lon;
+    for (size_t i = 0; i < I.route_pts.size() && i < I.R.size(); ++i) {
+        double lat = 0, lon = 0;
+        I.to_geo(I.route_pts[i].x, I.route_pts[i].z, lat, lon);
+        in.lat.push_back(lat);
+        in.lon.push_back(lon);
+        in.rail_y.push_back(I.R[i]);
+    }
+    in.natural_fn = [&W, &I](double lat, double lon) {
+        V2 p = I.to_local(lat, lon);
+        return W.natural_height(p.x, p.z);
+    };
+    owx::find_structures(in, I.spans);
+    // Ground-grid rows are indexed in world s (= DrivenLine s + route_s0).
+    for (owx::RailSpanInfo &sp : I.spans) {
+        sp.s0 += I.route_s0;
+        sp.s1 += I.route_s0;
+    }
+    W.spans = I.spans;
+}
+
 bool World::load_and_build(const WorldConfig &c) {
     cfg = c;
     delete impl_;
@@ -1532,6 +1665,7 @@ bool World::load_and_build(const WorldConfig &c) {
     if (!error.empty()) return false;
     prepare_tracks(*impl_, cfg);
     build_junctions(*this, *impl_, cfg);
+    load_rail_spans(*this, *impl_, cfg);
     build_ground();
     build_track();
     build_lineside();

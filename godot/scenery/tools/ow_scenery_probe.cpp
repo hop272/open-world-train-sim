@@ -1,0 +1,85 @@
+// Headless probe for the scenery builder: builds a real corridor through the
+// world core (same code path as the game, no Godot) and prints the counts per
+// source dataset, the rail spans and the triangle counts.
+//
+//   ow_scenery_probe <cache_dir> <area> <lat> <lon> <heading_deg> <back> <ahead> <ground_half> [json_out]
+#include "ow_core.hpp"
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <string>
+
+int main(int argc, char** argv) {
+  if (argc < 9) {
+    std::fprintf(stderr, "usage: %s <cache_dir> <area> <lat> <lon> <heading_deg> <back> <ahead> <ground_half> [json_out]\n",
+                 argv[0]);
+    return 2;
+  }
+  ow::WorldConfig cfg;
+  cfg.cache_dir = argv[1];
+  cfg.area = argv[2];
+  cfg.start_lat = std::atof(argv[3]);
+  cfg.start_lon = std::atof(argv[4]);
+  cfg.heading_deg = std::atof(argv[5]);
+  cfg.back = std::atof(argv[6]);
+  cfg.ahead = std::atof(argv[7]);
+  cfg.ground_half = std::atof(argv[8]);
+  const double track_half = cfg.ground_half - 80.0;
+  cfg.track_half = track_half;
+
+  ow::World W;
+  auto t0 = std::chrono::steady_clock::now();
+  bool ok = W.load_and_build(cfg);
+  auto t1 = std::chrono::steady_clock::now();
+  double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+  if (!ok) {
+    std::fprintf(stderr, "build failed: %s\n", W.error.c_str());
+    return 1;
+  }
+  std::printf("built in %.0f ms: route %.0f m, tracks %.0f m, ground tris %.0f, crossings %d, stations %d\n", ms,
+              W.stats.route_len, W.stats.track_len, W.stats.ground_tris, W.stats.crossings, W.stats.stations);
+  std::printf("spans (%zu):\n", W.spans.size());
+  for (const owx::RailSpanInfo& s : W.spans) {
+    // spans are in world s: sample rail, natural and built ground along the span
+    double rail0 = W.rail_level_at_s(s.s0), railm = W.rail_level_at_s(0.5 * (s.s0 + s.s1));
+    double rail1 = W.rail_level_at_s(s.s1);
+    std::printf("  %s world s=%.1f..%.1f (len %.1f m) rail=%.2f/%.2f/%.2f\n",
+                s.kind == 1 ? "tunnel" : "bridge", s.s0, s.s1, s.s1 - s.s0, rail0, railm, rail1);
+    for (int k = 0; k <= 4; ++k) {
+      double s_w = s.s0 + (s.s1 - s.s0) * k / 4.0;
+      ow::Vec2 p{}, dir{}, lat{};
+      W.route_frame(s_w, p, dir, lat);
+      double nat = W.natural_height(p.x, p.z), g = W.ground_height(p.x, p.z);
+      std::printf("      k=%d world_s=%.1f rail=%.2f natural=%.2f ground=%.2f (rail-nat %.2f, rail-ground %.2f)\n", k, s_w,
+                  W.rail_level_at_s(s_w), nat, g, W.rail_level_at_s(s_w) - nat, W.rail_level_at_s(s_w) - g);
+    }
+  }
+  if (const char* dm = std::getenv("OW_SCENERY_DEBUG")) {
+    (void)dm;
+    std::printf("signal marks (%zu):\n", W.s_signal_marks.size());
+    for (const auto& m : W.s_signal_marks) std::printf("  sig x=%.1f y=%.2f z=%.1f\n", m[0], m[1], m[2]);
+  }
+  std::printf("tris: buildings=%u signals=%u trees=%u bushes=%u barriers=%u water=%u roads=%u structures=%u total=%.0f\n",
+              W.s_building.tri_count(), W.s_signal.tri_count(), W.s_tree.tri_count(), W.s_bush.tri_count(),
+              W.s_barrier.tri_count(), W.s_water.tri_count(), W.s_road.tri_count(), W.s_structure.tri_count(),
+              W.scenery_tris);
+  std::printf("counts:\n");
+  std::string json = "{";
+  bool first = true;
+  for (const auto& kv : W.scenery_stats) {
+    std::printf("  %-24s %d\n", kv.first.c_str(), kv.second);
+    if (!first) json += ",";
+    first = false;
+    json += "\"" + kv.first + "\":" + std::to_string(kv.second);
+  }
+  json += ",\"scenery_tris\":" + std::to_string((long long)W.scenery_tris) + "}";
+  if (argc >= 10) {
+    std::ofstream f(argv[9]);
+    f << json << "\n";
+  }
+  if (!W.lineside_note.empty()) std::printf("lineside note:\n%s\n", W.lineside_note.c_str());
+  if (!W.scenery_note.empty()) std::printf("scenery note:\n%s\n", W.scenery_note.c_str());
+  return 0;
+}

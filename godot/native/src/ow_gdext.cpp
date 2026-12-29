@@ -161,6 +161,16 @@ public:
         add_col_mesh("StationBoards", world_.board, "board");
         add_col_mesh("Footbridges", world_.bridge, "bridge");
         add_col_mesh("Subways", world_.subway, "subway");
+        // Scenery (godot/scenery): buildings, signals, vegetation, barriers, water,
+        // roads and rail structures, all vertex coloured.
+        add_col_mesh("SceneryBuildings", world_.s_building, "sc_building");
+        add_col_mesh("ScenerySignals", world_.s_signal, "sc_signal");
+        add_col_mesh("SceneryTrees", world_.s_tree, "sc_tree");
+        add_col_mesh("SceneryBushes", world_.s_bush, "sc_bush");
+        add_col_mesh("SceneryBarriers", world_.s_barrier, "sc_barrier");
+        add_col_mesh("SceneryWater", world_.s_water, "sc_water");
+        add_col_mesh("SceneryRoads", world_.s_road, "sc_road");
+        add_col_mesh("SceneryStructures", world_.s_structure, "sc_structure");
         for (const owx::Board &b : world_.boards) add_board_label(b);
         built_ = true;
         return true;
@@ -169,6 +179,48 @@ public:
     String last_error() const { return error_; }
     bool is_built() const { return built_; }
     String lineside_note() const { return String(world_.lineside_note.c_str()); }
+
+    // Scenery counts per source dataset (OSM tags seen, items placed, skipped).
+    Dictionary scenery_info() const {
+        Dictionary d;
+        for (const auto &kv : world_.scenery_stats) d[String(kv.first.c_str())] = kv.second;
+        d["scenery_tris"] = world_.scenery_tris;
+        d["rail_bridges"] = world_.rail_bridges;
+        d["rail_tunnels"] = world_.rail_tunnels;
+        d["tunnel_portals"] = world_.tunnel_portals;
+        d["building_tris"] = (int)world_.s_building.tri_count();
+        d["signal_tris"] = (int)world_.s_signal.tri_count();
+        d["tree_tris"] = (int)world_.s_tree.tri_count();
+        d["bush_tris"] = (int)world_.s_bush.tri_count();
+        d["barrier_tris"] = (int)world_.s_barrier.tri_count();
+        d["water_tris"] = (int)world_.s_water.tri_count();
+        d["scenery_road_tris"] = (int)world_.s_road.tri_count();
+        d["structure_tris"] = (int)world_.s_structure.tri_count();
+        Array sp;
+        for (const owx::RailSpanInfo &s : world_.spans) {
+            Dictionary o;
+            o["kind"] = s.kind == 1 ? String("tunnel") : String("bridge");
+            o["s0"] = s.s0;
+            o["s1"] = s.s1;
+            sp.append(o);
+        }
+        d["spans"] = sp;
+        Array sg;
+        for (const auto &p : world_.s_signal_marks) {
+            Dictionary o;
+            o["x"] = p[0]; o["y"] = p[1]; o["z"] = p[2];
+            sg.append(o);
+        }
+        d["signal_marks"] = sg;
+        Array bg;
+        for (const auto &p : world_.s_building_marks) {
+            Dictionary o;
+            o["x"] = p[0]; o["y"] = p[1]; o["z"] = p[2];
+            bg.append(o);
+        }
+        d["building_marks"] = bg;
+        return d;
+    }
 
     Dictionary lineside_info() const {
         Dictionary d;
@@ -238,6 +290,7 @@ public:
         d["crossing_tracks_sum"] = s.crossing_tracks_sum; d["crossings_joined"] = s.crossings_joined;
         d["worst_flush"] = s.worst_flush; d["worst_ramp_grade"] = s.worst_ramp_grade;
         d["lineside_tris"] = s.lineside_tris;
+        d["scenery_tris"] = world_.scenery_tris;
         d["routes_first_s"] = world_.route.empty() ? 0.0 : world_.route.front().s;
         d["routes_last_s"] = world_.route.empty() ? 0.0 : world_.route.back().s;
         return d;
@@ -276,6 +329,7 @@ protected:
         ClassDB::bind_method(D_METHOD("is_built"), &OWWorld::is_built);
         ClassDB::bind_method(D_METHOD("lineside_note"), &OWWorld::lineside_note);
         ClassDB::bind_method(D_METHOD("lineside_info"), &OWWorld::lineside_info);
+        ClassDB::bind_method(D_METHOD("scenery_info"), &OWWorld::scenery_info);
         ClassDB::bind_method(D_METHOD("stats"), &OWWorld::stats);
         ClassDB::bind_method(D_METHOD("rail_point", "s", "lateral", "above_rail"), &OWWorld::rail_point);
         ClassDB::bind_method(D_METHOD("rail_level", "s"), &OWWorld::rail_level);

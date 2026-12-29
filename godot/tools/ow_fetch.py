@@ -45,18 +45,38 @@ def fetch_osm(cache, name, south, west, north, east):
         print("osm cache hit:", path, os.path.getsize(path), "bytes")
         return path
     bbox = "%.6f,%.6f,%.6f,%.6f" % (south, west, north, east)
+    # Same layers as the Rust Open World corridor query (corridor.rs):
+    # rail, stations, platforms, rail nodes, buildings, roads, water, land
+    # use, barriers, trees, lamps and small street furniture.
     query = (
-        "[out:json][timeout:90];"
-        "("
-        'way["railway"~"^(rail|light_rail|narrow_gauge|preserved)$"](%s);'
+        "[out:json][timeout:90];("
+        'way["railway"~"^(rail|light_rail|narrow_gauge|tram|subway|disused|abandoned|dismantled|razed|preserved|construction)$"](%s);'
         'way["railway"="platform"](%s);'
         'way["railway"~"^(station|halt)$"](%s);'
-        'way["highway"](%s);'
-        'node["railway"~"^(buffer_stop|switch|signal|station|halt|tram_stop|level_crossing|crossing|derail)$"](%s);'
+        'way["public_transport"~"^(station|platform)$"](%s);'
+        'node["railway"~"^(station|halt|platform|signal|catenary_mast|buffer_stop|crossing|level_crossing|switch|derail|milestone|signal_box|trainee_signal)$"](%s);'
         'node["public_transport"~"^(station|platform)$"](%s);'
+        'way["building"](%s);'
+        'way["building:part"](%s);'
+        'relation["building"](%s);'
+        'relation["building:part"](%s);'
+        'way["highway"](%s);'
+        'way["waterway"](%s);'
+        'way["natural"="water"](%s);'
+        'way["landuse"="reservoir"](%s);'
+        'way["natural"~"^(wood|scrub|heath|grassland|wetland|tree_row|sand|beach|bare_rock|scree|shingle)$"](%s);'
+        'way["barrier"~"^(hedge|fence|wall|retaining_wall|guard_rail|city_wall|hedge_bank|ditch)$"](%s);'
+        'way["man_made"="gantry"](%s);'
+        'way["landuse"~"^(forest|grass|meadow|farmland|farmyard|residential|industrial|commercial|retail|recreation_ground|orchard|vineyard|village_green|cemetery|quarry|brownfield|greenfield|railway|allotments|construction|landfill)$"](%s);'
+        'way["leisure"~"^(park|garden|pitch|golf_course|nature_reserve|common)$"](%s);'
+        'node["natural"="tree"](%s);'
+        'node["highway"~"^(street_lamp|traffic_signals)$"](%s);'
+        'node["power"="catenary_mast"](%s);'
+        'node["amenity"~"^(bench|waste_basket|bins|shelter|shelters|bicycle_parking|post_box|fountain|drinking_water)$"](%s);'
+        'node["shop"](%s);'
         ");"
         "out body geom;"
-    ) % (bbox, bbox, bbox, bbox, bbox, bbox)
+    ) % ((bbox,) * 24)
     body = urllib.parse.urlencode({"data": query}).encode()
     last = None
     for url in OVERPASS:

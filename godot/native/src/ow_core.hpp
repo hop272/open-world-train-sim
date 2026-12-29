@@ -2,8 +2,10 @@
 // Pure C++ (no Godot types): data load, ground, track, junctions.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ow_lineside.hpp"
@@ -95,6 +97,15 @@ public:
     MeshBuf buffers;     // buffer stop paintwork
     // Lineside meshes (vertex colour, world metres) and the station name boards.
     owx::MeshData road, ramp, deck, platform, safety, board, bridge, subway;
+    // Scenery meshes (vertex colour): buildings, signals/masts/wires, trees, bushes,
+    // barriers/furniture, water, scenery roads, rail bridges + tunnels.
+    owx::MeshData s_building, s_signal, s_tree, s_bush, s_barrier, s_water, s_road, s_structure;
+    std::vector<std::pair<std::string, int>> scenery_stats;  // counts per source dataset
+    std::vector<std::array<double, 3>> s_signal_marks, s_building_marks;  // world (x, y, z)
+    std::vector<owx::RailSpanInfo> spans;                    // rail bridges and tunnels on the route
+    std::string scenery_note;
+    double scenery_tris = 0.0;
+    int rail_bridges = 0, rail_tunnels = 0, tunnel_portals = 0;
     std::vector<owx::Board> boards;
     std::vector<owx::CrossInfo> cross_list;
     std::vector<owx::StationInfo> station_list;
