@@ -3,6 +3,8 @@
 // tagged footbridges and subways that clear the loading gauge.
 #include "ow/lineside.hpp"
 
+#include <cstdlib>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -157,6 +159,77 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
     }
   }
 
+  // A carrier line optionally joined to the track that goes straight on from
+  // its end (OSM ways often break at a junction node in the middle of a
+  // platform), so a platform longer than one OSM way is built in full.
+  struct ChainLine {
+    const DrivenLine* a = nullptr;
+    const DrivenLine* b = nullptr;
+    double alen = 0.0;
+    double length() const { return b ? alen + b->length() : alen; }
+    LocalPoint at(double s, double* tx = nullptr, double* ty = nullptr) const {
+      if (b && s >= alen) return b->at(s - alen, tx, ty);
+      return a->at(s, tx, ty);
+    }
+    double rail_top_at_s(double s) const {
+      if (b && s >= alen) return b->rail_top_at_s(s - alen);
+      return a->rail_top_at_s(s);
+    }
+    DrivenLine::Hit project(const L2& p) const {
+      DrivenLine::Hit ha = a->project({p.x, p.n});
+      if (!b) return ha;
+      DrivenLine::Hit hb = b->project({p.x, p.n});
+      bool ina = ha.s >= -1.0 && ha.s <= alen + 1.0;
+      bool inb = hb.s >= -1.0 && hb.s <= b->length() + 1.0;
+      DrivenLine::Hit r = ha;
+      if (inb && (!ina || hb.dist < ha.dist)) {
+        r = hb;
+        r.s = alen + hb.s;
+      }
+      return r;
+    }
+  };
+  if (std::getenv("OW_DEBUG_PLATS")) {
+    for (int i = 0; i < static_cast<int>(carriers.size()); ++i) {
+      const DrivenLine& Li = *carriers[i].line;
+      LocalPoint p0 = Li.at(0.0), p1 = Li.at(Li.length());
+      auto tc = [](LocalPoint p) {
+        return std::pair<double, double>{p.x * -0.55 + p.north * -0.835, p.x * 0.835 + p.north * -0.55};
+      };
+      auto a = tc(p0), b2 = tc(p1);
+      std::fprintf(stderr, "[plat] carrier %d len=%.1f t=[%.0f,%.0f] c=[%.1f,%.1f] n=%zu\n", i, Li.length(), a.first, b2.first,
+                   a.second, b2.second, carriers[i].poly.size());
+    }
+  }
+  std::vector<ChainLine> chains(carriers.size());
+  for (int i = 0; i < static_cast<int>(carriers.size()); ++i) {
+    chains[i].a = carriers[i].line;
+    chains[i].alen = carriers[i].line->length();
+    if (i == 0 || !carriers[i].line->valid()) continue;  // the driven line is one chain already
+    double tx = 0, ty = 0;
+    LocalPoint e = chains[i].a->at(chains[i].alen, &tx, &ty);
+    double topE = chains[i].a->rail_top_at_s(chains[i].alen);
+    int bestj = -1;
+    double bestd = 1.2;
+    for (int j = 1; j < static_cast<int>(carriers.size()); ++j) {
+      if (j == i || !carriers[j].line->valid()) continue;
+      const DrivenLine& Lj = *carriers[j].line;
+      LocalPoint p0 = Lj.at(0.0);
+      double d = len2d(L2{p0.x - e.x, p0.north - e.north});
+      if (d >= bestd) continue;
+      LocalPoint p1 = Lj.at(std::min(20.0, Lj.length()));
+      L2 dirj = unit(L2{p1.x - p0.x, p1.north - p0.north});
+      if (dirj.x * tx + dirj.n * ty < 0.90) continue;  // must go on forward
+      if (std::fabs(Lj.rail_top_at_s(0.0) - topE) > 0.25) continue;  // same rail height
+      bestd = d;
+      bestj = j;
+    }
+    if (bestj >= 0) chains[i].b = carriers[bestj].line;
+    if (std::getenv("OW_DEBUG_PLATS"))
+      std::fprintf(stderr, "[plat] chain %d alen=%.1f b=%d blen=%.1f\n", i, chains[i].alen, bestj,
+                   bestj >= 0 ? carriers[bestj].line->length() : 0.0);
+  }
+
   struct StationNode {
     const Station* st;
     L2 local;
@@ -173,111 +246,136 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
     for (auto& p : lp) centre = centre + p;
     centre = centre * (1.0 / lp.size());
 
-    // Nearest carrier track to the platform centroid.
-    int ci = -1;
+    // Carrier track: try the tracks nearest to the platform centroid first
+    // and take the first one that fits: the platform must lie on one side of
+    // it (not straddle it), reach its rail, and run along it (most of the
+    // polygon inside the track's own length), so a long platform is not
+    // pinned to the short end of a bay track or to a way that stops halfway.
+    std::vector<int> order;
     double best_track = 1e30;
     for (int c = 0; c < static_cast<int>(carriers.size()); ++c) {
-      double d = dist_point_polyline(centre, carriers[c].poly);
-      if (d < best_track - 0.05) {
-        best_track = d;
-        ci = c;
-      }
+      if (!carriers[c].line->valid()) continue;
+      double dc = dist_point_polyline(centre, carriers[c].poly);
+      best_track = std::min(best_track, dc);
+      if (dc <= opt.platform_reach_m + 6.0) order.push_back(c);
     }
-    if (ci < 0 || best_track > opt.platform_reach_m + 6.0) {
+    std::sort(order.begin(), order.end(), [&](int a, int b) {
+      return dist_point_polyline(centre, carriers[a].poly) <
+             dist_point_polyline(centre, carriers[b].poly);
+    });
+    const bool dbg_plat = std::getenv("OW_DEBUG_PLATS") != nullptr;
+    // Try the carriers in order (nearest to the centroid first) and take the
+    // first one where the platform lies on one side of the track, reaches
+    // it, and has clear width between other lines and roads.
+    int ci = -1;
+    double side = 1.0, s0 = 0.0, s1 = 0.0, width = 0.0;
+    double mapped_offset = 0.0, mapped_width = 0.0;
+    for (int c : order) {
+      const ChainLine& L = chains[c];
+      int n_left = 0, n_right = 0;
+      for (auto& p : lp) {
+        auto h = L.project(p);
+        if (!h.ok) continue;
+        if (h.offset >= 0)
+          ++n_left;
+        else
+          ++n_right;
+      }
+      if (n_left + n_right == 0) continue;
+      double sd = (n_left >= n_right) ? 1.0 : -1.0;
+      bool straddle = false;
+      if (n_left > 0 && n_right > 0) {
+        double maj = std::max(n_left, n_right), mino = std::min(n_left, n_right);
+        straddle = mino > maj * 0.25;  // straddles the track
+      }
+      double s_min = 1e30, s_max = -1e30, min_abs = 1e30, max_abs = 0;
+      for (auto& p : lp) {
+        auto h = L.project(p);
+        if (!h.ok) continue;
+        double off = h.offset * sd;
+        if (off < -0.2) continue;
+        double a = std::fabs(h.offset);
+        min_abs = std::min(min_abs, a);
+        max_abs = std::max(max_abs, a);
+        s_min = std::min(s_min, h.s);
+        s_max = std::max(s_max, h.s);
+      }
+      if (dbg_plat) {
+        std::fprintf(stderr, "[plat] %lld cand %d len=%.1f dc=%.1f nl=%d nr=%d mn=%.2f s=[%.1f,%.1f] straddle=%d\n",
+                     plat.id, c, L.length(), dist_point_polyline(centre, carriers[c].poly), n_left, n_right,
+                     min_abs, s_min, s_max, straddle ? 1 : 0);
+      }
+      if (straddle || s_min > 1e29 || min_abs > opt.platform_reach_m) continue;
+      // Rails the platform must stay clear of: every rail except the carrier
+      // and the track the carrier is chained to.
+      std::vector<const std::vector<L2>*> blockers;
+      for (auto* rp : carriers[c].other_rails) {
+        int near = 0;
+        for (auto& p : *rp) {
+          auto h = L.project(p);
+          if (h.ok && std::fabs(h.offset) < 2.5) ++near;
+        }
+        if (near * 2 >= static_cast<int>(rp->size())) continue;
+        blockers.push_back(rp);
+      }
+      double mo = 0.5 * (min_abs + max_abs);
+      double mw = max_abs - min_abs;
+      if (mw < 1.0) mw = opt.platform_default_width_m;
+      mw = std::clamp(mw, opt.platform_min_width_m, opt.platform_max_width_m);
+      double b0 = std::clamp(s_min, 0.0, L.length());
+      double b1 = std::clamp(s_max, 0.0, L.length());
+      if (b1 - b0 < 4.0) continue;
+      // Shrink width until clear of other tracks, OSM rails and roads.
+      double w = mw;
+      bool okc = false;
+      for (; w >= opt.platform_min_width_m - 1e-6; w -= 0.25) {
+        bool ok = true;
+        for (double s = b0; ok && s <= b1 + 1e-6; s += 2.0) {
+          double tx = 0, ty = 0;
+          LocalPoint cp = L.at(s, &tx, &ty);
+          L2 nrm = left_normal({tx, ty});
+          for (double off = opt.platform_edge_m; ok && off <= opt.platform_edge_m + w + 1e-6;
+               off += 0.5) {
+            L2 p = L2{cp.x, cp.north} + nrm * (sd * off);
+            for (auto* rp : blockers) {
+              if (dist_point_polyline(p, *rp) < opt.platform_clearance_m - 1e-6) {
+                ok = false;
+                break;
+              }
+            }
+            if (!ok) break;
+            for (auto& road : road_polys) {
+              if (dist_point_polyline(p, road) < 0.45) {
+                ok = false;
+                break;
+              }
+            }
+          }
+        }
+        if (ok) {
+          okc = true;
+          break;
+        }
+      }
+      if (!okc) continue;
+      ci = c;
+      side = sd;
+      s0 = b0;
+      s1 = b1;
+      width = std::max(w, opt.platform_min_width_m);
+      mapped_offset = mo;
+      mapped_width = mw;
+      break;
+    }
+    if (dbg_plat) std::fprintf(stderr, "[plat] %lld -> carrier %d\n", plat.id, ci);
+    if (ci < 0) {
       char buf[220];
       std::snprintf(buf, sizeof(buf),
-                    "platform %lld skipped: no track near it (nearest track %.1f m from centroid)",
+                    "platform %lld skipped: no clear platform beside any track (nearest track %.1f m from centroid)",
                     plat.id, best_track);
       scene.diagnostics.push_back(buf);
       continue;
     }
-    const DrivenLine& L = *carriers[ci].line;
-    if (!L.valid()) continue;
-
-    double sum_off = 0;
-    int n_left = 0, n_right = 0;
-    for (auto& p : lp) {
-      auto h = L.project({p.x, p.n});
-      if (!h.ok) continue;
-      sum_off += h.offset;
-      if (h.offset >= 0) ++n_left; else ++n_right;
-    }
-    if (n_left + n_right == 0) continue;
-    double side = (n_left >= n_right) ? 1.0 : -1.0;
-    if (n_left > 0 && n_right > 0) {
-      double maj = std::max(n_left, n_right), mino = std::min(n_left, n_right);
-      if (mino > maj * 0.25) continue;  // straddles the track
-    }
-    double s_min = 1e30, s_max = -1e30, min_abs = 1e30, max_abs = 0;
-    for (auto& p : lp) {
-      auto h = L.project({p.x, p.n});
-      if (!h.ok) continue;
-      double off = h.offset * side;
-      if (off < -0.2) continue;
-      double a = std::fabs(h.offset);
-      min_abs = std::min(min_abs, a);
-      max_abs = std::max(max_abs, a);
-      s_min = std::min(s_min, h.s);
-      s_max = std::max(s_max, h.s);
-    }
-    if (s_min > 1e29 || min_abs > opt.platform_reach_m) {
-      char buf[200];
-      std::snprintf(buf, sizeof(buf),
-                    "platform %lld skipped: %.1f m from its track (reach %.1f m)", plat.id,
-                    min_abs, opt.platform_reach_m);
-      scene.diagnostics.push_back(buf);
-      continue;
-    }
-    double mapped_offset = 0.5 * (min_abs + max_abs);
-    double mapped_width = max_abs - min_abs;
-    if (mapped_width < 1.0) mapped_width = opt.platform_default_width_m;
-    mapped_width = std::clamp(mapped_width, opt.platform_min_width_m, opt.platform_max_width_m);
-
-    double s0 = std::clamp(s_min, 0.0, L.length());
-    double s1 = std::clamp(s_max, 0.0, L.length());
-    if (s1 - s0 < 4.0) continue;
-
-    // Shrink width until clear of other tracks, OSM rails and roads.
-    double width = mapped_width;
-    bool fits = false;
-    for (; width >= opt.platform_min_width_m - 1e-6; width -= 0.25) {
-      bool ok = true;
-      for (double s = s0; ok && s <= s1 + 1e-6; s += 2.0) {
-        double tx = 0, ty = 0;
-        LocalPoint c = L.at(s, &tx, &ty);
-        L2 nrm = left_normal({tx, ty});
-        for (double off = opt.platform_edge_m; ok && off <= opt.platform_edge_m + width + 1e-6;
-             off += 0.5) {
-          L2 p = L2{c.x, c.north} + nrm * (side * off);
-          for (auto* rp : carriers[ci].other_rails) {
-            if (dist_point_polyline(p, *rp) < opt.platform_clearance_m - 1e-6) {
-              ok = false;
-              break;
-            }
-          }
-          if (!ok) break;
-          for (auto& road : road_polys) {
-            if (dist_point_polyline(p, road) < 0.45) {
-              ok = false;
-              break;
-            }
-          }
-        }
-      }
-      if (ok) {
-        fits = true;
-        break;
-      }
-    }
-    if (!fits) {
-      char buf[200];
-      std::snprintf(buf, sizeof(buf),
-                    "platform %lld skipped: no clear width between other lines and roads",
-                    plat.id);
-      scene.diagnostics.push_back(buf);
-      continue;
-    }
-    width = std::max(width, opt.platform_min_width_m);
 
     // Find the station: matching name/ref first, else nearest within 150 m.
     const Station* best_st = nullptr;
@@ -343,7 +441,7 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
     double best_len = -1;
     for (std::size_t pi = 0; pi < ps.res.platforms.size(); ++pi) {
       auto& p = ps.res.platforms[pi];
-      const DrivenLine& line = *carriers[p.carrier].line;  // platform of its own track
+      const ChainLine& line = chains[p.carrier];  // platform of its own track (chained)
       int side = p.side;
       double w = p.width_m;
       double top_min = 1e30, top_max = -1e30;
@@ -370,15 +468,15 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
         double baseA = rA - 0.35, baseB = rB - 0.35;
         // Top surface (looks up, both sides for safety).
         scene.platform_mesh.add_quad_double(at_pt(sA, e, tA), at_pt(sA, o, tA), at_pt(sB, o, tB),
-                                            at_pt(sB, e, tB), 0.70f, 0.68f, 0.63f);
+                                            at_pt(sB, e, tB), 0.60f, 0.59f, 0.56f);
         // Front wall towards the track.
         scene.platform_mesh.add_quad_double(at_pt(sA, e, baseA), at_pt(sB, e, baseB),
-                                            at_pt(sB, e, tB), at_pt(sA, e, tA), 0.58f, 0.56f,
-                                            0.52f);
+                                            at_pt(sB, e, tB), at_pt(sA, e, tA), 0.49f, 0.48f,
+                                            0.46f);
         // Back wall.
         scene.platform_mesh.add_quad_double(at_pt(sA, o, baseA), at_pt(sB, o, baseB),
-                                            at_pt(sB, o, tB), at_pt(sA, o, tA), 0.58f, 0.56f,
-                                            0.52f);
+                                            at_pt(sB, o, tB), at_pt(sA, o, tA), 0.49f, 0.48f,
+                                            0.46f);
         // White safety line along the edge.
         double l0 = e + opt.safety_line_inset_m;
         double l1 = l0 + opt.safety_line_width_m;
@@ -394,7 +492,7 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
         double base = r - 0.35;
         scene.platform_mesh.add_quad_double(at_pt(se, p.edge_m, base), at_pt(se, p.edge_m + w, base),
                                             at_pt(se, p.edge_m + w, t), at_pt(se, p.edge_m, t),
-                                            0.55f, 0.53f, 0.50f);
+                                            0.47f, 0.46f, 0.44f);
       }
       p.top_y_min = top_min;
       p.top_y_max = top_max;
@@ -407,7 +505,7 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
     // One name board per station, on the longest platform (along its own track).
     if (longest >= 0) {
       auto& p = ps.res.platforms[longest];
-      const DrivenLine& line = *carriers[p.carrier].line;
+      const ChainLine& line = chains[p.carrier];
       double sm = 0.5 * (p.s0 + p.s1);
       // Prefer the station node's along-track position when it is on the platform.
       if (ps.has_node) {
@@ -628,26 +726,52 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
         int steps = std::max(2, static_cast<int>(std::ceil(std::fabs(rise) / 0.18)));
         double tread = run / steps;  // horizontal run per step
         double tw = hw * 0.86;
+        // Solid stone steps: every tread goes down to the ground (or the
+        // platform top when the flight lands on a platform), so the flight
+        // stands on the ground and has no floating treads.
         for (int k = 0; k < steps; ++k) {
           double f1 = static_cast<double>(k + 1) / steps;
+          double f0 = static_cast<double>(k) / steps;
           double tread_top = deck_top + rise * f1;
           L2 c0 = end + dunit * (tread * (k + 0.5));
-          double thick = 0.24;
-          // Tread and riser.
-          scene.bridge_mesh.add_box(world(c0, tread_top - thick * 0.5), world_vec(dunit.x, dunit.n),
-                                    world_vec(dperp.x, dperp.n), wup, tread * 0.5, tw, thick * 0.5,
-                                    0.52f, 0.54f, 0.56f);
-          // Open railing on each side: handrail segment per step, and a post
-          // every second step down to the tread.
-          for (double sd : {-1.0, 1.0}) {
-            L2 cw = c0 + dperp * (sd * (tw + 0.05));
-            scene.bridge_mesh.add_box(world(cw, tread_top + 0.95), world_vec(dunit.x, dunit.n),
-                                      world_vec(dperp.x, dperp.n), wup, tread * 0.5 + 0.01, 0.035, 0.035,
-                                      0.30f, 0.32f, 0.35f);
-            if (k % 2 == 0) {
-              scene.bridge_mesh.add_box(world(cw, tread_top + 0.46), world_vec(dunit.x, dunit.n),
-                                        world_vec(dperp.x, dperp.n), wup, 0.03, 0.03, 0.46,
-                                        0.30f, 0.32f, 0.35f);
+          double g0 = ground_at(to_ll(proj, end + dunit * (tread * k)));
+          double g1 = ground_at(to_ll(proj, end + dunit * (tread * (k + 1))));
+          double base = std::max({std::min(g0, g1), ty_final, deck_top + rise * f0 - 0.9}) - 0.25;
+          if (base > tread_top - 0.22) base = tread_top - 0.22;
+          scene.bridge_mesh.add_box(world(c0, 0.5 * (base + tread_top)),
+                                    world_vec(dunit.x, dunit.n), world_vec(dperp.x, dperp.n), wup,
+                                    tread * 0.5, tw, 0.5 * (tread_top - base), 0.52f, 0.53f, 0.55f);
+        }
+        // Sloped handrail on each side of the flight, with posts.
+        if (run > 0.3) {
+          Vec3 a3{dvec.x, rise, -dvec.n};
+          double al = std::sqrt(a3.x * a3.x + a3.y * a3.y + a3.z * a3.z);
+          if (al > 1e-6) {
+            Vec3 u3{a3.x / al, a3.y / al, a3.z / al};
+            Vec3 v3{dperp.x, 0, -dperp.n};
+            Vec3 w3{u3.y * v3.z - u3.z * v3.y, u3.z * v3.x - u3.x * v3.z,
+                    u3.x * v3.y - u3.y * v3.x};
+            if (w3.y < 0) { w3.x = -w3.x; w3.y = -w3.y; w3.z = -w3.z; }
+            Vec3 mid{end.x + dvec.x * 0.5, deck_top + rise * 0.5 + 0.95,
+                     -(end.n + dvec.n * 0.5)};
+            for (double sd : {-1.0, 1.0}) {
+              double vo = sd * (tw + 0.04);
+              Vec3 c{mid.x + v3.x * vo, mid.y + v3.y * vo, mid.z + v3.z * vo};
+              scene.bridge_mesh.add_box(c, u3, v3, w3, 0.5 * al, 0.035, 0.04, 0.30f, 0.32f, 0.35f);
+            }
+            int nposts = std::max(1, static_cast<int>(std::ceil(run / 1.6)));
+            for (int k = 0; k <= nposts; ++k) {
+              double f = static_cast<double>(k) / nposts;
+              L2 cp = end + dvec * f;
+              double top_rail = deck_top + rise * f + 0.95;
+              double bot = deck_top + rise * f - 0.03;
+              for (double sd : {-1.0, 1.0}) {
+                L2 cw = cp + dperp * (sd * (tw + 0.04));
+                scene.bridge_mesh.add_box(world(cw, 0.5 * (bot + top_rail)),
+                                          world_vec(dunit.x, dunit.n), world_vec(dperp.x, dperp.n),
+                                          wup, 0.035, 0.035, 0.5 * (top_rail - bot), 0.30f, 0.32f,
+                                          0.35f);
+              }
             }
           }
         }

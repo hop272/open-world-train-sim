@@ -25,9 +25,10 @@ void fragment() {
 	// meadow / bare soil patches on gentle ground
 	vec3 base = mix(grass, soil, smoothstep(0.42, 0.68, macro) * 0.55);
 	base *= 0.78 + 0.44 * fine;
-	// rock on the steep cut and fill slopes and on the hillside
-	float slope = 1.0 - clamp(wnrm.y, 0.0, 1.0);
-	float rockw = smoothstep(0.045, 0.095, slope + (macro - 0.5) * 0.05);
+	// cliffs and steep banks only (1:2.5 cut slopes stay grass)
+	vec3 n = FRONT_FACING ? wnrm : -wnrm;
+	float slope = 1.0 - clamp(n.y, 0.0, 1.0);
+	float rockw = smoothstep(0.16, 0.24, slope + (macro - 0.5) * 0.04);
 	ALBEDO = mix(base, rock, rockw) * tint;
 	ROUGHNESS = 0.94;
 	SPECULAR = 0.12;

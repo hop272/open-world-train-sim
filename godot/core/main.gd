@@ -133,8 +133,12 @@ func _dress_world(w: Node3D) -> void:
 	if w == null:
 		return
 	var g := w.get_node_or_null("Ground")
+	var gm := _ground_material()
 	if g != null:
-		g.material_override = _ground_material()
+		g.material_override = gm
+	var gs := w.get_node_or_null("GroundShell")
+	if gs != null:
+		gs.material_override = gm
 	var road_mat := _lineside_material(1.0, 0.95)
 	var deck_mat := _lineside_material(1.0, 0.92)
 	var plat_mat := _lineside_material(0.95, 0.9)
@@ -708,6 +712,30 @@ func _run_proof(dir: String) -> void:
 		_cam(bp + bf * 7.5 + Vector3(0, 0.9, 0), bp + Vector3(0, -0.12, 0), 48.0)
 		await _save(dir, "14_station_name_board.png")
 		print("[proof] 14 board '%s' at world=(%.1f,%.2f,%.1f) facing=(%.2f,%.2f,%.2f); boards in corridor=%d" % [str(bd["name"]), bp.x, bp.y, bp.z, bf.x, bf.y, bf.z, inf.get("boards", []).size()])
+
+	# ---- Stirling station and yards from above: bays, buffer stops, turnouts ----
+	if not st.is_empty():
+		var r0: Vector3 = world.rail_point(plat_s_w, 0.0, 0.0)
+		var r1: Vector3 = world.rail_point(plat_s_w + 6.0, 0.0, 0.0)
+		var upv := Vector3(r1.x - r0.x, 0.0, r1.z - r0.z).normalized()
+		var latv: Vector3 = world.rail_point(plat_s_w, 1.0, 0.0) - r0
+		var slat: float = (Vector3(stw.x, r0.y, stw.z) - r0).dot(latv) + 16.0
+		_cam(world.rail_point(plat_s_w + 52.0, slat, 160.0), world.rail_point(plat_s_w + 52.0, slat, 0.0), 60.0, upv)
+		await _save(dir, "21_stirling_station_overhead.png")
+		var sw_n: float = _path_s_near(-137.0, -420.0) + first_s
+		var rn: Vector3 = world.rail_point(sw_n, 0.0, 0.0)
+		var nlat: float = (Vector3(-137.0, rn.y, -420.0) - rn).dot(world.rail_point(sw_n, 1.0, 0.0) - rn)
+		_cam(world.rail_point(sw_n - 40.0, nlat + 22.0, 13.0), world.rail_point(sw_n + 4.0, nlat, 0.8), 55.0)
+		await _save(dir, "22_stirling_north_turnouts.png")
+		_cam(world.rail_point(sw_n, nlat, 70.0), world.rail_point(sw_n, nlat, 0.0), 55.0, upv)
+		await _save(dir, "23_stirling_north_turnouts_top.png")
+		var sw_s: float = _path_s_near(118.0, 200.0) + first_s
+		var rs: Vector3 = world.rail_point(sw_s, 0.0, 0.0)
+		var slat2: float = (Vector3(118.0, rs.y, 200.0) - rs).dot(world.rail_point(sw_s, 1.0, 0.0) - rs)
+		_cam(world.rail_point(sw_s - 40.0, slat2 + 22.0, 13.0), world.rail_point(sw_s + 4.0, slat2, 0.8), 55.0)
+		await _save(dir, "24_stirling_south_turnouts.png")
+		var sts: Dictionary = world.stats()
+		print("[proof] 21-24 Stirling: station overhead, north turnouts (s=%.0f) and south turnouts (s=%.0f); loose_ends=%d near_joins=%d shared=%d dead_ends=%d buffer_stops=%d osm_stops=%d of %d nodes" % [sw_n, sw_s, int(sts.get("loose_ends", 0)), int(sts.get("near_joins", 0)), int(sts.get("shared_junctions", 0)), int(sts.get("dead_ends", 0)), int(sts.get("buffer_stops", 0)), int(sts.get("osm_buffer_stops", 0)), int(sts.get("osm_buffer_stop_nodes", 0))])
 
 	# ---- Junctions and yard: hidden debug point (OW_DEBUG_POINT=tuebingen) ----
 	var dbg_pts := TrackSource.debug_points()

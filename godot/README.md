@@ -40,17 +40,25 @@ bash packaging/build_windows.sh                       # zip, UNTESTED
   OSM `railway=buffer_stop` nodes or true dead ends.
 - **Ground**: corridor grid tied to the formation level, cut/fill side slopes never
   steeper than 1:2.5 from the ballast toe, blended to the real DEM, no vertical faces
-  and no shelf at the toe; capped at 220 m band width, closed shell; folded quads
-  inside tight curves are skipped; `ground_height()` interpolates on the rendered
-  triangles so everything placed on it sits on the terrain.
+  and no shelf at the toe; closed shell whose underside and skirt always stay below
+  the graded top (it never shows through a cut); folded quads inside tight curves are
+  skipped (0 uncovered quads at Stirling); `ground_height()` interpolates on the
+  rendered triangles so everything placed on it sits on the terrain. The ground shader
+  shows rock only on cliffs and banks steeper than about 1:1.9, so 1:2.5 cuttings are
+  grass.
 - **Lineside** (`godot/lineside/` via the bridge): highway ways that cross the driven
-  line become level crossings (deck ribbon flush with rail top and rail strips across
-  it, kerbs, ramps to road height, approach road on the graded ground, mitred ribbon
-  with no gaps); OSM platforms of every track in the corridor become platforms at
+  line become level crossings (deck ribbon 0.03 m below the rail head and 0.10 m past
+  the road edge, so the real rails stand proud through the deck on the track line; one
+  road ribbon draped on the ground through the 1 in 25 ramps with solid ramp sides and
+  no colour step); OSM platforms of every track in the corridor become platforms at
   their real height and length, each at the edge offset of its own track, with
-  safety lines; one name board per station on the longest platform; footbridge ways
-  at stations become a deck with parapets and stairs with open railings down to the
-  platform (or the ground); subway ways become a floor, walls and ceiling below rail.
+  safety lines (carriers are tried nearest-first until one gives a clear, one-sided
+  platform, and a carrier that stops at a way break is chained to the track that goes
+  straight on, so a platform longer than one OSM way is built in full); one name board
+  per station on the longest
+  platform; footbridge ways at stations become a deck with parapets and solid stairs
+  with sloped handrails and posts down to the platform (or the ground); subway ways
+  become a floor, walls and ceiling below rail.
 - **Game entry** (`core/main.gd`): the start menu lists real-world start points only.
   The chosen point goes to `TrackSource.build()`, which builds `OWWorld` from the cache
   and drives the selected train on the real line (`OW_CACHE`, area files
@@ -70,12 +78,17 @@ forward), FPS counter (F3), and the Class 66, 158, 390 and 08 cabs with painted 
 cab sound levels and capture on the master bus at standstill, about 60 km/h under power,
 at speed, horn and braking; settings.ron, save.ron and last_area.txt written in the
 Rust folder layout and read back, and a resume from save; cab/chase along the cutting
-plus an outside view of the 1:2.5 cutting slope; station "Stirling" with 8 platforms at
-real height and length, safety lines, 2 footbridges (deck, parapets, stairs with open
-railings) and 1 name board; level crossing "Ladysneuk Road" with deck flush (0.0000 m),
-rail strips across the deck and 4.23 % ramps; Tuebingen yard turnouts that join with 7
-mapped buffer stops and no stop on a join; Linux package from `packaging/build_linux.sh`
-whose launcher produced the same proof frames.
+plus an outside view of the 1:2.5 cutting slope (the ground shell never shows through
+it and no rock colour on a 1:2.5 slope); station "Stirling" with 9 platforms (refs 2, 3,
+6, 7, 8, 9, 10 and the two unnamed bay platforms) at real height and length, safety
+lines, 2 footbridges (deck, parapets, solid stairs with sloped handrails) and 1 name
+board; level crossing "Ladysneuk Road" with the deck 0.03 m below the rail head (0.0300 m
+flush error, real rails stand proud through the deck), road joined on both sides and
+4.22 % ramps; Stirling yard (frames 21-24): 14 loose ends, 8 joins, 6 mapped buffer stops
+(5 bay platform ends and 1 siding dead end); Tuebingen yard turnouts that join with 7
+mapped buffer stops and no stop on a join; 28-frame proof run with 0 script errors;
+Linux package from `packaging/build_linux.sh` whose launcher produced the same proof
+frames.
 
 Not ready / not verified: Windows package (untested, no DLLs in the zip); the sound was
 checked with the Dummy audio driver and bus capture (no real sound card was heard); the
@@ -84,7 +97,10 @@ cab panel is plain painted metal without the Rust painted panel texture; engine 
 when the train is reversed and readouts are on the HUD only; no GPU
 rendering was tested (software Vulkan only); bridges over the line, tunnel portals,
 signals and buildings are not drawn; the corridor is loaded once per start point (no
-streaming while driving yet); footbridge stairs are straight flights with open railings
-(no lifts, roofs or ramps); the turnout curve is a Hermite fit; the cutting slope is
-plain grass with patches of the ground texture; occasional Godot hang at software-Vulkan
+streaming while driving yet); footbridge stairs are straight solid flights with sloped
+handrails (no lifts, roofs or ramps); the turnout curve is a Hermite fit; the cutting
+slope is plain grass with patches of the ground texture (steep natural banks still get
+the pale rock material, which reads as a sand patch on a few hillsides); platform 2 at
+Stirling is 8 m wide as mapped in OSM; both stray OSM platform rings 2.8 km from
+Stirling are skipped; occasional Godot hang at software-Vulkan
 frame start was seen during proof runs (a retry finished) and was not diagnosed.

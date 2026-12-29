@@ -78,14 +78,16 @@ OW_CACHE=/tmp/owcache OW_GAME_SHOTS=/tmp/gameshots \
   bash godot/tools/proof_linux.sh dist/open-world-train-sim-linux/open-world-train-sim
 ```
 
-With `OW_GAME_SHOTS=<dir>` the game saves 24 PNG frames and quits: 01 start menu; 01b
+With `OW_GAME_SHOTS=<dir>` the game saves 28 PNG frames and quits: 01 start menu; 01b
 Options dialog; 02/03 HST 43159 chase and side at Stirling; 04 HST at the platform; 05
 cab view with painted dials, HUD and minimap at about 60 km/h; 17 cab braking; 18 cab
 after a right-drag mouse look; 19 FPS counter on; 20 the Class 66, 158, 390 and 08 cabs;
 06/07 cutting cab and chase; 08 cutting outside; 09-11 level crossing "Ladysneuk Road"
-(flush deck, approach, wide); 12 all 8 Stirling platforms; 13 footbridge; 14 name board;
-15/16 junction turnouts and yard overhead (Tuebingen, only when `OW_DEBUG_POINT=tuebingen`
-is set). The log also prints the cab sound levels at standstill, about 60 km/h under
+(deck 0.03 m below the rail head with the real rails through it, approach, wide);
+12 all 9 Stirling platforms; 13 footbridge; 14 name board; 21 Stirling station overhead
+(bay platforms and their buffer stops); 22/23 Stirling north yard turnouts and overhead;
+24 Stirling south yard turnouts; 15/16 junction turnouts and yard overhead (Tuebingen,
+only when `OW_DEBUG_POINT=tuebingen` is set). The log also prints the cab sound levels at standstill, about 60 km/h under
 power, at speed, horn and braking, the audio capture RMS on the master bus, the `V` look
 reset, F3 saved in settings.ron, settings.ron / save.ron / last_area.txt read back, and a
 resume from save.
@@ -122,14 +124,20 @@ zip lists the steps to build those DLLs on Windows and finish the package.
 
 - Windows package: untested, no DLLs.
 - The world is one corridor per start point (no streaming of new areas while driving).
-- Stations are the platforms of every track in the corridor (Stirling: 8 at their real
+- Stations are the platforms of every track in the corridor (Stirling: 9 at their real
   height and length, each at the edge offset of its own track) with safety lines, a
-  footbridge (deck, parapets, stairs with open railings) or subway where OSM maps one,
-  and one name board per station; there are no buildings, canopies or signals.
-- Level crossings are drawn from OSM highway ways that cross the driven line: deck flush
-  with rail top with rail strips across it, kerbs, ramps and approach road on the graded
-  ground; 3 on the Stirling corridor (Ladysneuk Road and 2 unnamed roads), 0 on the
+  footbridge (deck, parapets, solid stairs with sloped handrails) or subway where OSM
+  maps one, and one name board per station; there are no buildings, canopies or signals.
+  Buffer stops stand only on true dead ends (Stirling: 6 mapped buffer stops at the 5
+  bay platform ends and 1 siding end; the other 8 yard loose ends join). Two stray OSM
+  platform rings 2.8 km from Stirling are skipped; platform 2 is 8 m wide as mapped.
+- Level crossings are drawn from OSM highway ways that cross the driven line: deck 0.03 m
+  below the rail head with the real rails through it, road ribbon draped on the ground
+  with solid ramp sides (no floating plates or skirts), deck 0.10 m past the road edge
+  either side; 3 on the Stirling corridor (Ladysneuk Road and 2 unnamed roads), 0 on the
   Tuebingen start.
+- The ground shader paints rock on banks steeper than about 1:1.9; a few steep natural
+  hillsides (e.g. behind the Ladysneuk Road crossing) show a pale sand-coloured patch.
 - Proof rendering used software Vulkan (Mesa llvmpipe) only; no GPU was tested.
 - Sound was checked with the Dummy audio driver and bus capture; no sound card was heard.
 - The cab panel is plain painted metal without the Rust painted panel texture; engine

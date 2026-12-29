@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -808,7 +809,14 @@ static void build_junctions(World &W, World::Impl &I, const WorldConfig &cfg) {
         auto it = I.node_tags.find(L.node);
         if (it != I.node_tags.end() && it->second == "buffer_stop") tagged_buffer = true;
 
-        if (bt < 0 || best > cfg.join_radius || tagged_buffer) {
+        const bool dbg_j = std::getenv("OW_DEBUG_JUNCTIONS") != nullptr;
+        const bool as_buffer = (bt < 0 || best > cfg.join_radius || tagged_buffer);
+        if (dbg_j)
+            std::printf("[owj] node=%lld at %.1f,%.1f tagged=%d nearest=%.1f way=%d -> %s\n", L.node, L.q.x,
+                        L.q.z, tagged_buffer ? 1 : 0, best < 1e29 ? best : -1.0,
+                        bt >= 0 ? (I.tracks[bt].raw_edge >= 0 && I.tracks[bt].raw_edge < (int)I.raw.size() ? I.raw[I.tracks[bt].raw_edge].way_id : -1) : 0,
+                        as_buffer ? "BUFFER" : "JOIN");
+        if (as_buffer) {
             // true dead end (a mapped buffer stop, or no other track within reach): buffer stop
             W.stats.dead_ends++;
             V2 B = L.bdir;
@@ -1211,7 +1219,8 @@ void World::build_ground() {
         for (int j = 0; j < I.nt; ++j) {
             size_t id = (size_t)i * I.nt + j;
             bot_id[id] = ground_shell.vert_count();
-            ground_shell.add_vertex(V3(wx[id], I.gn[id] - cfg.underside_below, wz[id]), Vec3{0, -1, 0}, (float)(wx[id] / 20.0), (float)(wz[id] / 20.0));
+            double gb = std::min(I.gn[id], I.gh[id]) - cfg.underside_below;
+            ground_shell.add_vertex(V3(wx[id], gb, wz[id]), Vec3{0, -1, 0}, (float)(wx[id] / 20.0), (float)(wz[id] / 20.0));
         }
     }
     for (int i = 0; i + 1 < I.ns; ++i) {
@@ -1227,8 +1236,8 @@ void World::build_ground() {
     auto add_skirt = [&](int ia, int ja, int ib, int jb, double nx, double nz) {
         size_t ida = (size_t)ia * I.nt + ja, idb = (size_t)ib * I.nt + jb;
         Vec3 topa{wx[ida], I.gh[ida], wz[ida]}, topb{wx[idb], I.gh[idb], wz[idb]};
-        Vec3 bota = topa; bota.y = I.gn[ida] - cfg.underside_below;
-        Vec3 botb = topb; botb.y = I.gn[idb] - cfg.underside_below;
+        Vec3 bota = topa; bota.y = std::min(I.gn[ida], I.gh[ida]) - cfg.underside_below;
+        Vec3 botb = topb; botb.y = std::min(I.gn[idb], I.gh[idb]) - cfg.underside_below;
         Vec3 n{nx, 0, nz};
         uint32_t base = ground_shell.vert_count();
         float vlen = (float)std::max(0.1, topa.y - bota.y);
@@ -1289,7 +1298,7 @@ void World::build_track() {
         if (tr.pts.size() < 2) continue;
         stats.track_len += tr.length;
         if (tr.connector) stats.connector_edges++; else stats.track_edges++;
-        double eps = 0.0012 * (ti % 5);
+        double eps = 0.006 * (ti % 5);  // tiny per-track lift so overlapping ballast never z-fights at a join
 
         // ---- ballast prism
         {
@@ -1492,6 +1501,9 @@ void World::build_lineside() {
     if (!owx::build(in, out)) {
         lineside_note = out.error.empty() ? "lineside build failed" : out.error;
         return;
+    }
+    if (const char *jp = std::getenv("OW_LINESIDE_JSON")) {
+        if (FILE *jf = std::fopen(jp, "wb")) { std::fwrite(out.json.data(), 1, out.json.size(), jf); std::fclose(jf); }
     }
     road = std::move(out.road);
     ramp = std::move(out.ramp);
