@@ -20,6 +20,7 @@ var core
 var sim
 var rig
 var path
+var world = null  # OWWorld node; streamed tiles follow the train
 var hud
 var minimap
 var cam: Camera3D
@@ -128,10 +129,22 @@ func _process(delta: float) -> void:
 	if sim.get_s_front() > path.length:
 		sim.set_s_front(path.length)
 		sim.set_speed_mps(0.0)
+	_stream_update(false)
 	_place()
 	_update_camera()
 	_push_ui()
 	_update_sound(dt)
+
+
+func _stream_s() -> float:
+	return sim.get_s_front() + float(world.route_first_s())
+
+
+# Tell the world where the train is so it loads tiles ahead and unloads tiles
+# far behind. flush=true loads the window at once (start and teleports).
+func _stream_update(flush: bool) -> void:
+	if world != null and sim != null and world.has_method("update_stream"):
+		world.update_stream(_stream_s(), flush)
 
 
 func _place() -> void:
@@ -155,6 +168,7 @@ func _update_sound(dt: float) -> void:
 func refresh_view() -> void:
 	if sim == null:
 		return
+	_stream_update(true)
 	_place()
 	_update_camera()
 	_push_ui()
@@ -407,6 +421,7 @@ func simulate(seconds: float) -> void:
 		var sf: float = sim.get_s_front()
 		var smp: Dictionary = path.sample(sf)
 		sim.step(0.05, float(smp["grade"]), path.speed_limit_for(sf, sim.consist_length()))
+	_stream_update(true)
 	_place()
 	_push_ui()
 	_update_sound(0.0)

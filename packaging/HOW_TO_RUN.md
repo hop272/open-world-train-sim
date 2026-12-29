@@ -92,6 +92,11 @@ power, at speed, horn and braking, the audio capture RMS on the master bus, the 
 reset, F3 saved in settings.ron, settings.ron / save.ron / last_area.txt read back, and a
 resume from save.
 
+`OW_STREAM_PROOF=<dir>` runs the streaming proof instead: it drives the HST 43159
+through the tile boundaries at world s = 1120, 1620, 2120 and 2620 at Stirling, saves
+cab, side and seam frames at each boundary and prints tiles loaded, tiles queued, frame
+time, memory and seam-check numbers.
+
 ## 4. Linux package
 
 ```sh
@@ -123,7 +128,9 @@ zip lists the steps to build those DLLs on Windows and finish the package.
 ## Known limits
 
 - Windows package: untested, no DLLs.
-- The world is one corridor per start point (no streaming of new areas while driving).
+- The world streams in 500 m tiles around the train from the start point's cached data;
+  tiles ahead are built on worker threads and tiles far behind are unloaded. It does
+  not fetch new OSM or DEM data from the network while driving.
 - Stations are the platforms of every track in the corridor (Stirling: 9 at their real
   height and length, each at the edge offset of its own track) with safety lines, a
   footbridge (deck, parapets, solid stairs with sloped handrails) or subway where OSM

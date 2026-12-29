@@ -7,8 +7,10 @@
 #include "ow_json.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
+#include <climits>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -99,6 +101,8 @@ struct Track {
     std::vector<V2> pts;
     std::vector<double> arc;
     std::vector<double> y; // rail top height at each point
+    std::vector<double> s; // route s at each point (for tiles)
+    std::vector<V2> tan;   // unit tangent at each point from the full track
     bool connector = false;
     int raw_edge = -1;
     long long start_node = 0, end_node = 0; // 0 = clipped open end
@@ -109,6 +113,7 @@ struct Track {
 struct BoxItem {
     Vec3 c, ax, ay, az;
     float hx, hy, hz;
+    double s = 0;
 };
 
 } // namespace
@@ -133,6 +138,19 @@ struct World::Impl {
     double g_s0 = 0, g_ds = 4;
     std::vector<double> tcols; // lateral grid coordinates (fine near the route, coarser outward)
     std::vector<double> gh, gn; // ground height and natural height
+    std::vector<double> g_wx, g_wz; // world x/z of every grid point
+    double g_ref_sign = 1.0;
+    bool g_field_built = false;
+
+    // streaming tiles along the route
+    double tile_len_m = 500.0;
+    int tile_n = 0;
+
+    // Segment grid for exact nearest-track queries.
+    bool sg_built = false;
+    double sg_cell = 64.0, sg_x0 = 0, sg_z0 = 0;
+    int sg_nx = 0, sg_nz = 0;
+    std::vector<std::vector<std::pair<int, int>>> sg_cells;
 
     // junction results
     std::vector<BoxItem> steel_boxes;
@@ -212,19 +230,91 @@ struct World::Impl {
         lat = perp2(dir);
     }
 
+    // Build a uniform grid over the track segments (called after the tracks
+    // are final). nearest_track() then searches cells outward from the query
+    // and returns the same nearest segment as a full scan, only faster.
+    void build_seg_grid() {
+        sg_built = false;
+        double minx = 1e30, maxx = -1e30, minz = 1e30, maxz = -1e30;
+        bool any = false;
+        for (const Track &tr : tracks) {
+            for (const V2 &p : tr.pts) {
+                any = true;
+                minx = std::min(minx, p.x); maxx = std::max(maxx, p.x);
+                minz = std::min(minz, p.z); maxz = std::max(maxz, p.z);
+            }
+        }
+        if (!any) return;
+        sg_x0 = minx - sg_cell;
+        sg_z0 = minz - sg_cell;
+        sg_nx = (int)std::ceil((maxx - minx) / sg_cell) + 2;
+        sg_nz = (int)std::ceil((maxz - minz) / sg_cell) + 2;
+        sg_cells.assign((size_t)sg_nx * (size_t)sg_nz, {});
+        for (int ti = 0; ti < (int)tracks.size(); ++ti) {
+            const Track &tr = tracks[ti];
+            for (int si = 0; si + 1 < (int)tr.pts.size(); ++si) {
+                V2 a = tr.pts[si], b = tr.pts[si + 1];
+                int x0 = std::max(0, std::min(sg_nx - 1, (int)std::floor((std::min(a.x, b.x) - sg_x0) / sg_cell)));
+                int x1 = std::max(0, std::min(sg_nx - 1, (int)std::floor((std::max(a.x, b.x) - sg_x0) / sg_cell)));
+                int z0 = std::max(0, std::min(sg_nz - 1, (int)std::floor((std::min(a.z, b.z) - sg_z0) / sg_cell)));
+                int z1 = std::max(0, std::min(sg_nz - 1, (int)std::floor((std::max(a.z, b.z) - sg_z0) / sg_cell)));
+                for (int ix = x0; ix <= x1; ++ix)
+                    for (int iz = z0; iz <= z1; ++iz) sg_cells[(size_t)ix + (size_t)iz * sg_nx].push_back({ti, si});
+            }
+        }
+        sg_built = true;
+    }
+
     // Nearest track: distance d (m) and formation level f (rail top - ballast depth).
     void nearest_track(double x, double z, double *out_d, double *out_f) const {
         double best = 1e30, by = 0;
-        for (const Track &tr : tracks) {
-            for (size_t i = 0; i + 1 < tr.pts.size(); ++i) {
-                V2 a = tr.pts[i], b = tr.pts[i + 1];
-                V2 ab = b - a;
-                double L2 = dot2(ab, ab);
-                double u = L2 > 1e-12 ? clampd(dot2(V2{x - a.x, z - a.z}, ab) / L2, 0.0, 1.0) : 0.0;
-                V2 q = a + ab * u;
-                double dx = x - q.x, dz = z - q.z;
-                double d2 = dx * dx + dz * dz;
-                if (d2 < best) { best = d2; by = tr.y[i] * (1 - u) + tr.y[i + 1] * u; }
+        if (!sg_built) {
+            for (const Track &tr : tracks) {
+                for (size_t i = 0; i + 1 < tr.pts.size(); ++i) {
+                    V2 a = tr.pts[i], b = tr.pts[i + 1];
+                    V2 ab = b - a;
+                    double L2 = dot2(ab, ab);
+                    double u = L2 > 1e-12 ? clampd(dot2(V2{x - a.x, z - a.z}, ab) / L2, 0.0, 1.0) : 0.0;
+                    V2 q = a + ab * u;
+                    double dx = x - q.x, dz = z - q.z;
+                    double d2 = dx * dx + dz * dz;
+                    if (d2 < best) { best = d2; by = tr.y[i] * (1 - u) + tr.y[i + 1] * u; }
+                }
+            }
+        } else {
+            int best_t = INT_MAX, best_s = INT_MAX;
+            int cx = (int)std::floor((x - sg_x0) / sg_cell);
+            int cz = (int)std::floor((z - sg_z0) / sg_cell);
+            int max_r = std::max(std::max(cx, sg_nx - 1 - cx), std::max(cz, sg_nz - 1 - cz)) + 1;
+            auto proc = [&](int ix, int iz) {
+                if (ix < 0 || iz < 0 || ix >= sg_nx || iz >= sg_nz) return;
+                for (const auto &ref : sg_cells[(size_t)ix + (size_t)iz * sg_nx]) {
+                    const Track &tr = tracks[ref.first];
+                    const V2 a = tr.pts[ref.second], b = tr.pts[ref.second + 1];
+                    V2 ab = b - a;
+                    double L2 = dot2(ab, ab);
+                    double u = L2 > 1e-12 ? clampd(dot2(V2{x - a.x, z - a.z}, ab) / L2, 0.0, 1.0) : 0.0;
+                    V2 q = a + ab * u;
+                    double dx = x - q.x, dz = z - q.z;
+                    double d2 = dx * dx + dz * dz;
+                    if (d2 < best || (d2 == best && (ref.first < best_t || (ref.first == best_t && ref.second < best_s)))) {
+                        best = d2;
+                        by = tr.y[ref.second] * (1 - u) + tr.y[ref.second + 1] * u;
+                        best_t = ref.first;
+                        best_s = ref.second;
+                    }
+                }
+            };
+            for (int r = 0; r <= max_r; ++r) {
+                if (r == 0) {
+                    proc(cx, cz);
+                } else {
+                    for (int ix = cx - r; ix <= cx + r; ++ix) { proc(ix, cz - r); proc(ix, cz + r); }
+                    for (int iz = cz - r + 1; iz <= cz + r - 1; ++iz) { proc(cx - r, iz); proc(cx + r, iz); }
+                }
+                // Every unvisited cell is at least r * cell away from the query.
+                double lim = (double)r * sg_cell;
+                if (best < 1e29 && best <= lim * lim) break;
             }
         }
         if (out_d) *out_d = best < 1e29 ? std::sqrt(best) : 1e15;
@@ -824,12 +914,13 @@ static void build_junctions(World &W, World::Impl &I, const WorldConfig &cfg) {
             Vec3 up{0, 1, 0};
             Vec3 along{B.x, 0, B.z}, across{lat.x, 0, lat.z};
             V2 c2 = L.q - B * 0.55;
+            double bs = I.s_of_point(c2);
             Vec3 beam_c{c2.x, L.y + 0.62, c2.z};
-            add_box(W.buffers, beam_c, across, up, along, 1.15f, 0.21f, 0.13f, 1.0f);
+            I.buffer_boxes.push_back(BoxItem{beam_c, across, up, along, 1.15f, 0.21f, 0.13f, bs});
             for (double sd : {-0.95, 0.95}) {
                 V2 p2 = c2 + lat * sd;
                 Vec3 pc{p2.x, (L.y - cfg.ballast_depth + L.y + 0.95) * 0.5, p2.z};
-                add_box(W.buffers, pc, across, up, along, 0.085f, (0.95f + (float)cfg.ballast_depth) * 0.5f, 0.085f, 1.0f);
+                I.buffer_boxes.push_back(BoxItem{pc, across, up, along, 0.085f, (0.95f + (float)cfg.ballast_depth) * 0.5f, 0.085f, bs});
             }
             W.stats.buffer_stops++;
             if (tagged_buffer) W.stats.osm_buffer_stops++;
@@ -911,7 +1002,7 @@ static void build_junctions(World &W, World::Impl &I, const WorldConfig &cfg) {
         // Common crossing (frog) under the crossing point: on the target rail on the branch side.
         V2 frog_c2 = A - n * (g * 0.5);
         Vec3 frog_c{frog_c2.x, target_y - 0.035, frog_c2.z};
-        add_box(W.steel, frog_c, Vec3{D.x, 0, D.z}, Vec3{0, 1, 0}, Vec3{n.x, 0, n.z}, 0.85f, 0.085f, 0.17f, 1.0f);
+        I.steel_boxes.push_back(BoxItem{frog_c, Vec3{D.x, 0, D.z}, Vec3{0, 1, 0}, Vec3{n.x, 0, n.z}, 0.85f, 0.085f, 0.17f, I.s_of_point(frog_c2)});
         if (I.tracks.size() > 0) I.tracks[bt].pts[bseg].x += 0.0; // no-op keeps references valid
         // Check rail on the target, 3.2 m each side of the frog, in the four-foot opposite the branch.
         {
@@ -929,7 +1020,7 @@ static void build_junctions(World &W, World::Impl &I, const WorldConfig &cfg) {
                     V2 mid = I.track_point(tgt, am, &yy, &tan);
                     V2 l2 = perp2(tan);
                     V2 c2 = mid + l2 * lat_off;
-                    add_box(W.steel, Vec3{c2.x, yy - 0.035, c2.z}, Vec3{tan.x, 0, tan.z}, Vec3{0, 1, 0}, Vec3{l2.x, 0, l2.z}, (float)((a1 - a0) * 0.5), 0.045f, 0.035f, 1.0f);
+                    I.steel_boxes.push_back(BoxItem{Vec3{c2.x, yy - 0.035, c2.z}, Vec3{tan.x, 0, tan.z}, Vec3{0, 1, 0}, Vec3{l2.x, 0, l2.z}, (float)((a1 - a0) * 0.5), 0.045f, 0.035f, I.s_of_point(c2)});
                 }
                 W.stats.check_rails++;
             }
@@ -948,7 +1039,7 @@ static void build_junctions(World &W, World::Impl &I, const WorldConfig &cfg) {
                     V2 mid = I.track_point(ct, am, &yy, &tan);
                     V2 l2 = perp2(tan);
                     V2 c2 = mid + l2 * lat_off;
-                    add_box(W.steel, Vec3{c2.x, yy - 0.035, c2.z}, Vec3{tan.x, 0, tan.z}, Vec3{0, 1, 0}, Vec3{l2.x, 0, l2.z}, (float)((b1 - b0) * 0.5), 0.045f, 0.035f, 1.0f);
+                    I.steel_boxes.push_back(BoxItem{Vec3{c2.x, yy - 0.035, c2.z}, Vec3{tan.x, 0, tan.z}, Vec3{0, 1, 0}, Vec3{l2.x, 0, l2.z}, (float)((b1 - b0) * 0.5), 0.045f, 0.035f, I.s_of_point(c2)});
                 }
                 W.stats.check_rails++;
             }
@@ -999,9 +1090,10 @@ double World::ground_rule(double x, double z) const {
     return clampd(natural, f - rise, f + rise);
 }
 
-void World::build_ground() {
-    Impl &I = *impl_;
-    const WorldConfig &cfg = this->cfg;
+// Global terrain height field: formation strip, 1:2.5 side slopes, DEM blend.
+// Runs once per world; the mesh is emitted per tile from these arrays so the
+// rows shared by two tiles (and their normals) are the same numbers.
+static void build_ground_field_impl(World::Impl &I, const WorldConfig &cfg, WorldStats &stats) {
     double cell = cfg.ground_cell;
     double s0 = -cfg.back - 80.0, s1 = cfg.ahead + 30.0;
     double fine_half = std::min(cfg.ground_fine_half, cfg.ground_half);
@@ -1028,7 +1120,9 @@ void World::build_ground() {
     }
     I.gh.assign((size_t)I.ns * I.nt, 0.0);
     I.gn.assign((size_t)I.ns * I.nt, 0.0);
-    std::vector<double> wx((size_t)I.ns * I.nt), wz((size_t)I.ns * I.nt);
+    I.g_wx.assign((size_t)I.ns * I.nt, 0.0);
+    I.g_wz.assign((size_t)I.ns * I.nt, 0.0);
+    std::vector<double> &wx = I.g_wx, &wz = I.g_wz;
     double cut_max = 0, fill_max = 0;
     // Terrain rule (general, no place data):
     //  * flat formation at f = rail top - ballast depth from every track centre to the ballast toe;
@@ -1100,160 +1194,142 @@ void World::build_ground() {
         }
     }
     stats.cut_max = cut_max; stats.fill_max = fill_max;
-
-    auto normal_at = [&](int i, int j) {
-        int ia = std::max(0, i - 1), ib = std::min(I.ns - 1, i + 1);
-        int ja = std::max(0, j - 1), jb = std::min(I.nt - 1, j + 1);
-        double dhds = (I.gh[(size_t)ib * I.nt + j] - I.gh[(size_t)ia * I.nt + j]) / ((ib - ia) * I.g_ds);
-        double dhdt = (I.gh[(size_t)i * I.nt + jb] - I.gh[(size_t)i * I.nt + ja]) / (I.tcols[jb] - I.tcols[ja]);
-        double s = I.g_s0 + i * I.g_ds;
-        V2 rp, dir, lat;
-        I.route_frame(s, rp, dir, lat);
-        Vec3 slope{dir.x * dhds + lat.x * dhdt, 0, dir.z * dhds + lat.z * dhdt};
-        return norm3(Vec3{0, 1, 0} - slope);
-    };
-
-    // Fold guard: where a route-aligned lateral row folds over itself on the inside of a curve
-    // (columns cross), skip the folded quads so the terrain has no overlapping sheets.
-    auto quad_area = [&](int i, int j) {
+    // Fold-guard reference sign from the grid centre (same for every tile).
+    auto quad_area0 = [&](int i, int j) {
         size_t id00 = (size_t)i * I.nt + j, id10 = (size_t)(i + 1) * I.nt + j,
                id01 = (size_t)i * I.nt + j + 1;
         double ax = wx[id10] - wx[id00], az = wz[id10] - wz[id00];
         double bx = wx[id01] - wx[id00], bz = wz[id01] - wz[id00];
         return ax * bz - az * bx;
     };
-    double ref_sign = quad_area(I.ns / 2, I.nt / 2) >= 0 ? 1.0 : -1.0;
+    I.g_ref_sign = quad_area0(I.ns / 2, I.nt / 2) >= 0 ? 1.0 : -1.0;
+    I.g_field_built = true;
+}
+
+// Emit the ground mesh and its closed shell for grid rows i0..i1 inclusive.
+// Rows are global, so two neighbouring tiles that share row i1 emit the same
+// boundary vertices, normals and heights. cap_first/cap_last add the outer end
+// skirts only at the two ends of the corridor.
+static void emit_ground_rows(const World::Impl &I, const WorldConfig &cfg, int i0, int i1,
+                             bool cap_first, bool cap_last, MeshBuf &g, MeshBuf &shell,
+                             WorldStats *st_out) {
+    const int nt = I.nt;
+    const int nr = i1 - i0 + 1;
+    if (nr < 2) return;
+    const double *wx = I.g_wx.data(), *wz = I.g_wz.data();
+    const double *gh = I.gh.data(), *gn = I.gn.data();
+    auto normal_at = [&](int i, int j) {
+        int ia = std::max(0, i - 1), ib = std::min(I.ns - 1, i + 1);
+        int ja = std::max(0, j - 1), jb = std::min(I.nt - 1, j + 1);
+        double dhds = (gh[(size_t)ib * nt + j] - gh[(size_t)ia * nt + j]) / ((ib - ia) * I.g_ds);
+        double dhdt = (gh[(size_t)i * nt + jb] - gh[(size_t)i * nt + ja]) / (I.tcols[jb] - I.tcols[ja]);
+        double s = I.g_s0 + i * I.g_ds;
+        V2 rp, dir, lat;
+        I.route_frame(s, rp, dir, lat);
+        Vec3 slope{dir.x * dhds + lat.x * dhdt, 0, dir.z * dhds + lat.z * dhdt};
+        return norm3(Vec3{0, 1, 0} - slope);
+    };
+    // Fold guard: where a route-aligned lateral row folds over itself on the inside of a curve
+    // (columns cross), skip the folded quads so the terrain has no overlapping sheets.
+    auto quad_area = [&](int i, int j) {
+        size_t id00 = (size_t)i * nt + j, id10 = (size_t)(i + 1) * nt + j,
+               id01 = (size_t)i * nt + j + 1;
+        double ax = wx[id10] - wx[id00], az = wz[id10] - wz[id00];
+        double bx = wx[id01] - wx[id00], bz = wz[id01] - wz[id00];
+        return ax * bz - az * bx;
+    };
     auto quad_ok = [&](int i, int j) {
-        double ar = quad_area(i, j) * ref_sign;
+        double ar = quad_area(i, j) * I.g_ref_sign;
         double nominal = I.g_ds * (I.tcols[j + 1] - I.tcols[j]);
         return ar > 0.08 * nominal;
     };
 
     // top surface
-    std::vector<uint32_t> top_id((size_t)I.ns * I.nt);
-    for (int i = 0; i < I.ns; ++i) {
-        for (int j = 0; j < I.nt; ++j) {
-            size_t id = (size_t)i * I.nt + j;
+    std::vector<uint32_t> top_id((size_t)nr * nt);
+    for (int i = i0; i <= i1; ++i) {
+        for (int j = 0; j < nt; ++j) {
+            size_t id = (size_t)i * nt + j;
             Vec3 n = normal_at(i, j);
-            top_id[id] = ground.vert_count();
-            ground.add_vertex(V3(wx[id], I.gh[id], wz[id]), n, (float)(wx[id] / 7.0), (float)(wz[id] / 7.0));
+            top_id[(size_t)(i - i0) * nt + j] = g.vert_count();
+            g.add_vertex(V3(wx[id], gh[id], wz[id]), n, (float)(wx[id] / 7.0), (float)(wz[id] / 7.0));
         }
     }
     double slope_max = 0;
     int skipped = 0;
     auto tri_slope = [&](size_t ia, size_t ib, size_t ic, int i, int j) {
-        double hx = wx[ib] - wx[ia], hz = wz[ib] - wz[ia], hy = I.gh[ib] - I.gh[ia];
-        double gx = wx[ic] - wx[ia], gz = wz[ic] - wz[ia], gy = I.gh[ic] - I.gh[ia];
+        double hx = wx[ib] - wx[ia], hz = wz[ib] - wz[ia], hy = gh[ib] - gh[ia];
+        double gx = wx[ic] - wx[ia], gz = wz[ic] - wz[ia], gy = gh[ic] - gh[ia];
         double nx = hy * gz - hz * gy, nz = hx * gy - hy * gx, ny = hx * gz - hz * gx;
         if (std::fabs(ny) < 1e-9) return;
         double sl = std::sqrt(nx * nx + nz * nz) / std::fabs(ny);
         if (sl > slope_max) {
             slope_max = sl;
-            stats.ground_slope_s = I.g_s0 + i * I.g_ds;
-            stats.ground_slope_t = I.tcols[j];
+            if (st_out) { st_out->ground_slope_s = I.g_s0 + i * I.g_ds; st_out->ground_slope_t = I.tcols[j]; }
         }
     };
-    for (int i = 0; i + 1 < I.ns; ++i) {
-        for (int j = 0; j + 1 < I.nt; ++j) {
+    for (int i = i0; i < i1; ++i) {
+        for (int j = 0; j + 1 < nt; ++j) {
             if (!quad_ok(i, j)) { ++skipped; continue; }  // folded / collapsed inside a curve
-            uint32_t a = top_id[(size_t)i * I.nt + j], b = top_id[(size_t)(i + 1) * I.nt + j];
-            uint32_t c = top_id[(size_t)(i + 1) * I.nt + j + 1], d = top_id[(size_t)i * I.nt + j + 1];
+            size_t la = (size_t)(i - i0) * nt + j, lb = (size_t)(i + 1 - i0) * nt + j,
+                   lc = (size_t)(i + 1 - i0) * nt + j + 1, ld = (size_t)(i - i0) * nt + j + 1;
+            uint32_t a = top_id[la], b = top_id[lb], c = top_id[lc], d = top_id[ld];
             // Godot front faces wind clockwise: a,b,c,d is up-facing for this grid orientation.
-            ground.add_tri(a, c, b);
-            ground.add_tri(a, d, c);
-            tri_slope((size_t)i * I.nt + j, (size_t)(i + 1) * I.nt + j + 1, (size_t)(i + 1) * I.nt + j, i, j);
-            tri_slope((size_t)i * I.nt + j, (size_t)i * I.nt + j + 1, (size_t)(i + 1) * I.nt + j + 1, i, j);
+            g.add_tri(a, c, b);
+            g.add_tri(a, d, c);
+            if (st_out) {
+                tri_slope((size_t)i * nt + j, (size_t)(i + 1) * nt + j + 1, (size_t)(i + 1) * nt + j, i, j);
+                tri_slope((size_t)i * nt + j, (size_t)i * nt + j + 1, (size_t)(i + 1) * nt + j + 1, i, j);
+            }
         }
     }
-    stats.ground_slope_max = slope_max;
-    stats.ground_quads_skipped = skipped;
-    stats.ground_slope_max = slope_max;
-    stats.ground_quads_skipped = skipped;
-    if (getenv("OW_GROUND_AUDIT")) {
-        double x0 = 1e30, x1 = -1e30, z0 = 1e30, z1 = -1e30;
-        for (size_t k = 0; k < wx.size(); ++k) { x0 = std::min(x0, wx[k]); x1 = std::max(x1, wx[k]); z0 = std::min(z0, wz[k]); z1 = std::max(z1, wz[k]); }
-        const double cs = 2.0;
-        int nx = (int)((x1 - x0) / cs) + 2, nz = (int)((z1 - z0) / cs) + 2;
-        std::vector<unsigned char> cov((size_t)nx * nz, 0);
-        auto mark = [&](double x, double z) {
-            int ix = (int)((x - x0) / cs), iz = (int)((z - z0) / cs);
-            for (int a = -1; a <= 1; ++a) for (int b = -1; b <= 1; ++b) {
-                int cx = ix + a, cz = iz + b;
-                if (cx >= 0 && cx < nx && cz >= 0 && cz < nz) cov[(size_t)cx * nz + cz] = 1;
-            }
-        };
-        auto covered = [&](double x, double z) {
-            int ix = (int)((x - x0) / cs), iz = (int)((z - z0) / cs);
-            if (ix < 0 || ix >= nx || iz < 0 || iz >= nz) return false;
-            return cov[(size_t)ix * nz + iz] != 0;
-        };
-        for (int i = 0; i + 1 < I.ns; ++i) for (int j = 0; j + 1 < I.nt; ++j) {
-            if (!quad_ok(i, j)) continue;
-            size_t a = (size_t)i * I.nt + j, b = (size_t)(i + 1) * I.nt + j, c = (size_t)(i + 1) * I.nt + j + 1, d = (size_t)i * I.nt + j + 1;
-            for (size_t k : {a, b, c, d}) mark(wx[k], wz[k]);
-            mark(0.5 * (wx[a] + wx[c]), 0.5 * (wz[a] + wz[c]));
-            mark(0.5 * (wx[b] + wx[d]), 0.5 * (wz[b] + wz[d]));
-        }
-        int holes = 0;
-        double hx0 = 1e30, hx1 = -1e30, hz0 = 1e30, hz1 = -1e30;
-        for (int i = 0; i + 1 < I.ns; ++i) for (int j = 0; j + 1 < I.nt; ++j) {
-            if (quad_ok(i, j)) continue;
-            size_t a = (size_t)i * I.nt + j, b = (size_t)(i + 1) * I.nt + j, c = (size_t)(i + 1) * I.nt + j + 1, d = (size_t)i * I.nt + j + 1;
-            double cxm = 0.25 * (wx[a] + wx[b] + wx[c] + wx[d]), czm = 0.25 * (wz[a] + wz[b] + wz[c] + wz[d]);
-            bool covd = covered(cxm, czm) || covered(wx[a], wz[a]) || covered(wx[b], wz[b]) || covered(wx[c], wz[c]) || covered(wx[d], wz[d]) ||
-                        covered(0.5 * (wx[a] + wx[c]), 0.5 * (wz[a] + wz[c]));
-            if (!covd) {
-                ++holes;
-                hx0 = std::min(hx0, cxm); hx1 = std::max(hx1, cxm);
-                hz0 = std::min(hz0, czm); hz1 = std::max(hz1, czm);
-                if (holes <= 12)
-                    printf("AUDIT hole quad i=%d s=%.0f t0=%.1f t1=%.1f at (%.1f, %.1f, y=%.1f)\n", i, I.g_s0 + i * I.g_ds,
-                           I.tcols[j], I.tcols[j + 1], cxm, czm, 0.25 * (I.gh[a] + I.gh[b] + I.gh[c] + I.gh[d]));
-            }
-        }
-        printf("AUDIT skipped=%d uncovered=%d bbox x %.0f..%.0f z %.0f..%.0f\n", skipped, holes, hx0, hx1, hz0, hz1);
+    if (st_out) {
+        st_out->ground_slope_max = slope_max;
+        st_out->ground_quads_skipped = skipped;
     }
     // underside at natural ground minus a few metres, following the real terrain
-    std::vector<uint32_t> bot_id((size_t)I.ns * I.nt);
-    for (int i = 0; i < I.ns; ++i) {
-        for (int j = 0; j < I.nt; ++j) {
-            size_t id = (size_t)i * I.nt + j;
-            bot_id[id] = ground_shell.vert_count();
-            double gb = std::min(I.gn[id], I.gh[id]) - cfg.underside_below;
-            ground_shell.add_vertex(V3(wx[id], gb, wz[id]), Vec3{0, -1, 0}, (float)(wx[id] / 20.0), (float)(wz[id] / 20.0));
+    std::vector<uint32_t> bot_id((size_t)nr * nt);
+    for (int i = i0; i <= i1; ++i) {
+        for (int j = 0; j < nt; ++j) {
+            size_t id = (size_t)i * nt + j;
+            bot_id[(size_t)(i - i0) * nt + j] = shell.vert_count();
+            // Underside at min(natural ground, graded top) minus the offset, so
+            // the shell never rises above the graded top inside a cutting.
+            double gb = std::min(gn[id], gh[id]) - cfg.underside_below;
+            shell.add_vertex(V3(wx[id], gb, wz[id]), Vec3{0, -1, 0}, (float)(wx[id] / 20.0), (float)(wz[id] / 20.0));
         }
     }
-    for (int i = 0; i + 1 < I.ns; ++i) {
-        for (int j = 0; j + 1 < I.nt; ++j) {
+    for (int i = i0; i < i1; ++i) {
+        for (int j = 0; j + 1 < nt; ++j) {
             if (!quad_ok(i, j)) continue;
-            uint32_t a = bot_id[(size_t)i * I.nt + j], b = bot_id[(size_t)(i + 1) * I.nt + j];
-            uint32_t c = bot_id[(size_t)(i + 1) * I.nt + j + 1], d = bot_id[(size_t)i * I.nt + j + 1];
-            ground_shell.add_tri(a, c, b);
-            ground_shell.add_tri(a, d, c);
+            size_t la = (size_t)(i - i0) * nt + j, lb = (size_t)(i + 1 - i0) * nt + j,
+                   lc = (size_t)(i + 1 - i0) * nt + j + 1, ld = (size_t)(i - i0) * nt + j + 1;
+            uint32_t a = bot_id[la], b = bot_id[lb], c = bot_id[lc], d = bot_id[ld];
+            shell.add_tri(a, c, b);
+            shell.add_tri(a, d, c);
         }
     }
     // skirt around the outer edge, closing the solid
     auto add_skirt = [&](int ia, int ja, int ib, int jb, double nx, double nz) {
-        size_t ida = (size_t)ia * I.nt + ja, idb = (size_t)ib * I.nt + jb;
-        Vec3 topa{wx[ida], I.gh[ida], wz[ida]}, topb{wx[idb], I.gh[idb], wz[idb]};
-        Vec3 bota = topa; bota.y = std::min(I.gn[ida], I.gh[ida]) - cfg.underside_below;
-        Vec3 botb = topb; botb.y = std::min(I.gn[idb], I.gh[idb]) - cfg.underside_below;
+        size_t ida = (size_t)ia * nt + ja, idb = (size_t)ib * nt + jb;
+        Vec3 topa{wx[ida], gh[ida], wz[ida]}, topb{wx[idb], gh[idb], wz[idb]};
+        Vec3 bota = topa; bota.y = std::min(gn[ida], gh[ida]) - cfg.underside_below;
+        Vec3 botb = topb; botb.y = std::min(gn[idb], gh[idb]) - cfg.underside_below;
         Vec3 n{nx, 0, nz};
-        uint32_t base = ground_shell.vert_count();
+        uint32_t base = shell.vert_count();
         float vlen = (float)std::max(0.1, topa.y - bota.y);
-        ground_shell.add_vertex(topa, n, 0, 0);
-        ground_shell.add_vertex(topb, n, (float)dist2({topa.x, topa.z}, {topb.x, topb.z}) / 7.0f, 0);
-        ground_shell.add_vertex(botb, n, (float)dist2({topa.x, topa.z}, {topb.x, topb.z}) / 7.0f, vlen / 7.0f);
-        ground_shell.add_vertex(bota, n, 0, vlen / 7.0f);
+        shell.add_vertex(topa, n, 0, 0);
+        shell.add_vertex(topb, n, (float)dist2({topa.x, topa.z}, {topb.x, topb.z}) / 7.0f, 0);
+        shell.add_vertex(botb, n, (float)dist2({topa.x, topa.z}, {topb.x, topb.z}) / 7.0f, vlen / 7.0f);
+        shell.add_vertex(bota, n, 0, vlen / 7.0f);
         // choose winding so the face looks outward
-        Vec3 g = cross3(topb - topa, botb - topa);
-        if (dot3(g, n) > 0) { ground_shell.add_tri(base, base + 1, base + 2); ground_shell.add_tri(base, base + 2, base + 3); }
-        else { ground_shell.add_tri(base, base + 2, base + 1); ground_shell.add_tri(base, base + 3, base + 2); }
+        Vec3 g3 = cross3(topb - topa, botb - topa);
+        if (dot3(g3, n) > 0) { shell.add_tri(base, base + 1, base + 2); shell.add_tri(base, base + 2, base + 3); }
+        else { shell.add_tri(base, base + 2, base + 1); shell.add_tri(base, base + 3, base + 2); }
     };
-    for (int i = 0; i + 1 < I.ns; ++i) {
+    for (int i = i0; i < i1; ++i) {
         // t = t0 edge (j=0): outward normal is -lat; t = t1 edge (j=nt-1): +lat
         for (int side = 0; side < 2; ++side) {
-            int j = side ? I.nt - 1 : 0;
+            int j = side ? nt - 1 : 0;
             double s = I.g_s0 + (i + 0.5) * I.g_ds;
             V2 rp, dir, lat;
             I.route_frame(s, rp, dir, lat);
@@ -1261,18 +1337,30 @@ void World::build_ground() {
             add_skirt(i, j, i + 1, j, lat.x * sign, lat.z * sign);
         }
     }
-    for (int j = 0; j + 1 < I.nt; ++j) {
-        // s = s0 edge (i=0): outward is -dir; s = s1 edge: +dir
-        for (int side = 0; side < 2; ++side) {
-            int i = side ? I.ns - 1 : 0;
-            double s = I.g_s0 + (side ? (I.ns - 1) : 0) * I.g_ds;
+    if (cap_first) {
+        for (int j = 0; j + 1 < nt; ++j) {
             V2 rp, dir, lat;
-            I.route_frame(s, rp, dir, lat);
-            double sign = side ? 1.0 : -1.0;
-            add_skirt(i, j, i, j + 1, dir.x * sign, dir.z * sign);
+            I.route_frame(I.g_s0 + i0 * I.g_ds, rp, dir, lat);
+            add_skirt(i0, j, i0, j + 1, -dir.x, -dir.z);
         }
     }
-    stats.ground_tris = (double)ground.tri_count() + (double)ground_shell.tri_count();
+    if (cap_last) {
+        for (int j = 0; j + 1 < nt; ++j) {
+            V2 rp, dir, lat;
+            I.route_frame(I.g_s0 + i1 * I.g_ds, rp, dir, lat);
+            add_skirt(i1, j, i1, j + 1, dir.x, dir.z);
+        }
+    }
+    if (st_out) st_out->ground_tris = (double)g.tri_count() + (double)shell.tri_count();
+}
+
+static void build_ground_field_impl(World::Impl &I, const WorldConfig &cfg, WorldStats &stats);
+
+void World::build_ground() {
+    Impl &I = *impl_;
+    const WorldConfig &cfg = this->cfg;
+    build_ground_field_impl(I, cfg, stats);
+    emit_ground_rows(I, cfg, 0, I.ns - 1, true, true, ground, ground_shell, &stats);
 }
 
 // ---------------------------------------------------------------- track meshes
@@ -1446,6 +1534,8 @@ Vec3 World::rail_point(double s, double lateral, double above_rail) const {
 }
 
 World::~World() {
+    delete stream_;
+    stream_ = nullptr;
     delete impl_;
     impl_ = nullptr;
 }
@@ -1544,10 +1634,413 @@ bool World::load_and_build(const WorldConfig &c) {
     if (!error.empty()) return false;
     prepare_tracks(*impl_, cfg);
     build_junctions(*this, *impl_, cfg);
+    impl_->build_seg_grid();
     build_ground();
     build_track();
     build_lineside();
+    stats.ground_verts = (double)ground.vert_count();
+    stats.ballast_tris = (double)ballast.tri_count();
+    stats.sleeper_tris = (double)sleepers.tri_count();
+    stats.rail_tris = (double)rails.tri_count();
+    stats.steel_tris = (double)steel.tri_count();
+    stats.buffer_tris = (double)buffers.tri_count();
     return true;
+}
+
+// ---------------------------------------------------------------- streaming tiles
+
+struct World::StreamData {
+    // Per tile: road, ramp, deck, platform, safety, board, bridge, subway
+    std::vector<std::array<owx::MeshData, 8>> lineside;
+};
+
+int TileGeom::size_bytes() const {
+    int n = (int)((ground.pos.size() + ground.nrm.size() + ground.uv.size() + ground.idx.size() +
+                   ground_shell.pos.size() + ground_shell.nrm.size() + ground_shell.uv.size() + ground_shell.idx.size() +
+                   ballast.pos.size() + ballast.nrm.size() + ballast.uv.size() + ballast.idx.size() +
+                   sleepers.pos.size() + sleepers.nrm.size() + sleepers.uv.size() + sleepers.idx.size() +
+                   rails.pos.size() + rails.nrm.size() + rails.uv.size() + rails.idx.size() +
+                   steel.pos.size() + steel.nrm.size() + steel.uv.size() + steel.idx.size() +
+                   buffers.pos.size() + buffers.nrm.size() + buffers.uv.size() + buffers.idx.size()) * 4);
+    for (const owx::MeshData *m : {&road, &ramp, &deck, &platform, &safety, &board, &bridge, &subway})
+        n += (int)((m->pos.size() + m->nrm.size() + m->col.size() + m->idx.size()) * 4);
+    return n;
+}
+
+static void prepare_track_samples(World::Impl &I) {
+    for (Track &tr : I.tracks) {
+        size_t n = tr.pts.size();
+        tr.s.resize(n);
+        tr.tan.resize(n);
+        for (size_t i = 0; i < n; ++i) tr.s[i] = I.s_of_point(tr.pts[i]);
+        for (size_t i = 0; i < n; ++i) {
+            V2 a = tr.pts[i > 0 ? i - 1 : 0];
+            V2 b = tr.pts[i + 1 < n ? i + 1 : n - 1];
+            tr.tan[i] = norm2(b - a);
+        }
+    }
+}
+
+// One sample along a track: position, tangent, rail-top height, route s and
+// arc length along the full track. Boundary samples are inserted where a
+// track crosses a tile boundary so both tiles use the same point.
+struct TSample {
+    V2 p;
+    V2 tan;
+    double y = 0, s = 0, arc = 0;
+};
+
+static double track_s_at_arc(const Track &tr, double a, double *y_out, V2 *p_out, V2 *tan_out) {
+    if (tr.pts.empty()) return 0;
+    if (tr.arc.empty()) return 0;
+    size_t lo = 0, hi = tr.arc.size() - 1;
+    if (a <= 0) { lo = 0; hi = std::min<size_t>(1, tr.arc.size() - 1); }
+    else if (a >= tr.length) { lo = tr.arc.size() >= 2 ? tr.arc.size() - 2 : 0; hi = tr.arc.size() - 1; }
+    else {
+        while (hi - lo > 1) {
+            size_t mid = (lo + hi) / 2;
+            if (tr.arc[mid] <= a) lo = mid; else hi = mid;
+        }
+    }
+    double seg = tr.arc[hi] - tr.arc[lo];
+    double u = seg > 1e-9 ? clampd((a - tr.arc[lo]) / seg, 0.0, 1.0) : 0.0;
+    if (y_out) *y_out = tr.y[lo] * (1 - u) + tr.y[hi] * u;
+    if (p_out) *p_out = tr.pts[lo] + (tr.pts[hi] - tr.pts[lo]) * u;
+    if (tan_out) *tan_out = norm2(tr.pts[hi] - tr.pts[lo]);
+    return tr.s[lo] * (1 - u) + tr.s[hi] * u;
+}
+
+// Build the sample list of one track with a sample inserted at every tile
+// boundary value it crosses. Deterministic from the full track, so the two
+// tiles on either side of a boundary get identical boundary samples.
+static void split_track_samples(const World::Impl &I, const Track &tr, std::vector<TSample> &out) {
+    out.clear();
+    const size_t n = tr.pts.size();
+    if (n < 2) return;
+    const double L = I.tile_len_m;
+    const double s0 = I.g_s0;
+    out.push_back({tr.pts[0], tr.tan[0], tr.y[0], tr.s[0], tr.arc[0]});
+    for (size_t i = 0; i + 1 < n; ++i) {
+        V2 pa = tr.pts[i], pb = tr.pts[i + 1];
+        double sa = tr.s[i], sb = tr.s[i + 1];
+        double lo = std::min(sa, sb), hi = std::max(sa, sb);
+        // Tile boundary values strictly inside (lo, hi).
+        long long kb = (long long)std::floor((lo - s0) / L) + 1;
+        std::vector<double> cuts;
+        for (; ; ++kb) {
+            double B = s0 + (double)kb * L;
+            if (B >= hi - 1e-9) break;
+            if (B > lo + 1e-9) cuts.push_back(B);
+            if (kb > 100000) break;
+        }
+        if (sb < sa) std::reverse(cuts.begin(), cuts.end());
+        for (double B : cuts) {
+            double t = (B - sa) / (sb - sa);
+            auto pt_at = [&](double tt) { return pa + (pb - pa) * tt; };
+            double f0 = I.s_of_point(pa) - B, f1 = I.s_of_point(pb) - B;
+            if (f0 * f1 < 0) {
+                double ta = 0, tb = 1;
+                for (int it = 0; it < 40; ++it) {
+                    double tm = 0.5 * (ta + tb);
+                    double fm = I.s_of_point(pt_at(tm)) - B;
+                    if ((f0 < 0) == (fm < 0)) ta = tm; else tb = tm;
+                }
+                t = 0.5 * (ta + tb);
+            }
+            TSample sp;
+            sp.p = pt_at(t);
+            sp.s = B;
+            sp.y = I.rail_level(B);
+            sp.tan = norm2(tr.tan[i] * (1 - t) + tr.tan[i + 1] * t);
+            sp.arc = tr.arc[i] + (tr.arc[i + 1] - tr.arc[i]) * t;
+            out.push_back(sp);
+        }
+        out.push_back({tr.pts[i + 1], tr.tan[i + 1], tr.y[i + 1], tr.s[i + 1], tr.arc[i + 1]});
+    }
+}
+
+static int tile_of_s_impl(const World::Impl &I, double s) {
+    if (I.tile_n <= 0) return 0;
+    int k = (int)std::floor((s - I.g_s0) / I.tile_len_m);
+    if (k < 0) k = 0;
+    if (k >= I.tile_n) k = I.tile_n - 1;
+    return k;
+}
+
+// Emit ballast, sleepers, rails for one contiguous run of samples of a track.
+static void emit_track_piece(const WorldConfig &cfg, const Track &tr, const std::vector<TSample> &sm,
+                             size_t a, size_t b, bool global_first, bool global_last, int ti,
+                             MeshBuf &ballast, MeshBuf &sleepers, MeshBuf &rails) {
+    const Vec3 up{0, 1, 0};
+    const double hb = cfg.ballast_bottom_half, ht = cfg.ballast_top_half;
+    const double top_drop = 0.24;
+    const double g = cfg.gauge;
+    const double rh = cfg.rail_height;
+    static const double prof[12][2] = {
+        {-0.075, -0.17}, {0.075, -0.17}, {0.075, -0.14}, {0.018, -0.115}, {0.018, -0.05}, {0.038, -0.035},
+        {0.038, 0.0}, {-0.038, 0.0}, {-0.038, -0.035}, {-0.018, -0.05}, {-0.018, -0.115}, {-0.075, -0.14}};
+    const double scale_h = cfg.rail_height / 0.17;
+    const double eps = 0.006 * (ti % 5);  // per-track ballast lift (same as build_track)
+    const size_t cnt = b - a + 1;
+    if (cnt < 2) return;
+
+    // ---- ballast prism
+    {
+        std::vector<uint32_t> bl(cnt), tl(cnt), trr(cnt), br(cnt);
+        for (size_t k = 0; k < cnt; ++k) {
+            const TSample &smp = sm[a + k];
+            V2 l = perp2(smp.tan);
+            double y = smp.y + eps;
+            double yt = y - top_drop, yb = y - cfg.ballast_depth;
+            V2 pl = smp.p + l * (-hb), pr = smp.p + l * hb;
+            uint32_t b0 = ballast.vert_count();
+            bl[k] = b0; tl[k] = b0 + 1; trr[k] = b0 + 2; br[k] = b0 + 3;
+            float v = (float)(smp.arc / 3.0);
+            ballast.add_vertex(V3(pl.x, yb, pl.z), norm3(V3(-l.x * 0.43, 0.75, -l.z * 0.43)), 0.0f, v);
+            ballast.add_vertex(V3(smp.p.x - l.x * ht, yt, smp.p.z - l.z * ht), up, 0.25f, v);
+            ballast.add_vertex(V3(smp.p.x + l.x * ht, yt, smp.p.z + l.z * ht), up, 0.75f, v);
+            ballast.add_vertex(V3(pr.x, yb, pr.z), norm3(V3(l.x * 0.43, 0.75, l.z * 0.43)), 1.0f, v);
+        }
+        for (size_t k = 0; k + 1 < cnt; ++k) {
+            auto emit = [&](uint32_t a0, uint32_t a1, uint32_t b0, uint32_t b1, Vec3 n) {
+                Vec3 pa = V3(ballast.pos[a0 * 3], ballast.pos[a0 * 3 + 1], ballast.pos[a0 * 3 + 2]);
+                Vec3 pb = V3(ballast.pos[a1 * 3], ballast.pos[a1 * 3 + 1], ballast.pos[a1 * 3 + 2]);
+                Vec3 pc = V3(ballast.pos[b0 * 3], ballast.pos[b0 * 3 + 1], ballast.pos[b0 * 3 + 2]);
+                Vec3 g3 = cross3(pb - pa, pc - pa);
+                if (dot3(g3, n) > 0) { ballast.add_tri(a0, b0, a1); ballast.add_tri(a0, b1, b0); }
+                else { ballast.add_tri(a0, a1, b0); ballast.add_tri(a0, b0, b1); }
+            };
+            V2 tan = norm2(sm[a + k + 1].p - sm[a + k].p);
+            V2 l = perp2(tan);
+            Vec3 nl = norm3(V3(-l.x * 0.43, 0.75, -l.z * 0.43));
+            Vec3 nr = norm3(V3(l.x * 0.43, 0.75, l.z * 0.43));
+            emit(bl[k], bl[k + 1], tl[k + 1], tl[k], nl);
+            emit(tl[k], tl[k + 1], trr[k + 1], trr[k], up);
+            emit(trr[k], trr[k + 1], br[k + 1], br[k], nr);
+        }
+        // End caps only at the true ends of the full track, never at a tile cut.
+        for (int side = 0; side < 2; ++side) {
+            if (side == 0 && !global_first) continue;
+            if (side == 1 && !global_last) continue;
+            size_t k = side ? cnt - 1 : 0;
+            const TSample &smp = sm[a + k];
+            V2 out_tan = side ? smp.tan : V2{-smp.tan.x, -smp.tan.z};
+            Vec3 n{out_tan.x, 0, out_tan.z};
+            auto P3 = [&](uint32_t idx) { return V3(ballast.pos[idx * 3], ballast.pos[idx * 3 + 1], ballast.pos[idx * 3 + 2]); };
+            Vec3 p0 = P3(bl[k]), p1 = P3(tl[k]), p2 = P3(trr[k]), p3 = P3(br[k]);
+            Vec3 g3 = cross3(p1 - p0, p2 - p0);
+            if (dot3(g3, n) > 0) { ballast.add_quad(bl[k], br[k], trr[k], tl[k]); }
+            else { ballast.add_quad(bl[k], tl[k], trr[k], br[k]); }
+        }
+    }
+
+    // ---- rails (two per track)
+    {
+        Vec3 en[12];
+        for (int e = 0; e < 12; ++e) {
+            const auto &p0 = prof[e];
+            const auto &p1 = prof[(e + 1) % 12];
+            double da = p1[0] - p0[0], db = p1[1] - p0[1];
+            double nl = db, nb = -da;
+            double ln = std::sqrt(nl * nl + nb * nb);
+            if (ln < 1e-9) ln = 1;
+            en[e] = Vec3{nl / ln, nb / ln, 0};
+        }
+        for (int side = 0; side < 2; ++side) {
+            double lat0 = side ? g * 0.5 : -g * 0.5;
+            std::vector<uint32_t> base(cnt);
+            for (size_t k = 0; k < cnt; ++k) {
+                const TSample &smp = sm[a + k];
+                V2 l = perp2(smp.tan);
+                V2 rc = smp.p + l * lat0;
+                base[k] = rails.vert_count();
+                float v = (float)(smp.arc / 2.0);
+                for (int e = 0; e < 12; ++e) {
+                    double pa = prof[e][0], pb = prof[e][1] * scale_h;
+                    Vec3 pos{rc.x + l.x * pa, smp.y + pb, rc.z + l.z * pa};
+                    Vec3 n{en[e].x * l.x, en[e].y, en[e].x * l.z};
+                    rails.add_vertex(pos, norm3(n), 0.0f, v);
+                }
+            }
+            for (size_t k = 0; k + 1 < cnt; ++k) {
+                V2 tan = norm2(sm[a + k + 1].p - sm[a + k].p);
+                V2 l = perp2(tan);
+                for (int e = 0; e < 12; ++e) {
+                    int e1 = (e + 1) % 12;
+                    uint32_t va = base[k] + e, vb = base[k] + e1, vc = base[k + 1] + e1, vd = base[k + 1] + e;
+                    Vec3 nn{en[e].x * l.x, en[e].y, en[e].x * l.z};
+                    Vec3 pa = V3(rails.pos[va * 3], rails.pos[va * 3 + 1], rails.pos[va * 3 + 2]);
+                    Vec3 pb = V3(rails.pos[vb * 3], rails.pos[vb * 3 + 1], rails.pos[vb * 3 + 2]);
+                    Vec3 pc = V3(rails.pos[vc * 3], rails.pos[vc * 3 + 1], rails.pos[vc * 3 + 2]);
+                    Vec3 g3 = cross3(pb - pa, pc - pa);
+                    if (dot3(g3, nn) > 0) { rails.add_tri(va, vc, vb); rails.add_tri(va, vd, vc); }
+                    else { rails.add_tri(va, vb, vc); rails.add_tri(va, vc, vd); }
+                }
+            }
+        }
+    }
+    (void)sleepers; (void)rh;
+}
+
+// One tile's track geometry from the global tracks. Track runs are split at
+// exact tile boundary samples, sleepers keep their global arc spacing, and
+// steel/buffer boxes go to the tile that holds their centre.
+static void build_track_tile(const World::Impl &I, const WorldConfig &cfg, int k, TileGeom &out) {
+    std::vector<TSample> sm;
+    for (int ti0 = 0; ti0 < (int)I.tracks.size(); ++ti0) {
+        const Track &tr = I.tracks[ti0];
+        if (tr.pts.size() < 2) continue;
+        int ti = ti0 + 1;
+        double eps = 0.006 * (ti % 5);  // per-track ballast lift (same as build_track)
+        split_track_samples(I, tr, sm);
+        if (sm.size() < 2) continue;
+        // Runs of consecutive segments whose midpoint s lies in tile k.
+        size_t run_start = 0;
+        int run_tile = tile_of_s_impl(I, 0.5 * (sm[0].s + sm[1].s));
+        for (size_t i = 1; i < sm.size(); ++i) {
+            int seg_tile = (i + 1 < sm.size()) ? tile_of_s_impl(I, 0.5 * (sm[i].s + sm[i + 1].s)) : -999;
+            if (seg_tile != run_tile || i + 1 == sm.size()) {
+                if (run_tile == k) {
+                    bool gf = run_start == 0, gl = i == sm.size() - 1;
+                    emit_track_piece(cfg, tr, sm, run_start, i, gf, gl, ti, out.ballast, out.sleepers, out.rails);
+                }
+                run_start = i;
+                run_tile = seg_tile;
+            }
+        }
+        // Sleepers: global arc positions, each assigned by its own route s.
+        double start = tr.connector ? 2.0 : 0.3;
+        for (double a = start; a <= tr.length - 0.2; a += cfg.sleeper_spacing) {
+            double y = 0; V2 p, tan;
+            double ss = track_s_at_arc(tr, a, &y, &p, &tan);
+            if (tile_of_s_impl(I, ss) != k) continue;
+            V2 l = perp2(tan);
+            Vec3 c{p.x, y - cfg.rail_height - 0.08 + eps, p.z};
+            add_box(out.sleepers, c, Vec3{l.x, 0, l.z}, Vec3{0, 1, 0}, Vec3{tan.x, 0, tan.z},
+                    (float)(cfg.sleeper_len * 0.5), 0.08f, 0.13f, 1.0f);
+        }
+    }
+    for (const BoxItem &b : I.steel_boxes)
+        if (tile_of_s_impl(I, b.s) == k) add_box(out.steel, b.c, b.ax, b.ay, b.az, b.hx, b.hy, b.hz, 1.0f);
+    for (const BoxItem &b : I.buffer_boxes)
+        if (tile_of_s_impl(I, b.s) == k) add_box(out.buffers, b.c, b.ax, b.ay, b.az, b.hx, b.hy, b.hz, 1.0f);
+}
+
+static void append_tri(owx::MeshData &dst, const owx::MeshData &src, uint32_t a, uint32_t b, uint32_t c) {
+    uint32_t base = dst.vert_count();
+    for (uint32_t vi : {a, b, c}) {
+        for (int d = 0; d < 3; ++d) {
+            dst.pos.push_back(src.pos[(size_t)vi * 3 + d]);
+            dst.nrm.push_back((size_t)vi * 3 + d < src.nrm.size() ? src.nrm[(size_t)vi * 3 + d] : (d == 1 ? 1.0f : 0.0f));
+            dst.col.push_back((size_t)vi * 3 + d < src.col.size() ? src.col[(size_t)vi * 3 + d] : 0.6f);
+        }
+    }
+    dst.idx.push_back(base);
+    dst.idx.push_back(base + 1);
+    dst.idx.push_back(base + 2);
+}
+
+bool World::prepare_stream(const WorldConfig &c) {
+    cfg = c;
+    delete impl_;
+    delete stream_;
+    impl_ = new Impl();
+    stream_ = new StreamData();
+    impl_->cfg = &cfg;
+    if (!load_data()) { if (error.empty()) error = "data load failed"; return false; }
+    build_route();
+    if (!error.empty()) return false;
+    prepare_tracks(*impl_, cfg);
+    build_junctions(*this, *impl_, cfg);
+    impl_->build_seg_grid();
+    build_ground_field_impl(*impl_, cfg, stats);
+    prepare_track_samples(*impl_);
+    for (const Track &tr : impl_->tracks) {
+        if (tr.pts.size() < 2) continue;
+        stats.track_len += tr.length;
+        if (tr.connector) stats.connector_edges++; else stats.track_edges++;
+    }
+    // Tile grid: boundaries fall on ground grid rows so tiles share a row.
+    {
+        Impl &I = *impl_;
+        if (c.tile_len > 1.0) I.tile_len_m = c.tile_len;
+        double cell = I.g_ds;
+        double rpt = std::max(1.0, std::round(I.tile_len_m / cell));
+        I.tile_len_m = rpt * cell;
+        double rows = (double)(I.ns - 1) / rpt;
+        I.tile_n = std::max(1, (int)std::ceil(rows - 1e-9));
+    }
+    build_lineside();
+    // Partition the lineside scene into tiles by triangle centroid route s.
+    {
+        Impl &I = *impl_;
+        stream_->lineside.assign((size_t)I.tile_n, {});
+        const owx::MeshData *srcs[8] = {&road, &ramp, &deck, &platform, &safety, &board, &bridge, &subway};
+        for (int m = 0; m < 8; ++m) {
+            const owx::MeshData &src = *srcs[m];
+            for (size_t t = 0; t + 2 < src.idx.size(); t += 3) {
+                uint32_t ia = src.idx[t], ib = src.idx[t + 1], ic = src.idx[t + 2];
+                if ((size_t)(ia * 3 + 2) >= src.pos.size() || (size_t)(ib * 3 + 2) >= src.pos.size() || (size_t)(ic * 3 + 2) >= src.pos.size()) continue;
+                double cx = (src.pos[ia * 3] + src.pos[ib * 3] + src.pos[ic * 3]) / 3.0;
+                double cz = (src.pos[ia * 3 + 2] + src.pos[ib * 3 + 2] + src.pos[ic * 3 + 2]) / 3.0;
+                double ss = I.s_of_point({cx, cz});
+                int k = tile_of_s_impl(I, ss);
+                append_tri(stream_->lineside[(size_t)k][(size_t)m], src, ia, ib, ic);
+            }
+        }
+        // Free the global lineside copies: tiles hold the partitioned triangles.
+        for (owx::MeshData *m : {&road, &ramp, &deck, &platform, &safety, &board, &bridge, &subway}) *m = owx::MeshData();
+    }
+    // Whole-corridor totals for stats(): sum the tile geometry once.
+    {
+        TileGeom tmp;
+        double gv = 0, bt = 0, st = 0, rt = 0, set = 0, bft = 0, gt = 0, tt = 0;
+        for (int k = 0; k < impl_->tile_n; ++k) {
+            build_tile_geom(k, tmp);
+            gv += (double)tmp.ground.vert_count();
+            bt += (double)tmp.ballast.tri_count();
+            st += (double)tmp.sleepers.tri_count();
+            rt += (double)tmp.rails.tri_count();
+            set += (double)tmp.steel.tri_count();
+            bft += (double)tmp.buffers.tri_count();
+            gt += (double)tmp.ground.tri_count() + (double)tmp.ground_shell.tri_count();
+            tt += (double)tmp.ballast.tri_count() + (double)tmp.sleepers.tri_count() + (double)tmp.rails.tri_count() +
+                  (double)tmp.steel.tri_count() + (double)tmp.buffers.tri_count();
+        }
+        stats.ground_verts = gv;
+        stats.ballast_tris = bt; stats.sleeper_tris = st; stats.rail_tris = rt;
+        stats.steel_tris = set; stats.buffer_tris = bft;
+        stats.ground_tris = gt; stats.track_tris = tt;
+    }
+    return true;
+}
+
+int World::tile_count() const { return impl_ ? impl_->tile_n : 0; }
+double World::tile_len() const { return impl_ ? impl_->tile_len_m : 0.0; }
+double World::tile_start() const { return impl_ ? impl_->g_s0 : 0.0; }
+int World::tile_of_s(double s) const { return impl_ ? tile_of_s_impl(*impl_, s) : 0; }
+
+void World::build_tile_geom(int k, TileGeom &out) const {
+    out = TileGeom();
+    out.index = k;
+    if (!impl_ || !stream_ || !impl_->g_field_built || k < 0 || k >= impl_->tile_n) return;
+    const Impl &I = *impl_;
+    const WorldConfig &c = cfg;
+    const double L = I.tile_len_m;
+    // Ground rows for this tile (both ends included; the next tile repeats row i1).
+    const int rpt = (int)std::llround(L / I.g_ds);
+    const int i0 = k * rpt;
+    const int i1 = std::min((k + 1) * rpt, I.ns - 1);
+    if (i0 < I.ns - 1 && i1 > i0)
+        emit_ground_rows(I, c, i0, i1, k == 0, k == I.tile_n - 1, out.ground, out.ground_shell, nullptr);
+    build_track_tile(I, c, k, out);
+    owx::MeshData *dst[8] = {&out.road, &out.ramp, &out.deck, &out.platform, &out.safety, &out.board, &out.bridge, &out.subway};
+    for (int m = 0; m < 8; ++m)
+        if ((size_t)k < stream_->lineside.size()) *dst[m] = stream_->lineside[(size_t)k][(size_t)m];
+    for (int bi = 0; bi < (int)boards.size(); ++bi) {
+        double ss = I.s_of_point({boards[bi].x, boards[bi].z});
+        if (tile_of_s_impl(I, ss) == k) out.boards.push_back(bi);
+    }
 }
 
 } // namespace ow

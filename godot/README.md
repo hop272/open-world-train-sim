@@ -10,8 +10,9 @@ code, no Rust, no Bevy.
 | Path | Where it comes from | What it is |
 | --- | --- | --- |
 | `project.godot`, `main.tscn`, `core/` | world core (this branch) | Game entry: start menu, `TrackSource.build()` -> `OWWorld` real world, driving session, scene sky/lighting, ground shader, proof-frame mode (`OW_GAME_SHOTS=<dir>`). |
-| `native/` | world core (this branch) | C++ core `ow::World` and GDExtension class `OWWorld`: tracks, turnout joins, buffer stops, ground, and the lineside builder link (crossings, platforms, one name board per station, footbridges). |
+| `native/` | world core (this branch) | C++ core `ow::World` and GDExtension class `OWWorld`: tracks, turnout joins, buffer stops, ground, and the lineside builder link (crossings, platforms, one name board per station, footbridges). The world is built as 500 m tiles; `OWWorld` builds tiles on worker threads and adds them under a per-frame time budget. |
 | `scenarios/*.json` | data | Start points and corridor sizes (`tuebingen`, `stirling`). Place data lives here, not in code. |
+| `stream/` | streaming branch `godot-stream` | Streaming proof run (`OW_STREAM_PROOF=<dir>`): drives the HST 43159 through tile boundaries at Stirling, saves cab/outside/seam frames and prints tile, frame-time, memory and seam-check numbers. |
 | `tools/` | world core | `ow_fetch.py` (OSM + DEM cache), `build_native.sh`, `get_godot_cpp.sh`, `proof_linux.sh` (Xvfb + llvmpipe), `make_textures.py`. |
 | `data/`, `lineside/` | branch `godot-lineside` (copied, not merged) | C++ OSM/DEM readers and crossing/station mesh builders. Linked into `libow_native.so` through `native/src/ow_lineside_bridge.cpp`. |
 | `trains/`, `ui/` | branch `godot-trains` (copied, not merged) | Five trains in C++ (`trains/native/`), cabs with Rust painted dial faces, cab sound (Rust WAVs), driving physics, mouse look in the cab, HUD, track minimap, start menu with Options dialog and resume, settings.ron / save.ron, train env. |
@@ -96,11 +97,14 @@ cab panel is plain painted metal without the Rust painted panel texture; engine 
 2D players (horn and clack are 3D at the locomotive); the cab view stays in the leading cab
 when the train is reversed and readouts are on the HUD only; no GPU
 rendering was tested (software Vulkan only); bridges over the line, tunnel portals,
-signals and buildings are not drawn; the corridor is loaded once per start point (no
-streaming while driving yet); footbridge stairs are straight solid flights with sloped
-handrails (no lifts, roofs or ramps); the turnout curve is a Hermite fit; the cutting
-slope is plain grass with patches of the ground texture (steep natural banks still get
-the pale rock material, which reads as a sand patch on a few hillsides); platform 2 at
-Stirling is 8 m wide as mapped in OSM; both stray OSM platform rings 2.8 km from
-Stirling are skipped; occasional Godot hang at software-Vulkan
+signals and buildings are not drawn; the world streams in 500 m tiles around the train
+from the start point's cached OSM and DEM data (no new network fetch while driving);
+each tile is still built from one global route, track and height grid, so tiles ahead
+are queued when the train is about 1650 m away and tiles more than about 950 m behind
+are unloaded; footbridge stairs are straight solid flights with sloped handrails
+(no lifts, roofs or ramps); the turnout curve is a Hermite fit; the cutting slope is
+plain grass with patches of the ground texture (steep natural banks still get the pale
+rock material, which reads as a sand patch on a few hillsides); platform 2 at Stirling
+is 8 m wide as mapped in OSM; both stray OSM platform rings 2.8 km from Stirling are
+skipped; occasional Godot hang at software-Vulkan
 frame start was seen during proof runs (a retry finished) and was not diagnosed.

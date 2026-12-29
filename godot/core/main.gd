@@ -52,6 +52,11 @@ func _ready() -> void:
 		return
 	core = ClassDB.instantiate("TrainCore")
 	store = AppStore.new()
+	var stream_dir := OS.get_environment("OW_STREAM_PROOF")
+	if stream_dir != "":
+		var proof = load("res://stream/stream_proof.gd").new()
+		await proof.run(self, stream_dir)
+		return
 	var shots := OS.get_environment("OW_GAME_SHOTS")
 	if shots != "":
 		await _run_proof(shots)
@@ -132,18 +137,37 @@ func _steel_material(col: Color, rough: float, metal: float) -> StandardMaterial
 func _dress_world(w: Node3D) -> void:
 	if w == null:
 		return
-	var g := w.get_node_or_null("Ground")
-	var gm := _ground_material()
-	if g != null:
-		g.material_override = gm
-	var gs := w.get_node_or_null("GroundShell")
-	if gs != null:
-		gs.material_override = gm
+	var ground_mat := _ground_material()
 	var road_mat := _lineside_material(1.0, 0.95)
 	var deck_mat := _lineside_material(1.0, 0.92)
 	var plat_mat := _lineside_material(0.95, 0.9)
 	var white_mat := _lineside_material(1.0, 0.85)
 	var bridge_mat := _lineside_material(1.05, 0.85)
+	var rail_mat := _steel_material(Color(0.46, 0.44, 0.42), 0.42, 0.55)
+	var steel_mat := _steel_material(Color(0.40, 0.40, 0.42), 0.5, 0.5)
+	var buf_mat := _steel_material(Color(0.62, 0.07, 0.05), 0.6, 0.1)
+	# Streamed world: the core applies the material to every loaded tile and to
+	# tiles that load later. The child-node path below is kept for old worlds.
+	if w.has_method("set_material"):
+		w.set_material("ground", ground_mat)
+		w.set_material("road", road_mat)
+		w.set_material("ramp", road_mat)
+		w.set_material("deck", deck_mat)
+		w.set_material("platform", plat_mat)
+		w.set_material("safety", white_mat)
+		w.set_material("board", white_mat)
+		w.set_material("bridge", bridge_mat)
+		w.set_material("subway", bridge_mat)
+		w.set_material("rail", rail_mat)
+		w.set_material("steel", steel_mat)
+		w.set_material("buffer", buf_mat)
+		return
+	var g := w.get_node_or_null("Ground")
+	if g != null:
+		g.material_override = ground_mat
+	var gs := w.get_node_or_null("GroundShell")
+	if gs != null:
+		gs.material_override = ground_mat
 	var mats := {
 		"RoadApproaches": road_mat, "RoadRamps": road_mat, "CrossingDecks": deck_mat,
 		"Platforms": plat_mat, "SafetyLines": white_mat, "StationBoards": white_mat,
@@ -155,13 +179,13 @@ func _dress_world(w: Node3D) -> void:
 			mi.material_override = mats[nm]
 	var rail := w.get_node_or_null("Rails")
 	if rail != null:
-		rail.material_override = _steel_material(Color(0.46, 0.44, 0.42), 0.42, 0.55)
+		rail.material_override = rail_mat
 	var steel := w.get_node_or_null("Steel")
 	if steel != null:
-		steel.material_override = _steel_material(Color(0.40, 0.40, 0.42), 0.5, 0.5)
+		steel.material_override = steel_mat
 	var buf := w.get_node_or_null("Buffers")
 	if buf != null:
-		buf.material_override = _steel_material(Color(0.62, 0.07, 0.05), 0.6, 0.1)
+		buf.material_override = buf_mat
 
 
 # ---------------------------------------------------------------- menu + drive --
@@ -290,6 +314,7 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 			print("[game] lineside:\n", ln)
 	session = load("res://trains/scripts/train_session.gd").new()
 	add_child(session)
+	session.world = world
 	session.setup(core, train_index, path, store)
 	session.sim.set_enforce_speed_limit(bool(store.settings.get("enforce_speed_limit", true)))
 	session.input_enabled = true
@@ -627,6 +652,7 @@ func _run_proof(dir: String) -> void:
 	for ti in [0, 2, 3, 4]:
 		var ns = load("res://trains/scripts/train_session.gd").new()
 		add_child(ns)
+		ns.world = world  # stream the station tiles again for this cab frame
 		ns.setup(core, ti, path, store)
 		ns.set_process(false)
 		ns.input_enabled = false
@@ -681,6 +707,10 @@ func _run_proof(dir: String) -> void:
 		var rdir := Vector3(float(cr["dx"]), 0.0, float(cr["dz"])).normalized()
 		var sc := _path_s_near(deck.x, deck.z)
 		var sw: float = sc + first_s
+		# Streaming: move the train to the crossing so the tiles load there.
+		session.sim.set_s_front(sc)
+		session.sim.set_speed_mps(0.0)
+		session.refresh_view()
 		_cam(deck - rdir * 14.0 + Vector3(0, 4.4, 0), deck + Vector3(0, 0.1, 0), 55.0)
 		await _save(dir, "09_level_crossing_flush.png")
 		print("[proof] 09 crossing '%s' at route s=%.1f world=(%.1f,%.2f,%.1f) tracks=%d deck=%.2fx%.2f flush=%.4f m ramp=%.2f%% joined=%s" % [
@@ -695,6 +725,10 @@ func _run_proof(dir: String) -> void:
 
 	# ---- Station: all platforms, one name board, footbridge ----
 	if not st.is_empty():
+		# Streaming: move the train back to the station so its tiles load.
+		session.sim.set_s_front(st_path_s + 14.0)
+		session.sim.set_speed_mps(0.0)
+		session.refresh_view()
 		_cam(world.rail_point(plat_s_w - 48.0, -30.0, 12.0), world.rail_point(plat_s_w + 12.0, 0.0, 1.0), 62.0)
 		await _save(dir, "12_station_platforms.png")
 		print("[proof] 12 station '%s' at route s=%.1f platforms=%d" % [str(st["name"]), plat_s_w, int(st["platforms"])])

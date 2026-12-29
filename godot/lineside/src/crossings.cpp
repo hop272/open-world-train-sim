@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <set>
 
@@ -120,20 +121,37 @@ std::vector<double> cumulative(const std::vector<L2>& pts) {
   return c;
 }
 
+// A road already projected to the local plane (built once per corridor).
+struct RoadLocal {
+  const Road* r = nullptr;
+  std::vector<L2> pts;
+};
+
 // Join a road with other drivable ways that continue from its ends at a
-// shared endpoint (OSM splits roads at level crossing nodes).
-std::vector<LatLon> chain_road(const Road& road, const CorridorData& data, const Projection& proj) {
-  std::vector<L2> pts = to_local_poly(proj, road.points);
-  struct Other {
-    const Road* r;
-    std::vector<L2> pts;
+// shared endpoint (OSM splits roads at level crossing nodes). `locals` holds
+// every non-excluded road in data order; `ep_grid` maps 2 m cells to the
+// (road, end) pairs whose endpoint falls in that cell, so only roads with an
+// endpoint within 1.2 m of a tip are ever considered.
+std::vector<LatLon> chain_road_with(const Road& road, const std::vector<RoadLocal>& locals,
+                                    size_t self_idx,
+                                    const std::map<long long, std::vector<std::pair<size_t, int>>>& ep_grid,
+                                    const std::function<long long(double, double)>& key_of,
+                                    const Projection& proj) {
+  std::vector<L2> pts = locals[self_idx].pts;
+  std::vector<char> used(locals.size(), 0);
+  auto cand_near = [&](const L2& tip) {
+    std::vector<std::pair<size_t, int>> c;
+    long long ix = (long long)std::floor(tip.x / 2.0), iz = (long long)std::floor(tip.n / 2.0);
+    for (long long a = -2; a <= 2; ++a)
+      for (long long b = -2; b <= 2; ++b) {
+        auto it = ep_grid.find(key_of((double)(ix + a), (double)(iz + b)));
+        if (it == ep_grid.end()) continue;
+        c.insert(c.end(), it->second.begin(), it->second.end());
+      }
+    std::sort(c.begin(), c.end());
+    c.erase(std::unique(c.begin(), c.end()), c.end());
+    return c;
   };
-  std::vector<Other> others;
-  for (auto& o : data.roads) {
-    if (&o == &road || road_excluded(o)) continue;
-    if (o.id == road.id) continue;
-    others.push_back({&o, to_local_poly(proj, o.points)});
-  }
   for (int end = 0; end < 2; ++end) {
     for (int hop = 0; hop < 3; ++hop) {
       if (pts.size() < 2) break;
@@ -142,23 +160,28 @@ std::vector<LatLon> chain_road(const Road& road, const CorridorData& data, const
       int best = -1;
       double best_align = 0.55;  // must continue within ~57 degrees
       bool best_flip = false;
-      for (std::size_t k = 0; k < others.size(); ++k) {
-        auto& op = others[k].pts;
+      for (auto& cand : cand_near(tip)) {
+        size_t k = cand.first;
+        int which = cand.second;
+        if (k == self_idx || used[k]) continue;
+        const Road& o = *locals[k].r;
+        if (road_excluded(o)) continue;
+        if (o.id == road.id) continue;
+        auto& op = locals[k].pts;
         if (op.size() < 2) continue;
-        for (int which = 0; which < 2; ++which) {
-          L2 ep = which == 0 ? op.front() : op.back();
-          if (len2d(ep - tip) > 1.2) continue;
-          L2 odir = which == 0 ? unit(op[1] - op[0]) : unit(op[op.size() - 2] - op.back());
-          double al = dot(dir_in, odir);
-          if (al > best_align) {
-            best_align = al;
-            best = static_cast<int>(k);
-            best_flip = which == 1;  // walking from tip into op: if ep is op.back, reverse op
-          }
+        L2 ep = which == 0 ? op.front() : op.back();
+        if (len2d(ep - tip) > 1.2) continue;
+        L2 odir = which == 0 ? unit(op[1] - op[0]) : unit(op[op.size() - 2] - op.back());
+        double al = dot(dir_in, odir);
+        if (al > best_align) {
+          best_align = al;
+          best = (int)k;
+          best_flip = which == 1;  // walking from tip into op: if ep is op.back, reverse op
         }
       }
       if (best < 0) break;
-      std::vector<L2> add = others[best].pts;
+      used[best] = 1;
+      std::vector<L2> add = locals[best].pts;
       if (best_flip) std::reverse(add.begin(), add.end());
       if (end == 1) {
         for (std::size_t i = 1; i < add.size(); ++i) pts.push_back(add[i]);
@@ -168,13 +191,35 @@ std::vector<LatLon> chain_road(const Road& road, const CorridorData& data, const
         np.insert(np.end(), pts.begin(), pts.end());
         pts = std::move(np);
       }
-      others.erase(others.begin() + best);
     }
   }
   std::vector<LatLon> out;
   out.reserve(pts.size());
   for (auto& p : pts) out.push_back(to_ll(proj, p));
   return out;
+}
+
+std::vector<LatLon> chain_road(const Road& road, const CorridorData& data, const Projection& proj) {
+  std::vector<RoadLocal> locals;
+  size_t self = 0;
+  std::map<long long, std::vector<std::pair<size_t, int>>> ep_grid;
+  auto key_of = [](double ix, double iz) -> long long {
+    return ((long long)ix << 32) ^ ((long long)iz & 0xffffffffLL);
+  };
+  for (auto& o : data.roads) {
+    if (road_excluded(o) || o.points.size() < 2) continue;
+    if (&o == &road) self = locals.size();
+    locals.push_back({&o, to_local_poly(proj, o.points)});
+    size_t li = locals.size() - 1;
+    const auto& lp = locals[li].pts;
+    L2 ends[2] = {lp.front(), lp.back()};
+    for (int e = 0; e < 2; ++e) {
+      long long ix = (long long)std::floor(ends[e].x / 2.0), iz = (long long)std::floor(ends[e].n / 2.0);
+      ep_grid[key_of((double)ix, (double)iz)].push_back({li, e});
+    }
+  }
+  if (locals.empty()) return road.points;
+  return chain_road_with(road, locals, self, ep_grid, key_of, proj);
 }
 
 struct HitOnRoad {
@@ -226,19 +271,91 @@ void build_crossings(const CorridorData& data, const Projection& proj, const Dri
     bool active;
   };
   std::vector<RailPoly> rails;
+  std::vector<const RailWay*> all_rail_way;         // every rail way with 2+ points
+  std::vector<std::vector<L2>> all_rail_local;      // its local polyline, same order
   for (auto& w : data.rail_ways) {
     if (w.points.size() < 2) continue;
+    all_rail_way.push_back(&w);
+    all_rail_local.push_back(to_local_poly(proj, w.points));
     if (w.bridge || w.tunnel) continue;
-    rails.push_back({w.id, to_local_poly(proj, w.points), true, is_active_rail(w)});
+    rails.push_back({w.id, all_rail_local.back(), true, is_active_rail(w)});
   }
+
+  // Local road polylines for every non-excluded road, built once, plus a
+  // grid of road endpoints so chain_road is only run where a neighbour exists.
+  std::vector<RoadLocal> locals;
+  locals.reserve(data.roads.size());
+  std::vector<size_t> local_of_road(data.roads.size(), SIZE_MAX);
+  for (size_t i = 0; i < data.roads.size(); ++i) {
+    auto& o = data.roads[i];
+    if (road_excluded(o) || o.points.size() < 2) continue;
+    local_of_road[i] = locals.size();
+    locals.push_back({&o, to_local_poly(proj, o.points)});
+  }
+  const double ep_cell = 2.0;
+  auto ep_key = [](long long ix, long long iz) { return (ix << 32) ^ (iz & 0xffffffffLL); };
+  auto key_of = [](double ix, double iz) -> long long {
+    return ((long long)ix << 32) ^ ((long long)iz & 0xffffffffLL);
+  };
+  std::map<long long, std::vector<std::pair<size_t, int>>> ep_grid;
+  for (size_t li = 0; li < locals.size(); ++li) {
+    const auto& lp = locals[li].pts;
+    if (lp.size() < 2) continue;
+    for (int e = 0; e < 2; ++e) {
+      const L2& pt = e == 0 ? lp.front() : lp.back();
+      long long ix = (long long)std::floor(pt.x / ep_cell), iz = (long long)std::floor(pt.n / ep_cell);
+      ep_grid[ep_key(ix, iz)].push_back({li, e});
+    }
+  }
+  auto has_neighbour_endpoint = [&](size_t li) {
+    const auto& lp = locals[li].pts;
+    for (const L2& tip : {lp.front(), lp.back()}) {
+      long long ix = (long long)std::floor(tip.x / ep_cell), iz = (long long)std::floor(tip.n / ep_cell);
+      for (long long a = -2; a <= 2; ++a)
+        for (long long b = -2; b <= 2; ++b) {
+          auto it = ep_grid.find(ep_key(ix + a, iz + b));
+          if (it == ep_grid.end()) continue;
+          for (auto& ke : it->second) {
+            size_t k = ke.first;
+            if (k == li) continue;
+            const auto& op = locals[k].pts;
+            if (op.size() < 2) continue;
+            if (len2d(op.front() - tip) <= 1.2 || len2d(op.back() - tip) <= 1.2) return true;
+          }
+        }
+    }
+    return false;
+  };
+
+  // Grid of driven-line segments: a road segment can only cross segments in
+  // the cells its bounding box touches.
+  const double dl_cell = 32.0;
+  std::map<long long, std::vector<size_t>> dl_grid;
+  for (size_t di = 0; di + 1 < dlocal.size(); ++di) {
+    const L2& a = dlocal[di];
+    const L2& b = dlocal[di + 1];
+    long long x0 = (long long)std::floor(std::min(a.x, b.x) / dl_cell);
+    long long x1 = (long long)std::floor(std::max(a.x, b.x) / dl_cell);
+    long long z0 = (long long)std::floor(std::min(a.n, b.n) / dl_cell);
+    long long z1 = (long long)std::floor(std::max(a.n, b.n) / dl_cell);
+    for (long long ix = x0; ix <= x1; ++ix)
+      for (long long iz = z0; iz <= z1; ++iz) dl_grid[ep_key(ix, iz)].push_back(di);
+  }
+  std::vector<size_t> cand_di;
 
   std::vector<L2> crossed_centres;
 
-  for (auto& road_ref : data.roads) {
+  for (size_t road_i = 0; road_i < data.roads.size(); ++road_i) {
+    auto& road_ref = data.roads[road_i];
     if (road_excluded(road_ref)) continue;
+    size_t li = local_of_road[road_i];
+    if (li == SIZE_MAX) continue;
     // Use the chained road centreline so split OSM ways are one road.
-    std::vector<LatLon> chained = chain_road(road_ref, data, proj);
-    std::vector<L2> rpts = to_local_poly(proj, chained);
+    std::vector<L2> rpts;
+    if (has_neighbour_endpoint(li))
+      rpts = to_local_poly(proj, chain_road_with(road_ref, locals, li, ep_grid, key_of, proj));
+    else
+      rpts = locals[li].pts;
     if (rpts.size() < 2) continue;
     std::vector<double> rcum = cumulative(rpts);
 
@@ -248,7 +365,23 @@ void build_crossings(const CorridorData& data, const Projection& proj, const Dri
       double seg_len = len2d(rb - ra);
       if (seg_len < 1e-6) continue;
       L2 rt = unit(rb - ra);
-      for (std::size_t di = 0; di + 1 < dlocal.size(); ++di) {
+      cand_di.clear();
+      {
+        long long x0 = (long long)std::floor(std::min(ra.x, rb.x) / dl_cell);
+        long long x1 = (long long)std::floor(std::max(ra.x, rb.x) / dl_cell);
+        long long z0 = (long long)std::floor(std::min(ra.n, rb.n) / dl_cell);
+        long long z1 = (long long)std::floor(std::max(ra.n, rb.n) / dl_cell);
+        for (long long ix = x0; ix <= x1; ++ix)
+          for (long long iz = z0; iz <= z1; ++iz) {
+            auto it = dl_grid.find(ep_key(ix, iz));
+            if (it == dl_grid.end()) continue;
+            cand_di.insert(cand_di.end(), it->second.begin(), it->second.end());
+          }
+        std::sort(cand_di.begin(), cand_di.end());
+        cand_di.erase(std::unique(cand_di.begin(), cand_di.end()), cand_di.end());
+      }
+      for (std::size_t di : cand_di) {
+        if (di + 1 >= dlocal.size()) continue;
         double t = 0, u = 0;
         L2 ip;
         if (!seg_intersect(ra, rb, dlocal[di], dlocal[di + 1], &t, &u, &ip)) continue;
@@ -260,10 +393,9 @@ void build_crossings(const CorridorData& data, const Projection& proj, const Dri
         L2 dp = ip;
         double best_d = 1e30;
         const RailWay* nearest = nullptr;
-        for (auto& w : data.rail_ways) {
-          if (w.points.size() < 2) continue;
-          auto lp = to_local_poly(proj, w.points);
-          double d = dist_point_polyline(dp, lp);
+        for (size_t wi = 0; wi < all_rail_way.size(); ++wi) {
+          auto& w = *all_rail_way[wi];
+          double d = dist_point_polyline(dp, all_rail_local[wi]);
           if (d < best_d) {
             best_d = d;
             nearest = &w;
