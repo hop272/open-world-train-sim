@@ -9,7 +9,8 @@ extends Node3D
 # Keys: W/S throttle, D/A brake, R reverser, E emergency (free view: raise),
 # Space horn, H bell (hold), O mute, -/= volume, F4 sound list, X AWS cancel,
 # G switches, Z electric override, U headlights, C cab/chase, 1..6 views,
-# B chase snap, T trackside spot, V look ahead, F3 FPS, F12 HUD.
+# B chase snap, T trackside spot, V look ahead, F3 FPS, F11 minimap
+# off/small/large, F12 HUD and minimap hide/show.
 # Cab mouse look: hold right button. Chase/free: hold right button to orbit.
 # Wheel: chase zoom, free move along view. Free camera keys: I/K along line,
 # J/L strafe, Q/E lower/raise, Shift boost, N station, M speed limit sign.
@@ -75,6 +76,10 @@ var _blocker_marks: Array = []
 var _blocker_age := 99.0
 var _station_s: Array = []
 var _stations_loaded := false
+# Lineside data ahead of the train: stations and signals along this path.
+# Each station: {name, s, pos}. Each signal: {s, pos}. Built once per drive.
+var _stations_ahead: Array = []
+var _signals_ahead: Array = []
 
 
 func setup(core_obj, index: int, track_path, store_obj = null) -> void:
@@ -118,7 +123,8 @@ func setup(core_obj, index: int, track_path, store_obj = null) -> void:
 	minimap = load("res://ui/minimap.gd").new()
 	ui_layer.add_child(minimap)
 	hud.visible = true
-	minimap.set_route(path.minimap_points(), null, path.length)
+	_load_lineside_ahead()
+	minimap.set_route(path.minimap_points(), null, path.length, path.s_arr, _stations_ahead, _signals_ahead)
 	if store != null:
 		hud.show_fps = bool(store.settings.get("show_fps", false))
 		aws_enabled = bool(store.settings.get("aws_enabled", false))
@@ -381,9 +387,12 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_F3:
 				toggle_fps()
 				print("[keys] F3 FPS counter %s" % ("on" if hud.show_fps else "off"))
+			KEY_F11:
+				minimap.cycle_mode()
+				print("[keys] F11 minimap %s" % minimap.mode_name())
 			KEY_F12:
 				hud.visible = not hud.visible
-				minimap.visible = hud.visible
+				minimap.set_hud_shown(hud.visible)
 				print("[keys] F12 HUD %s" % ("on" if hud.visible else "off"))
 
 
@@ -855,16 +864,21 @@ func _push_ui() -> void:
 			wlabel = "Snow"
 		else:
 			wlabel = "Clear"
+	var next_station: Dictionary = _next_station_ahead(sf)
+	var next_signal: Dictionary = _next_signal_ahead(sf, lim)
 	var d := {
 		"name": str(info["name"]),
 		"number": str(info["number"]),
 		"speed_kmh": sim.speed_kmh(),
 		"speed_mph": sim.speed_mph(),
-		"speed_unit": str(store.settings.get("speed_unit", "Kmh")) if store != null else "Kmh",
+		# Open World HUD readouts use mph and the local clock (Scotland).
+		"speed_unit": "Mph",
 		"aws_enabled": aws_enabled,
 		"weather": wlabel,
 		"limit_kmh": lim,
 		"next_limit": _next_limit_ahead(sf, lim),
+		"next_station": next_station,
+		"signal": next_signal,
 		"throttle": sim.get_throttle(),
 		"brake": sim.get_brake(),
 		"reverser_label": str(core.reverser_text(rv)).to_upper(),
@@ -883,7 +897,123 @@ func _push_ui() -> void:
 	}
 	hud.update_state(d)
 	var pos: Vector3 = smp["pos"]
-	minimap.set_train(Vector2(pos.x, pos.z), float(smp["heading"]), sf, lim)
+	minimap.set_train(Vector2(pos.x, pos.z), float(smp["heading"]), sf, lim, next_station, next_signal)
+
+
+# Nearest path distance and squared distance (metres) for a world x/z point.
+func _nearest_s_dist(x: float, z: float) -> Array:
+	var ax: PackedFloat32Array = path.x_arr
+	var az: PackedFloat32Array = path.z_arr
+	var arr_s: PackedFloat32Array = path.s_arr
+	var n: int = mini(arr_s.size(), mini(ax.size(), az.size()))
+	if n <= 0:
+		return [0.0, INF]
+	var best_i := 0
+	var best_d := INF
+	var step: int = maxi(1, n / 400)
+	var i := 0
+	while i < n:
+		var dx: float = x - ax[i]
+		var dz: float = z - az[i]
+		var d: float = dx * dx + dz * dz
+		if d < best_d:
+			best_d = d
+			best_i = i
+		i += step
+	var lo: int = maxi(0, best_i - step)
+	var hi: int = mini(n - 1, best_i + step)
+	for j in range(lo, hi + 1):
+		var dx2: float = x - ax[j]
+		var dz2: float = z - az[j]
+		var d2: float = dx2 * dx2 + dz2 * dz2
+		if d2 < best_d:
+			best_d = d2
+			best_i = j
+	return [float(arr_s[best_i]), best_d]
+
+
+# Stations and signal marks along this path, from the real lineside and
+# scenery data of the built world. Each one is reduced to its path distance
+# once, so the HUD and the minimap only scan two short sorted arrays.
+func _load_lineside_ahead() -> void:
+	_stations_ahead.clear()
+	_signals_ahead.clear()
+	if world == null or path == null or path.s_arr.size() < 2:
+		return
+	if world.has_method("lineside_info"):
+		var li = world.lineside_info()
+		if li is Dictionary:
+			var raw: Array = []
+			for st in (li as Dictionary).get("stations", []):
+				if not (st is Dictionary):
+					continue
+				var nm := str(st.get("name", "")).strip_edges()
+				if nm == "":
+					continue
+				var sd: Array = _nearest_s_dist(float(st.get("x", 0.0)), float(st.get("z", 0.0)))
+				if float(sd[1]) > 300.0 * 300.0:
+					continue
+				raw.append({"name": nm, "s": float(sd[0]), "pos": Vector2(float(st.get("x", 0.0)), float(st.get("z", 0.0)))})
+			raw.sort_custom(func(a, b): return float(a["s"]) < float(b["s"]))
+			for e in raw:
+				if _stations_ahead.size() > 0:
+					var last: Dictionary = _stations_ahead[_stations_ahead.size() - 1]
+					if absf(float(e["s"]) - float(last["s"])) < 40.0 or (str(e["name"]).to_lower() == str(last["name"]).to_lower() and absf(float(e["s"]) - float(last["s"])) < 400.0):
+						continue
+				_stations_ahead.append(e)
+	if world.has_method("scenery_info"):
+		var si = world.scenery_info()
+		if si is Dictionary:
+			var marks: Array = []
+			for sm in (si as Dictionary).get("signal_marks", []):
+				if not (sm is Dictionary):
+					continue
+				var sd2: Array = _nearest_s_dist(float(sm.get("x", 0.0)), float(sm.get("z", 0.0)))
+				# Keep only signals that stand beside this line (not a branch).
+				if float(sd2[1]) > 25.0 * 25.0:
+					continue
+				marks.append({"s": float(sd2[0]), "pos": Vector2(float(sm.get("x", 0.0)), float(sm.get("z", 0.0)))})
+			marks.sort_custom(func(a, b): return float(a["s"]) < float(b["s"]))
+			for m in marks:
+				if _signals_ahead.size() > 0 and absf(float(m["s"]) - float(_signals_ahead[_signals_ahead.size() - 1]["s"])) < 12.0:
+					continue
+				_signals_ahead.append(m)
+
+
+# Next station ahead of the train front: {name, s, dist_m, pos} or {}.
+func _next_station_ahead(sf: float) -> Dictionary:
+	for st in _stations_ahead:
+		if float(st["s"]) > sf + 2.0:
+			return {"name": str(st["name"]), "s": float(st["s"]), "dist_m": maxf(0.0, float(st["s"]) - sf), "pos": st["pos"]}
+	return {}
+
+
+# Next signal ahead: {known, s, dist_m, aspect, pos, simulated}. The Open
+# World data has the signal positions, not real interlocking aspects. The
+# aspect shown is a general line rule, not location data: Red when the line
+# ends within 200 m and the signal is at the end; Caution when a lower speed
+# limit is within 600 m ahead or before the signal; otherwise Green.
+func _next_signal_ahead(sf: float, cur_limit: float) -> Dictionary:
+	var sig: Dictionary = {}
+	for sg in _signals_ahead:
+		if float(sg["s"]) > sf + 1.0:
+			sig = sg
+			break
+	if sig.is_empty():
+		return {"known": false, "s": -1.0, "dist_m": -1.0, "aspect": "", "simulated": true}
+	var dist: float = maxf(0.0, float(sig["s"]) - sf)
+	var aspect := "Green"
+	var route_left: float = path.length - sf
+	if route_left < 200.0 and path.length - float(sig["s"]) < 250.0:
+		aspect = "Red"
+	else:
+		var next_low = _next_limit_ahead(sf, cur_limit)
+		if next_low is Array and (next_low as Array).size() >= 2:
+			var dlow: float = float(next_low[0])
+			var llow: float = float(next_low[1])
+			if llow < cur_limit - 0.5 and dlow <= dist + 600.0:
+				aspect = "Caution"
+	return {"known": true, "s": float(sig["s"]), "dist_m": dist, "aspect": aspect, "pos": sig["pos"], "simulated": true}
 
 
 # Next lower limit ahead of the train front on the path: [distance_m, limit_kmh]
@@ -1036,6 +1166,6 @@ func simulate(seconds: float) -> void:
 		var smp: Dictionary = path.sample(sf)
 		sim.step(0.05, float(smp["grade"]), path.speed_limit_for(sf, sim.consist_length()))
 		_stream_update(true)
+		_update_sound(0.05)
 	_place()
 	_push_ui()
-	_update_sound(0.0)

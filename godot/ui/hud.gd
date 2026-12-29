@@ -1,28 +1,35 @@
 extends Control
-# Driving HUD ported 1:1 from the Rust Open World mode HUD (Rust game, branch
-# main-rc at 110c67de: ui/hud.rs).
+# Driving HUD in the Rust Open World look (Rust game, branch main-rc at
+# 110c67de: ui/hud.rs): one small text column at the top left, no background
+# panel. Regular captions in dim grey, bold values in white with a black 1 px
+# shadow. Rows: SPEED, LIMIT, THROTTLE, BRAKE, DIRECTION, SIGNAL, STATION,
+# GRADE, TIME (LOCAL), WEATHER, STATUS. A red / amber warning line appears
+# under them only when there is something to say. F12 hides it; F3 shows FPS.
 #
-# One small text column at the top left, no background panel: regular 12 px
-# captions 86 px wide in 0.82 grey, bold 13 px white values with a black
-# 1 px shadow. Rows: SPEED, THROTTLE, BRAKE, DIRECTION, TIME, LIMIT, SIGNAL,
-# FORCES, STATUS. A red / amber warning line appears under them only when
-# there is something to say. The FPS counter is off by default (F3).
+# Open World readouts: speed and limits in mph, local 24-hour clock, the next
+# signal aspect and distance, the next station ahead and distance, the current
+# gradient and the weather. The text scales with the screen height so it stays
+# readable at 1080p.
 
 const FONT_REGULAR := "res://ui/fonts/LiberationSans-Regular.ttf"
 const FONT_BOLD := "res://ui/fonts/LiberationSans-Bold.ttf"
 
 const HUD_TEXT := Color(1.0, 1.0, 1.0)
 const HUD_DIM := Color(0.82, 0.82, 0.82)
+const HUD_SUB := Color(0.70, 0.73, 0.77)
 const HUD_AMBER := Color(1.0, 0.72, 0.20)
 const HUD_RED := Color(1.0, 0.42, 0.36)
+const HUD_GREEN := Color(0.46, 0.95, 0.58)
 const SHADOW := Color(0.0, 0.0, 0.0, 0.85)
 
-const ROWS := ["SPEED", "THROTTLE", "BRAKE", "DIRECTION", "TIME", "LIMIT", "SIGNAL", "FORCES", "STATUS"]
+const ROWS := ["SPEED", "LIMIT", "THROTTLE", "BRAKE", "DIRECTION", "SIGNAL", "STATION", "GRADE", "TIME (LOCAL)", "WEATHER", "STATUS"]
 const CAMERA_LABELS := {"chase": "Chase cam", "cab": "Cab cam", "side": "Side cam", "overhead": "Overhead cam", "trackside": "Trackside cam", "free": "Free cam"}
-const CYL_MAX_PSI := 54.0  # 64 psi * 0.85, train_core.cpp
 
 var state := {}
 var show_fps := false
+var last_values := {}
+var last_colours := {}
+var last_draw_us := 0
 var _fps := 0.0
 var _regular: Font = null
 var _bold: Font = null
@@ -75,16 +82,30 @@ func _txt(font: Font, pos: Vector2, s: String, fsize: float, col: Color, align: 
 	draw_string(font, pos, s, align, width, int(round(fsize)), col)
 
 
+func _dist_text(m: float) -> String:
+	if m < 0.0:
+		return ""
+	if m < 1000.0:
+		return "%.0f m" % m
+	return "%.1f km" % (m / 1000.0)
+
+
 func _draw() -> void:
+	var t0 := Time.get_ticks_usec()
 	var fr := _f(false)
 	var fb := _f(true)
 	if fr == null or fb == null:
 		return
+	# Scale the text with the window height (720p base, capped at 1.5x for 1080p).
+	var ui: float = clampf(size.y / 720.0, 1.0, 1.5)
+	var cap_size: float = 13.0 * ui
+	var val_size: float = 15.0 * ui
+	var col_w: float = 118.0 * ui
+	# Open World uses mph and the local 24-hour clock.
+	var conv: float = 0.621371
+	var unit_txt := "mph"
 	var speed_kmh: float = float(state.get("speed_kmh", 0.0))
 	var limit_kmh: float = float(state.get("limit_kmh", 0.0))
-	var use_mph: bool = str(state.get("speed_unit", "Kmh")) == "Mph"
-	var unit_txt: String = "mph" if use_mph else "km/h"
-	var conv: float = 0.621371 if use_mph else 1.0
 	var speed: float = speed_kmh * conv
 	var limit: float = limit_kmh * conv
 	var excess: float = speed - limit
@@ -110,58 +131,86 @@ func _draw() -> void:
 	var values := {}
 	var colours := {}
 	var speed_col := HUD_TEXT
-	if excess > 5.0:
-		speed_col = HUD_RED
-	elif excess > 0.5:
-		speed_col = HUD_AMBER
+	if limit > 0.0:
+		if excess > 5.0:
+			speed_col = HUD_RED
+		elif excess > 0.5:
+			speed_col = HUD_AMBER
 	values["SPEED"] = "%.0f %s" % [speed, unit_txt]
 	colours["SPEED"] = speed_col
-	values["THROTTLE"] = "%.0f %%" % throttle_pct
-	colours["THROTTLE"] = HUD_TEXT if throttle_notch > 0 else HUD_DIM
-	values["BRAKE"] = "%.0f %%" % brake_pct
-	colours["BRAKE"] = HUD_TEXT if brake_notch > 0 else HUD_DIM
-	values["DIRECTION"] = direction
-	colours["DIRECTION"] = HUD_TEXT
-	values["TIME"] = time_text
-	colours["TIME"] = HUD_TEXT
-	# LIMIT: current limit, then the next change ahead when there is one.
+	# LIMIT: current line limit, then the next change ahead when there is one.
 	var next_txt := ""
 	var next = state.get("next_limit", null)
 	if next is Array and limit > 0.0 and (next as Array).size() >= 2:
-		next_txt = "  >  %.0f %s in %.0f m" % [float(next[1]) * conv, unit_txt, maxf(0.0, float(next[0]))]
+		next_txt = "  >  %.0f %s in %s" % [float(next[1]) * conv, unit_txt, _dist_text(maxf(0.0, float(next[0])))]
 	if limit > 0.0:
 		values["LIMIT"] = "%.0f %s%s" % [limit, unit_txt, next_txt]
 		colours["LIMIT"] = speed_col
 	else:
 		values["LIMIT"] = "--"
-		colours["LIMIT"] = HUD_TEXT
-	values["SIGNAL"] = "AWS on" if bool(state.get("aws_enabled", false)) else "None"
-	colours["SIGNAL"] = HUD_DIM
-	var force_col := HUD_TEXT if (throttle_notch > 0 or brake_notch > 0) else HUD_DIM
-	values["FORCES"] = "trac %.0f kN  brk %.0f kN  grav 0 kN  res 0 kN  curve 0 kN  cpl 0 kN  cyl %.0f/%.0f psi  pipe %.0f psi  %s" % [
-		float(state.get("traction_kn", 0.0)), float(state.get("brake_kn", 0.0)),
-		float(state.get("cyl_psi", 0.0)), CYL_MAX_PSI, float(state.get("pipe_psi", 0.0)), str(state.get("weather", "Clear"))]
-	colours["FORCES"] = HUD_DIM
-	values["STATUS"] = "%s  |  Grade %+.1f%%  |  %s" % [rv_label, grade, cam_label]
-	colours["STATUS"] = HUD_DIM
+		colours["LIMIT"] = HUD_DIM
+	values["THROTTLE"] = "%.0f %%" % throttle_pct
+	colours["THROTTLE"] = HUD_TEXT if throttle_notch > 0 else HUD_SUB
+	values["BRAKE"] = "%.0f %%" % brake_pct
+	colours["BRAKE"] = HUD_TEXT if brake_notch > 0 else HUD_SUB
+	values["DIRECTION"] = direction
+	colours["DIRECTION"] = HUD_TEXT
+	# SIGNAL: the next signal ahead, with its aspect and distance.
+	var sig: Dictionary = state.get("signal", {}) if state.get("signal", {}) is Dictionary else {}
+	if not sig.is_empty() and bool(sig.get("known", false)):
+		var aspect: String = str(sig.get("aspect", "Green"))
+		var sig_col := HUD_GREEN
+		if aspect == "Caution":
+			sig_col = HUD_AMBER
+		elif aspect == "Red":
+			sig_col = HUD_RED
+		values["SIGNAL"] = "%s  %s" % [aspect, _dist_text(float(sig.get("dist_m", 0.0)))]
+		colours["SIGNAL"] = sig_col
+	else:
+		values["SIGNAL"] = "No signal ahead"
+		colours["SIGNAL"] = HUD_SUB
+	# STATION: the next station ahead, with its name and distance.
+	var st: Dictionary = state.get("next_station", {}) if state.get("next_station", {}) is Dictionary else {}
+	if not st.is_empty() and str(st.get("name", "")) != "":
+		values["STATION"] = "%s  %s" % [str(st.get("name", "")), _dist_text(float(st.get("dist_m", 0.0)))]
+		colours["STATION"] = HUD_TEXT
+	else:
+		values["STATION"] = "--"
+		colours["STATION"] = HUD_SUB
+	# GRADE: current gradient along the line, with a plain word.
+	var grade_word := "level"
+	if grade > 0.05:
+		grade_word = "uphill"
+	elif grade < -0.05:
+		grade_word = "downhill"
+	values["GRADE"] = "%+.1f %%  %s" % [grade, grade_word]
+	colours["GRADE"] = HUD_TEXT if absf(grade) > 0.05 else HUD_SUB
+	values["TIME (LOCAL)"] = time_text
+	colours["TIME (LOCAL)"] = HUD_TEXT
+	values["WEATHER"] = str(state.get("weather", "Clear"))
+	colours["WEATHER"] = HUD_TEXT
+	values["STATUS"] = "%s  |  AWS %s" % [cam_label, "on" if bool(state.get("aws_enabled", false)) else "off"]
+	colours["STATUS"] = HUD_SUB
+	last_values = values.duplicate()
+	last_colours = colours.duplicate()
 
-	# One column at (12, 10), rows 1 px apart.
-	var x := 12.0
-	var y := 10.0
-	var row_h: float = maxf(fr.get_height(12.0), fb.get_height(13.0)) + 1.0
-	var cap_h: float = fr.get_height(12.0)
-	var val_h: float = fb.get_height(13.0)
+	# One column at the top left: caption, then the bold value.
+	var x := 14.0 * ui
+	var y := 12.0 * ui
+	var row_h: float = maxf(fr.get_height(cap_size), fb.get_height(val_size)) + 2.0 * ui
+	var cap_h: float = fr.get_height(cap_size)
+	var val_h: float = fb.get_height(val_size)
 	for name in ROWS:
 		var val: String = str(values.get(name, ""))
-		var vp := Vector2(x + 86.0 + 8.0, y + (row_h - val_h) * 0.5 + fb.get_ascent(13.0))
-		_txt(fr, Vector2(x, y + (row_h - cap_h) * 0.5 + fr.get_ascent(12.0)), name, 12.0, HUD_DIM)
-		_txt(fb, vp, val, 13.0, colours.get(name, HUD_TEXT))
+		var vp := Vector2(x + col_w + 8.0 * ui, y + (row_h - val_h) * 0.5 + fb.get_ascent(val_size))
+		_txt(fr, Vector2(x, y + (row_h - cap_h) * 0.5 + fr.get_ascent(cap_size)), name, cap_size, HUD_DIM)
+		_txt(fb, vp, val, val_size, colours.get(name, HUD_TEXT))
 		y += row_h
 
 	# Warning line: only when there is something to say.
 	var warning := ""
 	var warn_col := HUD_RED
-	if excess > 0.5:
+	if limit > 0.0 and excess > 0.5:
 		if excess > 5.0:
 			warning = "OVERSPEED  +%.0f %s (warning only)" % [excess, unit_txt]
 			warn_col = HUD_RED
@@ -169,8 +218,10 @@ func _draw() -> void:
 			warning = "OVERSPEED  +%.0f %s" % [excess, unit_txt]
 			warn_col = HUD_AMBER
 	if warning != "":
-		_txt(fb, Vector2(x, y + fb.get_ascent(13.0)), warning, 13.0, warn_col)
+		_txt(fb, Vector2(x, y + fb.get_ascent(val_size)), warning, val_size, warn_col)
 
 	# FPS counter, top right, off by default (F3).
 	if show_fps:
-		_txt(fr, Vector2(size.x - 92.0, 10.0 + fr.get_ascent(11.5)), "FPS %.0f" % maxf(_fps, 0.0), 11.5, HUD_DIM, HORIZONTAL_ALIGNMENT_RIGHT, 80.0)
+		var fsize := 12.0 * ui
+		_txt(fr, Vector2(size.x - 12.0 - 90.0 * ui, 12.0 * ui + fr.get_ascent(fsize)), "FPS %.0f" % maxf(_fps, 0.0), fsize, HUD_DIM, HORIZONTAL_ALIGNMENT_RIGHT, 90.0 * ui)
+	last_draw_us = Time.get_ticks_usec() - t0

@@ -1308,6 +1308,12 @@ func _point_route_pts(point: Dictionary) -> PackedFloat64Array:
 	for i in range(n):
 		out.append(float(lats[i]))
 		out.append(float(lons[i]))
+	# A start point without a route polyline (for example a menu pin) still
+	# needs its own position: cache checks and the download bbox use these
+	# points, so an empty list must not make the elevation check skip it.
+	if out.is_empty() and point.has("lat") and point.has("lon"):
+		out.append(float(point["lat"]))
+		out.append(float(point["lon"]))
 	return out
 
 

@@ -86,6 +86,10 @@ func _ready() -> void:
 	if map_first_dir != "":
 		await _run_map_first_proof(map_first_dir)
 		return
+	var feel_dir := OS.get_environment("OW_FEEL_PROOF").strip_edges()
+	if feel_dir != "":
+		await load("res://core/feel_proof.gd").new().run(self, feel_dir)
+		return
 	var map_dir := OS.get_environment("OW_MAP_SHOTS")
 	if map_dir != "":
 		await _run_map_proof(map_dir)

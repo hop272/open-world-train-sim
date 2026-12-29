@@ -43,6 +43,8 @@ const CONTROLS_TEXT := """DRIVING
   Z * ................... Electric supply override
   F6 / F9 ............... Save session / load saved session
   F3 .................... FPS counter on / off
+  F11 ................... Minimap off / small / large
+  F12 ................... Hide / show HUD and minimap
   F7 / F8 / Y ........... Time -/+ 30 min / next weather
   E / U ................. Emergency brake / headlights (Godot extras)
   V ..................... Cab look straight ahead
@@ -64,7 +66,7 @@ PAUSE MENU
   Esc / Enter ........... Pause / continue playing
   F6 / F9 ............... Save your game / load saved session
   F1 / F10 / Backspace .. Key Commands / report / restart
-  F12 ................... Hide / show the on-screen display
+  F11 / F12 ............. Minimap off / small / large; hide / show HUD
 
 MAIN MENU
   Left / Right .......... Route

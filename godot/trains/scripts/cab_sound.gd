@@ -20,6 +20,14 @@ extends Node3D
 # curve; they still pan the sound from their 3D position relative to the
 # listener camera.
 #
+# Per train class traction: the same Rust WAV layers are shaped by a class
+# profile (diesel locomotive, HST power car, DMU, electric, shunter) with its
+# own engine pitch, idle / load / hum balance, top-speed reference and rolling
+# trim. Electric sets use the hum layer only; diesel sets use idle + load.
+# Every sound event (traction state, rolling on / off, rail joint, brake squeal
+# on / off, horn, bell) is logged with a time stamp and track position so the
+# wiring can be checked without a sound card.
+#
 # Rolling rumble is not one of the eight Rust WAV files (Rust's built-in
 # trains have no rolling loop and Rust's OpenRails SMS rolling streams need
 # SMS files the built-in trains do not have). It is generated here as a
@@ -39,6 +47,16 @@ const HORN_HEIGHT_M := 3.7     # Rust horn = loco_pos + 2.2 m
 const ROLL_LEVEL := 0.36
 const ROLL_POWER := 1.15
 const BELL_HEIGHT_M := 3.0
+
+# Train kind ids from TrainCore.train_info(): 0 diesel loco, 1 HST, 2 DMU,
+# 3 electric, 4 shunter. Each class has its own traction sound shape.
+const CLASS_PROFILES := {
+	0: {"id": "diesel_loco", "label": "Class 66 diesel locomotive", "traction": "diesel", "top_kmh": 120.0, "engine_pitch": 0.80, "pitch_range": 0.26, "idle_gain": 1.00, "load_gain": 1.00, "wind_gain": 0.90, "roll_gain": 1.00, "hum_gain": 0.0, "squeal_gain": 1.00},
+	1: {"id": "diesel_hst", "label": "HST diesel power car", "traction": "diesel", "top_kmh": 145.0, "engine_pitch": 0.95, "pitch_range": 0.28, "idle_gain": 0.82, "load_gain": 1.08, "wind_gain": 1.05, "roll_gain": 1.05, "hum_gain": 0.0, "squeal_gain": 1.00},
+	2: {"id": "diesel_dmu", "label": "Class 158 diesel multiple unit", "traction": "diesel", "top_kmh": 145.0, "engine_pitch": 1.12, "pitch_range": 0.24, "idle_gain": 0.74, "load_gain": 0.88, "wind_gain": 0.95, "roll_gain": 0.95, "hum_gain": 0.0, "squeal_gain": 1.00},
+	3: {"id": "electric", "label": "Class 390 electric traction", "traction": "electric", "top_kmh": 200.0, "engine_pitch": 1.00, "pitch_range": 0.20, "idle_gain": 0.0, "load_gain": 0.0, "wind_gain": 0.85, "roll_gain": 0.85, "hum_gain": 1.0, "squeal_gain": 1.00},
+	4: {"id": "diesel_shunter", "label": "Class 08 diesel shunter", "traction": "diesel", "top_kmh": 32.0, "engine_pitch": 0.68, "pitch_range": 0.22, "idle_gain": 1.15, "load_gain": 0.80, "wind_gain": 0.55, "roll_gain": 1.20, "hum_gain": 0.0, "squeal_gain": 1.10},
+}
 
 var store
 var electric := false
@@ -61,12 +79,31 @@ var _roll_rng := RandomNumberGenerator.new()
 var last_levels := {}
 var horn_count := 0
 var clack_count := 0
+var class_kind := 0
+var class_id := "diesel_loco"
+var class_label := "Class 66 diesel locomotive"
+var profile: Dictionary = CLASS_PROFILES[0]
+var events: Array = []            # sound events fired, oldest first
+var event_limit := 4000
+var _event_time := 0.0
+var _prev_traction := ""
+var _prev_squeal := false
+var _prev_rolling := false
+var _prev_kmh_band := -1
+
+
+static func profile_for_kind(kind: int) -> Dictionary:
+	return CLASS_PROFILES.get(clampi(kind, 0, 4), CLASS_PROFILES[0]).duplicate()
 
 
 func setup(store_obj, info: Dictionary, loco_center_offset: float) -> void:
 	store = store_obj
 	# Train kind ids: 0 diesel loco, 1 HST, 2 DMU, 3 electric, 4 shunter.
-	electric = int(info.get("kind", 0)) == 3
+	class_kind = clampi(int(info.get("kind", 0)), 0, 4)
+	profile = CLASS_PROFILES[class_kind]
+	class_id = str(profile["id"])
+	class_label = str(profile["label"])
+	electric = str(profile["traction"]) == "electric"
 	loco_offset = loco_center_offset
 	_roll_rng.seed = 0xC1AC
 	for snd in LOOP_NAMES:
@@ -179,6 +216,37 @@ func toggle_mute() -> bool:
 	return muted
 
 
+func event_note(name: String, extra: Dictionary = {}) -> void:
+	var e := {"t": snappedf(_event_time, 0.01), "name": name}
+	for k in extra.keys():
+		e[k] = extra[k]
+	events.append(e)
+	while events.size() > event_limit:
+		events.pop_front()
+
+
+func clear_events() -> void:
+	events.clear()
+
+
+func events_text(max_lines: int = 120) -> String:
+	var lines: Array = []
+	var start: int = maxi(0, events.size() - max_lines)
+	for i in range(start, events.size()):
+		var e: Dictionary = events[i]
+		var parts: Array = ["[OW_FEEL_PROOF] sound_event t=%.2f %s" % [float(e.get("t", 0.0)), str(e.get("name", ""))]]
+		for k in e.keys():
+			if k == "t" or k == "name":
+				continue
+			var v = e[k]
+			if v is float:
+				parts.append("%s=%.2f" % [str(k), float(v)])
+			else:
+				parts.append("%s=%s" % [str(k), str(v)])
+		lines.append(" ".join(PackedStringArray(parts)))
+	return "\n".join(PackedStringArray(lines))
+
+
 # H (hold): bell rings while the key is held. It plays on the bell layer at
 # the locomotive and stops when the key is released.
 func set_bell(on: bool) -> bool:
@@ -188,7 +256,10 @@ func set_bell(on: bool) -> bool:
 		if not _bell.playing:
 			_bell.play()
 			bell_count += 1
+			event_note("bell_on", {"kmh": float(last_levels.get("speed_kmh", 0.0))})
 	else:
+		if _bell.playing:
+			event_note("bell_off", {"kmh": float(last_levels.get("speed_kmh", 0.0))})
 		_bell.stop()
 	return _bell.playing
 
@@ -211,7 +282,9 @@ func sound_list_text() -> String:
 	lines.append("  rolling  %d bogie players at wheel level" % _rolling.size())
 	lines.append("  bell     %s (H hold, %d rings)" % ["ringing" if bell_playing() else "idle", bell_count])
 	lines.append("")
-	lines.append("Engine: %s" % ("electric hum" if electric else "diesel idle + load"))
+	lines.append("Engine: %s (%s, top %.0f km/h)" % [class_label, str(profile.get("traction", "diesel")), float(profile.get("top_kmh", 145.0))])
+	lines.append("  idle %.2f  load %.2f  hum %.2f  rolling %.2f  wind %.2f" % [float(last_levels.get("idle", 0.0)), float(last_levels.get("load", 0.0)), float(last_levels.get("hum", 0.0)), float(last_levels.get("rolling", 0.0)), float(last_levels.get("wind", 0.0))])
+	lines.append("Sound events logged: %d (last: %s)" % [events.size(), str(events[events.size() - 1].get("name", "-")) if events.size() > 0 else "-"])
 	lines.append("Master mute: %s   Master volume: %.0f%%" % ["on" if muted else "off", master() * 100.0])
 	return "\n".join(PackedStringArray(lines))
 
@@ -264,26 +337,29 @@ func inverse_distance_gain(distance: float) -> float:
 # Loop and effect levels for the current driving state, the same formulas as
 # the Rust mode's audio.rs update. Values are before the sound volume.
 func levels_for(kmh: float, throttle_n: int, brake_n: int) -> Dictionary:
-	var speed: float = clampf(kmh / 145.0, 0.0, 1.0)
+	var top_kmh: float = maxf(1.0, float(profile.get("top_kmh", 145.0)))
+	var speed: float = clampf(kmh / top_kmh, 0.0, 1.0)
 	var throttle: float = clampf(float(throttle_n) / 8.0, 0.0, 1.0)
 	var brake: float = clampf(float(brake_n) / 5.0, 0.0, 1.0)
-	var engine_speed: float = clampf(0.84 + 0.24 * throttle + 0.20 * speed, 0.75, 1.35)
+	var engine_speed: float = clampf(float(profile.get("engine_pitch", 0.84)) + float(profile.get("pitch_range", 0.24)) * throttle + 0.20 * speed, 0.58, 1.60)
 	var diesel: float = 0.0 if electric else 1.0
-	var idle_volume: float = (0.46 * (1.0 - 0.72 * throttle) + 0.10 * (1.0 - speed)) * (1.0 - 0.25 * throttle) * diesel
-	var load_volume: float = minf(0.10 + 0.62 * throttle + 0.20 * speed, 0.88) * diesel
-	var hum_volume: float = (minf(0.12 + 0.34 * throttle + 0.22 * speed, 0.72)) if electric else 0.0
+	var idle_base: float = (0.46 * (1.0 - 0.72 * throttle) + 0.10 * (1.0 - speed)) * (1.0 - 0.25 * throttle)
+	var idle_volume: float = idle_base * diesel * float(profile.get("idle_gain", 1.0))
+	var load_volume: float = minf(0.10 + 0.62 * throttle + 0.20 * speed, 0.88) * diesel * float(profile.get("load_gain", 1.0))
+	var hum_volume: float = (minf(0.12 + 0.34 * throttle + 0.22 * speed, 0.72)) * float(profile.get("hum_gain", 0.0)) if electric else 0.0
 	var hum_speed: float = clampf(0.78 + 0.55 * throttle + 0.38 * speed, 0.7, 1.7)
-	var wind_volume: float = 0.035 + 0.28 * pow(speed, 1.35)
+	var wind_volume: float = (0.035 + 0.28 * pow(speed, 1.35)) * float(profile.get("wind_gain", 1.0))
 	var wind_speed: float = 0.82 + 0.42 * speed
 	var squeal_gate: float = clampf((brake - 0.25) / 0.75, 0.0, 1.0) * clampf(kmh / 6.0, 0.0, 1.0) * pow(1.0 - clampf(kmh / 38.0, 0.0, 1.0), 0.7)
-	var squeal_volume: float = 0.52 * squeal_gate
+	var squeal_volume: float = 0.52 * squeal_gate * float(profile.get("squeal_gain", 1.0))
 	var squeal_speed: float = 0.88 + 0.28 * brake + 0.10 * (1.0 - clampf(kmh / 38.0, 0.0, 1.0))
-	var rolling_volume: float = ROLL_LEVEL * pow(speed, ROLL_POWER)
+	var rolling_volume: float = ROLL_LEVEL * pow(speed, ROLL_POWER) * float(profile.get("roll_gain", 1.0))
 	var rolling_speed: float = 0.70 + 0.55 * speed
 	return {
 		"speed01": speed,
 		"throttle01": throttle,
 		"brake01": brake,
+		"speed_kmh": kmh,
 		"engine_speed": engine_speed,
 		"idle": idle_volume,
 		"load": load_volume * (0.70 + 0.30 * engine_speed),
@@ -297,7 +373,6 @@ func levels_for(kmh: float, throttle_n: int, brake_n: int) -> Dictionary:
 		"rolling_speed": rolling_speed,
 		"master": master(),
 	}
-
 
 func _ear() -> Vector3:
 	if is_inside_tree():
@@ -347,7 +422,27 @@ func _ensure_clack_players(n: int) -> void:
 # loco_pos: world position of the locomotive at rail level (track sample of
 # s_front - loco centre offset).
 func update_sound(_dt: float, s_front: float, kmh: float, throttle_n: int, brake_n: int, loco_pos: Vector3, wheels: Array = []) -> void:
+	if _dt > 0.0:
+		_event_time += _dt
 	var lv: Dictionary = levels_for(kmh, throttle_n, brake_n)
+	# Event log: traction state, rolling on / off, brake squeal on / off and
+	# speed bands for the rolling layer. Rail joints, horn and bell log below.
+	var traction := "electric_hum" if electric else ("diesel_load" if throttle_n > 0 else "diesel_idle")
+	if traction != _prev_traction:
+		event_note("traction_" + traction, {"s": s_front, "kmh": kmh, "throttle": throttle_n, "gain": float(lv["hum"] if electric else (lv["load"] if throttle_n > 0 else lv["idle"]))})
+		_prev_traction = traction
+	var rolling_on: bool = kmh > 1.0 and float(lv["rolling"]) > 0.0005
+	if rolling_on != _prev_rolling:
+		event_note("rolling_on" if rolling_on else "rolling_off", {"s": s_front, "kmh": kmh, "gain": float(lv["rolling"])})
+		_prev_rolling = rolling_on
+	var band: int = int(floor(kmh / 20.0)) if kmh > 1.0 else -1
+	if band >= 0 and band != _prev_kmh_band:
+		event_note("rolling_speed_%d" % (band * 20), {"s": s_front, "kmh": kmh, "rolling": float(lv["rolling"]), "pitch": float(lv["rolling_speed"])})
+		_prev_kmh_band = band
+	var squeal_on: bool = float(lv["squeal"]) > 0.01 and kmh > 0.5
+	if squeal_on != _prev_squeal:
+		event_note("brake_squeal_on" if squeal_on else "brake_squeal_off", {"s": s_front, "kmh": kmh, "brake": brake_n, "gain": float(lv["squeal"])})
+		_prev_squeal = squeal_on
 	var m: float = float(lv["master"])
 	var ear: Vector3 = _ear()
 	var engine_pos: Vector3 = loco_pos + Vector3(0.0, ENGINE_HEIGHT_M, 0.0)
@@ -399,6 +494,7 @@ func update_sound(_dt: float, s_front: float, kmh: float, throttle_n: int, brake
 	# --- rail joints: each vehicle's leading bogie fires when it crosses -------
 	_update_clacks(s_front, kmh, m, ear, wheels, loco_pos)
 	last_levels = lv
+	last_levels["s_front"] = s_front
 	last_levels["engine_distance_m"] = engine_dist
 	last_levels["engine_gain"] = engine_gain
 	last_levels["wheel_distance_m"] = wheel_dist
@@ -439,6 +535,7 @@ func _update_clacks(s_front: float, kmh: float, m: float, ear: Vector3, wheels: 
 			p.play()
 			_last_clack_db = p.volume_db
 			clack_count += 1
+			event_note("rail_joint", {"s": bs, "kmh": kmh, "joint": j, "bogie": i, "db": p.volume_db})
 	_clack_ready = true
 	_clack_last_s = s_front
 
@@ -453,6 +550,7 @@ func play_horn() -> bool:
 	_horn.volume_db = linear_to_db(clampf(0.95 * m * _horn_gain, 0.0, 1.0))
 	_horn.play()
 	horn_count += 1
+	event_note("horn", {"s": float(last_levels.get("s_front", 0.0)), "kmh": float(last_levels.get("speed_kmh", 0.0)), "db": _horn.volume_db})
 	return true
 
 
