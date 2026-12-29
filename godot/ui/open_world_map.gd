@@ -1065,9 +1065,7 @@ func _on_start_driving() -> void:
 
 
 func _find_cached_area(pts: PackedFloat64Array) -> Dictionary:
-	var cache := OS.get_environment("OW_CACHE")
-	if cache == "":
-		cache = OS.get_environment("LINUX_TRAINSIM_OPENWORLD_DIR")
+	var cache := _corridor_cache_dir()
 	if cache == "":
 		return {}
 	var d := DirAccess.open(cache)
@@ -1158,10 +1156,23 @@ func _corridor_build_chunks(pts: PackedFloat64Array) -> Array:
 	return chunks
 
 
+# The game keeps its own local cache folder, made on first use. OW_CACHE and
+# LINUX_TRAINSIM_OPENWORLD_DIR can still point it somewhere else.
 func _corridor_cache_dir() -> String:
 	var cache := OS.get_environment("OW_CACHE")
 	if cache == "":
 		cache = OS.get_environment("LINUX_TRAINSIM_OPENWORLD_DIR")
+	if cache == "":
+		var base := OS.get_environment("XDG_DATA_HOME")
+		if base == "":
+			var home := OS.get_environment("HOME")
+			if home != "":
+				base = home.path_join(".local/share")
+		if base == "":
+			base = OS.get_user_data_dir()
+		cache = base.path_join("open-world-train-sim/cache")
+	if cache != "":
+		DirAccess.make_dir_recursive_absolute(cache)
 	return cache
 
 
@@ -1300,9 +1311,7 @@ func _corridor_start_dem() -> void:
 
 
 func _corridor_dem_next() -> void:
-	var cache := OS.get_environment("OW_CACHE")
-	if cache == "":
-		cache = OS.get_environment("LINUX_TRAINSIM_OPENWORLD_DIR")
+	var cache := _corridor_cache_dir()
 	while _corridor_dem_i < _corridor_dem_list.size():
 		var la := int(_corridor_dem_list[_corridor_dem_i][0])
 		var lo := int(_corridor_dem_list[_corridor_dem_i][1])

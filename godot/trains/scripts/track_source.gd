@@ -113,9 +113,22 @@ static func ow_available() -> bool:
 
 
 static func cache_dir() -> String:
+	# The game keeps its own local cache folder. OW_CACHE and
+	# LINUX_TRAINSIM_OPENWORLD_DIR can still point it somewhere else.
 	var c := OS.get_environment("OW_CACHE")
 	if c == "":
 		c = OS.get_environment("LINUX_TRAINSIM_OPENWORLD_DIR")
+	if c == "":
+		var base := OS.get_environment("XDG_DATA_HOME")
+		if base == "":
+			var home := OS.get_environment("HOME")
+			if home != "":
+				base = home.path_join(".local/share")
+		if base == "":
+			base = OS.get_user_data_dir()
+		c = base.path_join("open-world-train-sim/cache")
+	if c != "":
+		DirAccess.make_dir_recursive_absolute(c)
 	return c
 
 
@@ -142,7 +155,7 @@ static func build(host: Node3D, point: Dictionary, cache: String = "") -> Dictio
 	if not ow_available():
 		note = "The world core (OWWorld) is not loaded in this project."
 	elif cdir == "":
-		note = "No world data cache is set (OW_CACHE)."
+		note = "Could not make the local world cache folder."
 	else:
 		var world = ClassDB.instantiate("OWWorld")
 		host.add_child(world)

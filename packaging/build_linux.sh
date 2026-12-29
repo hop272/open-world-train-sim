@@ -150,15 +150,14 @@ Run:   ./open-world-train-sim
        save.ron) and ~/.local/share/linux-trainsim/openworld/map/last_area.txt.
 
 World data:
-       The core reads only cached data. Put OSM + DEM cache files in
-       $OW_CACHE (default $HOME/.local/share/open-world-train-sim/cache), or
-       set OW_CACHE to an existing cache folder. To make a new cache folder:
-           python3 game/tools/ow_fetch.py --cache <dir> --name <area> \
-               --lat <lat> --lon <lon> --span-km 3
-       The start points in the menu (scenarios/*.json) expect a cache named
-       stirling; set OW_CACHE to a folder that holds it. The Tuebingen yard
-       point is a hidden debug point: it is not in the menu and needs
-       OW_DEBUG_POINT=tuebingen in the environment.
+       The game makes and uses its own cache folder on first run:
+       $HOME/.local/share/open-world-train-sim/cache (or $XDG_DATA_HOME).
+       Open World Mode fetches the map and terrain for the route you pick and
+       keeps them there for next time. Set OW_CACHE only to use another folder.
+       The start points in the menu (scenarios/*.json) expect cached data
+       named stirling. The Tuebingen yard point is a hidden debug point: it
+       is not in the menu and needs OW_DEBUG_POINT=tuebingen in the
+       environment.
 
 Contents:
        open-world-train-sim   launcher (sets library path and OW_CACHE)

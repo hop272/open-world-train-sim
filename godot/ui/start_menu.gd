@@ -654,7 +654,7 @@ func _trigger(id: String) -> void:
 			_help_open = not _help_open
 			queue_redraw()
 		"content":
-			_status = "Content: the world is built from the OpenStreetMap and Copernicus DEM cache (OW_CACHE)."
+			_status = "Content: the world is built from OpenStreetMap and Copernicus DEM data, kept in the local cache folder on this computer."
 			queue_redraw()
 		"options":
 			open_options()
