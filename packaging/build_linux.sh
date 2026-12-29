@@ -141,9 +141,13 @@ Open World Train Sim - Linux release (branch main-rc-cpp)
 
 Run:   ./open-world-train-sim
        Starts in the start menu. Pick a start point and a train, then press
-       Start. Keys: W/S throttle, A/D brake/reverser area, R reverser,
-       Space brake, E, H, C, 1/2/3 cameras, F3 FPS, F12 screenshot
-       (see game/trains/README.md).
+       Start. Menu keys: F1 key commands, F2 Options, F9 resume, Esc back.
+       Driving keys: W/S throttle, D/A brake apply/release, R reverser,
+       Space horn, E emergency brake, H lights, C camera, 1 cab, 2 chase,
+       3 side, right mouse drag in the cab to look, V reset the cab look to
+       forward, F3 FPS counter, F12 hide HUD (see game/trains/README.md).
+       Settings and saves go to ~/.config/linux-trainsim/ (settings.ron,
+       save.ron) and ~/.local/share/linux-trainsim/openworld/map/last_area.txt.
 
 World data:
        The core reads only cached data. Put OSM + DEM cache files in
