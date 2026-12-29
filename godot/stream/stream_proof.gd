@@ -81,6 +81,11 @@ func run(main, dir: String) -> void:
 			session.sim.set_speed_mps(0.0)
 		var s_world: float = session.sim.get_s_front() + first_s
 		world.update_stream(s_world, false)
+		# Keep the train, the listener camera and the 3D sound running while
+		# tiles stream in and out, as in play.
+		session._place()
+		session._update_camera()
+		session._update_sound(DT)
 		var us := Time.get_ticks_usec() - t0
 		frames += 1
 		sim_time += DT
@@ -123,6 +128,27 @@ func run(main, dir: String) -> void:
 	print("[stream] TILES: built=%d unloaded=%d loaded=%s queued=%s" % [
 		int(fs.get("tiles_built_total", 0)), int(fs.get("tiles_unloaded_total", 0)),
 		str(fs.get("tiles_loaded", [])), str(fs.get("tiles_queued", []))])
+	var snd = session.sound
+	if snd != null:
+		var lv: Dictionary = snd.last_levels
+		var db: Dictionary = snd.applied_db()
+		var sp: Dictionary = snd.spatial_report()
+		print("[stream] SOUND (3D, cab listener, updated every frame while tiles stream): clacks=%d horn_plays=%d | idle %.3f (%.1f dB) load %.3f (%.1f dB) wind %.3f (%.1f dB) rolling %.3f (%.1f dB) clack %.1f dB squeal %.3f (%.1f dB) hum %.3f (%.1f dB) | engine_dist=%.1f m gain=%.3f wheel_dist=%.1f m gain=%.3f horn_gain=%.3f bogies=%d clack_players=%d | kmh=%.0f | tiles built=%d unloaded=%d" % [
+			int(snd.clack_count), int(snd.horn_count),
+			float(lv.get("idle", 0.0)), float(db.get("idle", -80.0)), float(lv.get("load", 0.0)), float(db.get("load", -80.0)),
+			float(lv.get("wind", 0.0)), float(db.get("wind", -80.0)), float(lv.get("rolling", 0.0)), float(db.get("rolling", -80.0)),
+			float(db.get("clack", -80.0)), float(lv.get("squeal", 0.0)), float(db.get("squeal", -80.0)),
+			float(lv.get("hum", 0.0)), float(db.get("hum", -80.0)),
+			float(sp.get("engine_dist", 0.0)), float(sp.get("engine_gain", 0.0)), float(sp.get("wheel_dist", 0.0)),
+			float(sp.get("wheel_gain", 0.0)), float(sp.get("horn_gain", 0.0)), int(sp.get("bogies", 0)), int(sp.get("clack_players", 0)),
+			session.sim.speed_kmh(), int(fs.get("tiles_built_total", 0)), int(fs.get("tiles_unloaded_total", 0))])
+	var sinf: Dictionary = world.scenery_info()
+	print("[stream] SCENERY: buildings_placed=%d buildings_pitched=%d buildings_flat=%d signals_placed=%d masts_placed=%d trees_placed=%d bushes_placed=%d wall_panels=%d water_areas_placed=%d water_lines_placed=%d roads_placed=%d bridges_placed=%d clearances_violations=%d scenery_tris=%d" % [
+		int(sinf.get("buildings_placed", 0)), int(sinf.get("buildings_pitched", 0)), int(sinf.get("buildings_flat", 0)),
+		int(sinf.get("signals_placed", 0)), int(sinf.get("masts_placed", 0)), int(sinf.get("trees_placed", 0)),
+		int(sinf.get("bushes_placed", 0)), int(sinf.get("wall_panels", 0)), int(sinf.get("water_areas_placed", 0)),
+		int(sinf.get("water_lines_placed", 0)), int(sinf.get("roads_placed", 0)), int(sinf.get("bridges_placed", 0)),
+		int(sinf.get("clearances_violations", 0)), int(sinf.get("scenery_tris", 0))])
 	print("[stream] done")
 	main.get_tree().quit(0)
 

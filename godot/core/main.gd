@@ -413,13 +413,18 @@ func _sound_report(tag: String) -> void:
 		return
 	var lv: Dictionary = session.sound.last_levels
 	var db: Dictionary = session.sound.applied_db()
-	print("[proof] sound %s: kmh=%.1f throttle=%d brake=%d master=%.2f | idle %.3f (%.1f dB) load %.3f (%.1f dB) wind %.3f (%.1f dB) squeal %.3f (%.1f dB) hum %.3f (%.1f dB) | engine pitch %.2f wind pitch %.2f squeal pitch %.2f | clacks=%d horn_playing=%s" % [
-		tag, session.sim.speed_kmh(), session.sim.get_throttle(), session.sim.get_brake(), float(lv.get("master", 0.0)),
+	var sp: Dictionary = session.sound.spatial_report()
+	print("[proof] sound %s: kmh=%.1f throttle=%d brake=%d master=%.2f cam=%s | idle %.3f (%.1f dB) load %.3f (%.1f dB) wind %.3f (%.1f dB) squeal %.3f (%.1f dB) hum %.3f (%.1f dB) rolling %.3f (%.1f dB) clack %.1f dB | engine pitch %.2f wind pitch %.2f squeal pitch %.2f | clacks=%d horn_playing=%s | 3D engine_dist=%.1f m gain=%.3f wheel_dist=%.1f m gain=%.3f horn_dist=%.1f m gain=%.3f bogies=%d clack_players=%d" % [
+		tag, session.sim.speed_kmh(), session.sim.get_throttle(), session.sim.get_brake(), float(lv.get("master", 0.0)), session.camera_mode,
 		float(lv.get("idle", 0.0)), float(db.get("idle", -80.0)), float(lv.get("load", 0.0)), float(db.get("load", -80.0)),
 		float(lv.get("wind", 0.0)), float(db.get("wind", -80.0)), float(lv.get("squeal", 0.0)), float(db.get("squeal", -80.0)),
-		float(lv.get("hum", 0.0)), float(db.get("hum", -80.0)), float(lv.get("engine_speed", 1.0)), float(lv.get("wind_speed", 1.0)),
+		float(lv.get("hum", 0.0)), float(db.get("hum", -80.0)), float(lv.get("rolling", 0.0)), float(db.get("rolling", -80.0)),
+		float(db.get("clack", -80.0)), float(lv.get("engine_speed", 1.0)), float(lv.get("wind_speed", 1.0)),
 		float(lv.get("squeal_speed", 1.0)), int(session.sound.clack_count),
-		str(session.sound._horn != null and session.sound._horn.playing)])
+		str(session.sound._horn != null and session.sound._horn.playing),
+		float(sp.get("engine_dist", 0.0)), float(sp.get("engine_gain", 0.0)), float(sp.get("wheel_dist", 0.0)),
+		float(sp.get("wheel_gain", 0.0)), float(sp.get("horn_dist", 0.0)), float(sp.get("horn_gain", 0.0)),
+		int(sp.get("bogies", 0)), int(sp.get("clack_players", 0))])
 
 
 # Measure the mixed output on the Master bus (Dummy audio driver still mixes).
@@ -566,6 +571,12 @@ func _run_proof(dir: String) -> void:
 	var plat_s_w: float = st_path_s + first_s
 	_cam(world.rail_point(plat_s_w - 2.0, 20.0, 3.6), world.rail_point(plat_s_w + 9.0, 0.0, 2.0), 58.0)
 	await _save(dir, "04_hst_at_platform.png")
+	# Side lettering: INTERCITY and 43159 on the leading power car, from outside.
+	var sloco_s: float = plat_s_w + 5.5
+	_cam(world.rail_point(sloco_s + 1.0, 9.0, 2.9), world.rail_point(sloco_s, 0.0, 2.1), 50.0)
+	await _save(dir, "38_hst_side_lettering_pos.png")
+	_cam(world.rail_point(sloco_s + 1.0, -9.0, 2.9), world.rail_point(sloco_s, 0.0, 2.1), 50.0)
+	await _save(dir, "38_hst_side_lettering_neg.png")
 
 	# ---- Drive test: throttle then brake (simulated), report speed and distance ----
 	var cap := AudioEffectCapture.new()
@@ -582,6 +593,7 @@ func _run_proof(dir: String) -> void:
 	session.refresh_view()
 	_sound_report("standstill")
 	await _sound_rms(cap, "standstill")
+	await _save(dir, "34_hst_cab_standstill.png")
 	var s0: float = session.sim.get_s_front()
 	session.sim.set_throttle(6)
 	# Step up to about 60 km/h under power first, then on to the 40 s mark.
@@ -599,8 +611,26 @@ func _run_proof(dir: String) -> void:
 	session.refresh_view()
 	await _save(dir, "05_hst_43159_cab_hud_minimap.png")
 	_sound_report("at speed after throttle 6 for 40 s")
+	# Around 96 km/h: cab, chase and side frames.
+	var t96 := 0.0
+	while session.sim.speed_kmh() < 95.0 and t96 < 60.0:
+		session.simulate(1.0)
+		t96 += 1.0
+	session.refresh_view()
+	print("[proof] HST 96 km/h: speed %.1f km/h, s=%.1f m (extra %.0f s at throttle 6)" % [session.sim.speed_kmh(), session.sim.get_s_front(), t96])
+	await _save(dir, "35_hst_cab_96kmh.png")
+	_sound_report("about 96 km/h under power")
+	session.set_camera_mode("chase")
+	session.refresh_view()
+	await _save(dir, "36_hst_outside_96kmh.png")
+	session.set_camera_mode("side")
+	session.refresh_view()
+	await _save(dir, "36_hst_side_96kmh.png")
+	session.set_camera_mode("cab")
+	session.refresh_view()
 	var horn_ok: bool = session.sound.play_horn()
-	print("[proof] horn: played=%s horns=%d length=%.2f s volume=%.2f dB master=%.2f" % [str(horn_ok), int(session.sound.horn_count), float(session.sound._horn.stream.get_length()), float(session.sound._horn.volume_db), float(session.store.settings.get("master_volume", 0.8))])
+	var hsp: Dictionary = session.sound.spatial_report()
+	print("[proof] horn: played=%s horns=%d length=%.2f s volume=%.2f dB master=%.2f | 3D horn_dist=%.1f m gain=%.3f" % [str(horn_ok), int(session.sound.horn_count), float(session.sound._horn.stream.get_length()), float(session.sound._horn.volume_db), float(session.store.settings.get("master_volume", 0.8)), float(hsp.get("horn_dist", 0.0)), float(hsp.get("horn_gain", 0.0))])
 	await _sound_rms(cap, "horn")
 	session.sim.set_throttle(0)
 	session.sim.set_brake(3)
@@ -615,6 +645,11 @@ func _run_proof(dir: String) -> void:
 	while session.sim.speed_kmh() > 24.0 and t_brk < 80.0:
 		session.simulate(1.0)
 		t_brk += 1.0
+	session.refresh_view()
+	session.set_camera_mode("side")
+	session.refresh_view()
+	await _save(dir, "37_hst_outside_braking.png")
+	session.set_camera_mode("cab")
 	session.refresh_view()
 	_sound_report("braking, brake 5")
 	await _sound_rms(cap, "braking, brake 5")
@@ -687,10 +722,42 @@ func _run_proof(dir: String) -> void:
 		ns.refresh_view()
 		var cfname: String = "20_cab_%s.png" % str(ns.info.get("cab", "train"))
 		await _save(dir, cfname)
+		# Front three-quarter view of the same train (the 66 with its hoppers).
+		# One HUD only: hide both sessions' HUDs for the outside frame.
+		session.rig.visible = false
+		session.hud.visible = false
+		session.minimap.visible = false
+		ns.hud.visible = false
+		ns.minimap.visible = false
+		ns.set_camera_mode("chase")
+		ns.refresh_view()
+		var wf: float = ns.sim.get_s_front() + first_s
+		var cab_id: String = str(ns.info.get("cab", "train"))
+		if cab_id == "class66":
+			_cam(world.rail_point(wf + 13.0, 7.5, 6.5), world.rail_point(wf - 22.0, 0.0, 1.8), 58.0)
+		else:
+			_cam(world.rail_point(wf + 11.0, 5.5, 4.4), world.rail_point(wf - 6.0, 0.0, 1.7), 55.0)
+		await _save(dir, "39_front_%s.png" % cab_id)
+		session.rig.visible = true
+		session.hud.visible = true
+		session.minimap.visible = true
 		other_names.append("%s (%s)" % [str(ns.info.get("cab", "?")), str(ns.info.get("name", ""))])
 		ns.queue_free()
 		await _frames(2)
 	print("[proof] other cab dial frames: %s" % str(other_names))
+	# ---- HST pass-by at the platform: the train at about 96 km/h through the station
+	session.set_camera_mode("chase")
+	session.sim.set_reverser(0)
+	session.sim.set_throttle(6)
+	session.sim.set_brake(0)
+	session.sim.set_s_front(st_path_s + 18.0)
+	session.sim.set_speed_mps(26.7)
+	session.refresh_view()
+	_cam(world.rail_point(plat_s_w - 5.0, 19.0, 3.4), world.rail_point(plat_s_w + 8.0, 0.0, 2.2), 58.0)
+	await _save(dir, "43_hst_pass_by_platform.png")
+	print("[proof] 43 pass-by at the platform: speed %.1f km/h, s=%.1f m" % [session.sim.speed_kmh(), session.sim.get_s_front()])
+	session.sim.set_speed_mps(0.0)
+	session.sim.set_throttle(0)
 	session.refresh_view()
 
 	# ---- Cut frames continue from the resumed session (world rebuilt above) ----

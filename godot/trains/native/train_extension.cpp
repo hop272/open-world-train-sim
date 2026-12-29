@@ -52,6 +52,42 @@ Basis gb(const tcore::Basis& b) {
 Ref<StandardMaterial3D> make_material(const tcore::MatDef& m) {
     Ref<StandardMaterial3D> mat;
     mat.instantiate();
+    if (!m.rgba.empty()) {
+        // Textured material: albedo texture, optional emission texture.
+        Ref<Image> img;
+        img.instantiate();
+        PackedByteArray bytes;
+        bytes.resize((int)m.rgba.size());
+        memcpy(bytes.ptrw(), m.rgba.data(), m.rgba.size());
+        img->set_data(m.tex_w, m.tex_h, false, Image::FORMAT_RGBA8, bytes);
+        img->generate_mipmaps();
+        Ref<ImageTexture> tex = ImageTexture::create_from_image(img);
+        mat->set_texture(BaseMaterial3D::TEXTURE_ALBEDO, tex);
+        mat->set_albedo(Color(1, 1, 1, 1));
+        mat->set_metallic(m.metallic);
+        mat->set_roughness(m.roughness);
+        mat->set_specular(0.55f);
+        mat->set_texture_filter(BaseMaterial3D::TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC);
+        if (m.triplanar) {
+            mat->set_flag(BaseMaterial3D::FLAG_UV1_USE_TRIPLANAR, true);
+            mat->set_uv1_scale(Vector3(2.5f, 2.5f, 2.5f));
+            mat->set_uv1_triplanar_blend_sharpness(4.0f);
+        }
+        if (m.emissive > 0.0f) {
+            mat->set_feature(BaseMaterial3D::FEATURE_EMISSION, true);
+            mat->set_texture(BaseMaterial3D::TEXTURE_EMISSION, tex);
+            mat->set_emission(Color(m.er, m.eg, m.eb));
+            mat->set_emission_energy_multiplier(m.emissive);
+        }
+        mat->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
+        if (m.blend) mat->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
+        if (m.name == "hst_body" || m.name == "mk3_body") {
+            mat->set_feature(BaseMaterial3D::FEATURE_CLEARCOAT, true);
+            mat->set_clearcoat(1.0f);
+            mat->set_clearcoat_roughness(0.06f);
+        }
+        return mat;
+    }
     mat->set_albedo(Color(m.r, m.g, m.b, m.opacity));
     mat->set_metallic(m.metallic);
     mat->set_roughness(m.roughness);
@@ -67,18 +103,24 @@ Ref<StandardMaterial3D> make_material(const tcore::MatDef& m) {
         mat->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
         mat->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
     }
-    if (m.name == "glass" || m.name == "windscreen") {
-        // Vehicle glass keeps a strong, sharp sky reflection. Thin cab glass
-        // gets a weak specular so the cab lamps do not leave hot spots on it.
-        mat->set_specular(m.opacity < 0.5f ? 0.06f : 0.9f);
+    if (m.name == "glass") {
+        // Vehicle glazing: dark dielectric with a smooth clear coat and a
+        // Fresnel sky reflection.
+        mat->set_specular(0.9f);
         mat->set_feature(BaseMaterial3D::FEATURE_RIM, true);
-        mat->set_rim(m.opacity < 0.5f ? 0.08f : 0.25f);
+        mat->set_rim(0.25f);
+        mat->set_feature(BaseMaterial3D::FEATURE_CLEARCOAT, true);
+        mat->set_clearcoat(1.0f);
+        mat->set_clearcoat_roughness(0.03f);
+        mat->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
     }
-    if (m.name == "paint" || m.name == "band" || m.name == "band2" || m.name == "accent") {
+    if (m.name == "paint" || m.name == "stripe" || m.name == "accent" || m.name == "band" || m.name == "white" ||
+        m.name == "cream") {
         // Livery paint gets a clear coat so the body catches light and sky.
         mat->set_feature(BaseMaterial3D::FEATURE_CLEARCOAT, true);
-        mat->set_clearcoat(0.35f);
-        mat->set_clearcoat_roughness(0.18f);
+        mat->set_clearcoat(1.0f);
+        mat->set_clearcoat_roughness(0.055f);
+        mat->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
     }
     return mat;
 }
@@ -105,6 +147,14 @@ Ref<ArrayMesh> to_mesh(const tcore::MeshData& md) {
         arrays[Mesh::ARRAY_VERTEX] = verts;
         arrays[Mesh::ARRAY_NORMAL] = normals;
         arrays[Mesh::ARRAY_INDEX] = idx;
+        bool textured = s.mat >= 0 && s.mat < (int)md.mats.size() && !md.mats[s.mat].rgba.empty() &&
+                        !md.mats[s.mat].triplanar;
+        if (textured && (int)s.uv.size() >= n * 2) {
+            PackedVector2Array uvs;
+            uvs.resize(n);
+            for (int k = 0; k < n; k++) uvs.set(k, Vector2(s.uv[k * 2], s.uv[k * 2 + 1]));
+            arrays[Mesh::ARRAY_TEX_UV] = uvs;
+        }
         mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
         int si = mesh->get_surface_count() - 1;
         if (s.mat >= 0 && s.mat < (int)md.mats.size()) {
@@ -387,7 +437,8 @@ public:
                 double frac = 0.5;
                 if (d.key == "throttle") frac = throttle_n / 8.0;
                 else if (d.key == "brake") frac = brake_n / 5.0;
-                else if (d.key == "reverser") frac = rev / 2.0;
+                // Rust lever fraction: Forward 1.0, Neutral 0.5, Reverse 0.0.
+                else if (d.key == "reverser") frac = rev == 0 ? 1.0 : (rev == 1 ? 0.5 : 0.0);
                 frac = frac < 0.0 ? 0.0 : (frac > 1.0 ? 1.0 : frac);
                 float ang = (float)(d.sweep_deg * (frac - 0.5));
                 tcore::Basis lr = d.axis == 'z' ? tcore::rot_z(ang) : tcore::rot_x(ang);
