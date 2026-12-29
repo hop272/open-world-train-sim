@@ -64,6 +64,10 @@ func _ready() -> void:
 	if look_dir != "":
 		await _run_look(look_dir)
 		return
+	var map_dir := OS.get_environment("OW_MAP_SHOTS")
+	if map_dir != "":
+		await _run_map_proof(map_dir)
+		return
 	var shots := OS.get_environment("OW_GAME_SHOTS")
 	if shots != "":
 		await _run_proof(shots)
@@ -403,6 +407,110 @@ func _path_s_near(x: float, z: float) -> float:
 			best = d2
 			bs = path.s_arr[i]
 	return bs
+
+
+# Open World Mode map proof (OW_MAP_SHOTS=<dir>): the menu with the map
+# open as it opens, the map with the real line shown, and after picking a
+# destination on the map with real mouse clicks.
+func _click_at(pos: Vector2) -> void:
+	var mv := InputEventMouseMotion.new()
+	mv.position = pos
+	mv.global_position = pos
+	Input.parse_input_event(mv)
+	await _frames(1)
+	var dn := InputEventMouseButton.new()
+	dn.position = pos
+	dn.global_position = pos
+	dn.button_index = MOUSE_BUTTON_LEFT
+	dn.pressed = true
+	Input.parse_input_event(dn)
+	await _frames(1)
+	var up := InputEventMouseButton.new()
+	up.position = pos
+	up.global_position = pos
+	up.button_index = MOUSE_BUTTON_LEFT
+	up.pressed = false
+	Input.parse_input_event(up)
+	await _frames(1)
+
+
+func _map_button_center(m, id: String) -> Vector2:
+	for b in m._buttons:
+		if str(b["id"]) == id:
+			var r: Rect2 = b["rect"]
+			return r.position + r.size * 0.5
+	return Vector2(-1.0, -1.0)
+
+
+func _run_map_proof(dir: String) -> void:
+	DirAccess.make_dir_recursive_absolute(dir)
+	_ensure_env()
+	_open_menu()
+	await _frames(2)
+	menu.select_train(1)
+	menu.select_point(0)
+	await _frames(2)
+	# Open the map with a real mouse click on the menu's Open World Mode button.
+	var ow_pos := Vector2(-1.0, -1.0)
+	for b in menu._buttons:
+		if str(b["id"]) == "owmode":
+			var orr: Rect2 = b["rect"]
+			ow_pos = orr.position + orr.size * 0.5
+	print("[proof] Open World Mode button click at %s" % str(ow_pos))
+	await _click_at(ow_pos)
+	await _frames(4)
+	await _save(dir, "50_map_open.png")
+	var m = menu._map_screen
+	print("[proof] map open: ways=%d stations=%d places=%d error='%s' zoom=%.2f point='%s'" % [m._data["ways"].size(), m._data["stations"].size(), m._data["places"].size(), str(m._data["error"]), float(m._view["zoom"]), str(menu.get_selected_point().get("name", ""))])
+	if m == null or m._data["ways"].is_empty():
+		print("[proof] FAILED: the Open World map has no real rail data")
+		get_tree().quit(1)
+		return
+	# Click the first shortcut (the real start point of the menu).
+	var sc := _map_button_center(m, "shortcut:0")
+	print("[proof] map shortcut click at %s" % str(sc))
+	await _click_at(sc)
+	await _frames(3)
+	await _save(dir, "51_map_stirling.png")
+	var pl = m._preview.get("plan", {})
+	print("[proof] map shortcut: start='%s' end='%s' preview=%s ways=%d len=%.0f m stations=%s can_drive=%s route_keys=%s data_station_names=%s" % [m._display_name(m._start, ""), m._display_name(m._end, ""), str(m._preview.get("state", "")), int(pl.get("way_count", 0)), float(pl.get("length_m", 0.0)), str(pl.get("stations", [])), str(pl.get("can_drive", false)), str(m._canvas.route_stations.keys()), str(m._data["stations"].map(func(s): return str(s["name"])))])
+	# Click Set end, then click a real station on the map.
+	var se := _map_button_center(m, "setend")
+	await _click_at(se)
+	await _frames(1)
+	var target = null
+	var cur_start := _display_start_name(m)
+	var cur_end := str(m._end.get("name", "")) if m._end != null else ""
+	for s in m._data["stations"]:
+		if str(s["name"]) == cur_start or str(s["name"]) == cur_end:
+			continue
+		var nv: Array = MapData_ref().view_norm_at_lonlat(m._view, float(s["lat"]), float(s["lon"]))
+		if float(nv[0]) > 0.05 and float(nv[0]) < 0.95 and float(nv[1]) > 0.05 and float(nv[1]) < 0.95:
+			target = s
+			break
+	if target == null and not m._data["stations"].is_empty():
+		target = m._data["stations"][0]
+	if target != null:
+		var nv2: Array = MapData_ref().view_norm_at_lonlat(m._view, float(target["lat"]), float(target["lon"]))
+		var pos: Vector2 = m._map_rect.position + Vector2(float(nv2[0]), float(nv2[1])) * m._map_rect.size
+		print("[proof] map destination click at %s for station '%s' (pick='%s')" % [str(pos), str(target["name"]), str(m._pick)])
+		await _click_at(pos)
+		await _frames(3)
+	await _save(dir, "52_map_destination.png")
+	var pl2 = m._preview.get("plan", {})
+	print("[proof] map destination: start='%s' end='%s' pick='%s' preview=%s len=%.0f m stations=%s can_drive=%s menu start='%s' heading='%s'" % [m._display_name(m._start, ""), m._display_name(m._end, ""), str(m._pick), str(m._preview.get("state", "")), float(pl2.get("length_m", 0.0)), str(pl2.get("stations", [])), str(pl2.get("can_drive", false)), str(menu._map_start_name), str(menu._map_heading_name)])
+	print("[proof] done")
+	get_tree().quit(0)
+
+
+func _display_start_name(m) -> String:
+	if m._start == null:
+		return ""
+	return str(m._start.get("name", ""))
+
+
+func MapData_ref():
+	return preload("res://ui/ow_map_data.gd")
 
 
 func _run_proof(dir: String) -> void:
