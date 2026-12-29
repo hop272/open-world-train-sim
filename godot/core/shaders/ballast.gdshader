@@ -13,6 +13,7 @@ uniform float repeats = 0.85;
 uniform float normal_strength = 1.0;
 uniform float roughen = 1.0;
 uniform float wetness = 0.0;
+uniform float snow = 0.0;
 uniform vec3 tint : source_color = vec3(1.0, 1.0, 1.0);
 
 varying vec3 wpos;
@@ -38,7 +39,9 @@ void fragment() {
 	vec3 wn = normalize(n + (t * nm.x + b * nm.y) * normal_strength);
 	NORMAL = normalize((VIEW_MATRIX * vec4(wn, 0.0)).xyz);
 	alb *= mix(1.0, 0.60, wetness * 0.8);
+	alb = mix(alb, vec3(0.80, 0.84, 0.90), snow * 0.85);
 	float rough = clamp(rgh.r * roughen, 0.06, 1.0);
+	rough = mix(rough, 0.80, snow * 0.8);
 	rough = mix(rough, 0.16, wetness * 0.45);
 	if (CAMERA_POSITION_WORLD.y < refl_plane_y && wpos.y < refl_plane_y) {
 		discard;

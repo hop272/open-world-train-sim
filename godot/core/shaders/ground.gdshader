@@ -18,6 +18,7 @@ uniform sampler2D refl_tex : filter_linear_mipmap, repeat_disable;
 
 uniform vec3 tint : source_color = vec3(0.98, 1.04, 0.92);
 uniform float wetness = 0.0;
+uniform float snow = 0.0;
 uniform float refl_strength = 0.0;
 uniform float refl_gain = 1.2;
 uniform mat4 refl_matrix;
@@ -84,6 +85,9 @@ void fragment() {
 	vec3 wn = normalize(n + mix(topN * vec3(0.7, 0.0, 0.7), (rockN - n) * 0.8, rockw));
 	NORMAL = normalize((VIEW_MATRIX * vec4(wn, 0.0)).xyz);
 
+	// settled snow on gentle ground
+	col = mix(col, vec3(0.82, 0.86, 0.92), snow * smoothstep(0.45, 0.85, n.y) * 0.88);
+	rough = mix(rough, 0.78, snow * smoothstep(0.45, 0.85, n.y));
 	// wet puddles on gentle ground
 	float pud = wetness * smoothstep(0.52, 0.30, (gR.b + sR.b) * 0.5) * smoothstep(0.965, 0.995, n.y) * (1.0 - rockw);
 	col *= mix(1.0, 0.58, wetness * 0.8 + pud * 0.4);

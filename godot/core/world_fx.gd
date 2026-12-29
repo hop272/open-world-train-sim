@@ -10,6 +10,7 @@ extends Node
 
 const WorldLook = preload("res://core/world_look.gd")
 const BLUR_SHADER := "res://core/shaders/motion_blur.gdshader"
+const SHARPEN_SHADER := "res://core/shaders/sharpen.gdshader"
 
 var main
 var world: Node3D
@@ -20,6 +21,13 @@ var quality := "Medium"
 var hour := 12.0
 var weather := "clear"
 var wetness := 0.0
+var snow_cover := 0.0
+var rain_intensity := 0.0
+var snow_intensity := 0.0
+var _wet_target := 0.0
+var _snow_target := 0.0
+var _rain_target := 0.0
+var _snow_intensity := 0.0
 
 var _frame := 0
 var _refl_toggle := false
@@ -35,8 +43,12 @@ var _blur_strength := 0.0
 var _exhaust: CPUParticles3D
 var _dust: Array = []
 var _rain: CPUParticles3D
+var _snow: CPUParticles3D
+var _sharpen_layer: CanvasLayer
+var _sharpen_mat: ShaderMaterial
+var sharpen_on := true
+var sharpen_amount := 0.35
 var _top_cached := 0.0
-var _wet_target := 0.0
 
 
 func setup(owner_node: Node, w: Node3D, sess, env_nodes: Dictionary, look_mats: Dictionary) -> void:
@@ -53,10 +65,35 @@ func setup(owner_node: Node, w: Node3D, sess, env_nodes: Dictionary, look_mats: 
 	wetness = _wet_target
 	_build_reflection()
 	_build_blur()
+	_build_sharpen()
 	_build_particles()
 	var q := "Medium"
 	if main != null and main.store != null:
 		q = str(main.store.settings.get("quality", "Medium"))
+		apply_options()
+	else:
+		set_quality(q)
+	if main != null and main.get("conditions") != null:
+		var cw = main.conditions.weather_state.duplicate(true)
+		if not cw.is_empty():
+			_apply_weather_state(cw, main.conditions.surface)
+			wetness = _wet_target
+			snow_cover = _snow_target
+			_apply_wetness(true)
+
+
+# Options: RCAS sharpening on/off and amount.
+func apply_options() -> void:
+	if main == null or main.store == null:
+		return
+	var s: Dictionary = main.store.settings
+	sharpen_on = bool(s.get("sharpen", true))
+	sharpen_amount = clampf(float(s.get("sharpen_amount", 0.35)), 0.0, 1.0)
+	if _sharpen_mat != null:
+		_sharpen_mat.set_shader_parameter("strength", sharpen_amount if sharpen_on else 0.0)
+	if _sharpen_layer != null:
+		_sharpen_layer.visible = sharpen_on and sharpen_amount > 0.001
+	var q := str(s.get("quality", "Medium"))
 	set_quality(q)
 
 
@@ -82,6 +119,23 @@ func _build_reflection() -> void:
 	_mcam.far = 3500.0
 	_mcam.current = true
 	_vp.add_child(_mcam)
+
+
+func _build_sharpen() -> void:
+	_sharpen_layer = CanvasLayer.new()
+	_sharpen_layer.name = "Sharpen"
+	_sharpen_layer.layer = 3
+	add_child(_sharpen_layer)
+	var rect := ColorRect.new()
+	rect.name = "SharpenRect"
+	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_sharpen_mat = ShaderMaterial.new()
+	_sharpen_mat.shader = load(SHARPEN_SHADER)
+	_sharpen_mat.set_shader_parameter("strength", 0.0)
+	rect.material = _sharpen_mat
+	_sharpen_layer.add_child(rect)
+	_sharpen_layer.visible = false
 
 
 func _build_blur() -> void:
@@ -186,6 +240,33 @@ func _build_particles() -> void:
 	_rain.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_rain.emitting = false
 	add_child(_rain)
+	# Snow: soft white flakes, only when the weather state has snow.
+	var smat := StandardMaterial3D.new()
+	smat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	smat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	smat.albedo_color = Color(0.96, 0.97, 1.0, 0.85)
+	smat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	smat.disable_receive_shadows = true
+	smat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	var sm := QuadMesh.new()
+	sm.size = Vector2(0.055, 0.055)
+	sm.material = smat
+	_snow = CPUParticles3D.new()
+	_snow.name = "Snow"
+	_snow.mesh = sm
+	_snow.amount = 700
+	_snow.lifetime = 5.5
+	_snow.local_coords = false
+	_snow.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	_snow.emission_box_extents = Vector3(18.0, 5.0, 18.0)
+	_snow.direction = Vector3(0.12, -1.0, 0.04)
+	_snow.spread = 22.0
+	_snow.gravity = Vector3(0.4, -1.6, 0.1)
+	_snow.initial_velocity_min = 0.8
+	_snow.initial_velocity_max = 1.8
+	_snow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_snow.emitting = false
+	add_child(_snow)
 
 
 # ------------------------------------------------------------------- quality --
@@ -207,18 +288,37 @@ func set_quality(q: String) -> void:
 		(f as ShaderMaterial).set_shader_parameter("backlight_strength", 0.0 if quality == "Low" else (0.62 if quality == "High" else 0.45))
 	if _rain != null:
 		_rain.amount = 900 if quality == "High" else (420 if quality == "Medium" else 160)
-		_rain.emitting = weather == "rain" and quality != "Low"
+		_rain.emitting = (weather == "rain" or _rain_target > 0.05) and quality != "Low"
+	if _snow != null:
+		_snow.emitting = _snow_intensity > 0.05
 	_apply_wetness(true)
 
 
 func _apply_wetness(force: bool = false) -> void:
 	var wv: float = wetness
+	var sv: float = snow_cover
 	for r in mats.get("wet", []):
 		var m: ShaderMaterial = r["mat"]
 		m.set_shader_parameter("wetness", clampf(wv * float(r["wet"]), 0.0, 1.0))
+		if m.shader != null and m.shader.code.find("uniform float snow") >= 0:
+			m.set_shader_parameter("snow", sv)
 	for r in [mats.get("rail", null)]:
 		if r != null:
 			(r as ShaderMaterial).set_shader_parameter("wetness", wv)
+
+
+func _apply_weather_state(w: Dictionary, surf = {}) -> void:
+	weather = str(w.get("kind", "Clear")).to_lower()
+	rain_intensity = clampf(float(w.get("rain_intensity", 0.0)), 0.0, 1.0)
+	snow_intensity = clampf(float(w.get("snow_intensity", 0.0)), 0.0, 1.0)
+	_snow_intensity = snow_intensity
+	_rain_target = rain_intensity
+	_wet_target = clampf(float(surf.get("wet", 0.0)), 0.0, 1.0) if surf is Dictionary else (rain_intensity if rain_intensity > 0.04 else 0.0)
+	_snow_target = clampf(float(surf.get("snow", w.get("snow_cover", 0.0))), 0.0, 1.0) if surf is Dictionary else clampf(float(w.get("snow_cover", 0.0)), 0.0, 1.0)
+	if _rain != null:
+		_rain.emitting = rain_intensity > 0.05 and quality != "Low"
+	if _snow != null:
+		_snow.emitting = snow_intensity > 0.05
 
 
 # ------------------------------------------------------------------- process --
@@ -229,14 +329,25 @@ func _process(delta: float) -> void:
 		return
 	_frame += 1
 	_update_layers(delta)
-	# Wetness eases toward the weather target.
+	# Time and weather: the conditions choice drives sky, sun, fog, exposure,
+	# HDRI, wetness and snow. Fall back to the session clock when absent.
+	if main != null and main.get("conditions") != null and not main.conditions.weather_state.is_empty():
+		var cond = main.conditions
+		hour = fposmod(float(cond.time.get("local_time", 0.0)), 24.0)
+		nodes["cur_hour"] = hour
+		_apply_weather_state(cond.weather_state, cond.surface)
+		WorldLook.apply_conditions(nodes, hour, cond.weather_state, cond.surface)
+	else:
+		hour = fposmod(float(session.clock_s) / 3600.0, 24.0)
+		nodes["cur_hour"] = hour
+		WorldLook.apply_time(nodes, hour)
+	# Wetness and snow ease toward the weather target.
 	if absf(wetness - _wet_target) > 0.001:
 		wetness = move_toward(wetness, _wet_target, delta * 0.45)
 		_apply_wetness()
-	# Time of day: sun, sky, fog, exposure and HDRI follow the session clock.
-	hour = fposmod(float(session.clock_s) / 3600.0, 24.0)
-	nodes["cur_hour"] = hour
-	WorldLook.apply_time(nodes, hour)
+	if absf(snow_cover - _snow_target) > 0.001:
+		snow_cover = move_toward(snow_cover, _snow_target, delta * 0.6)
+		_apply_wetness()
 	var cam: Camera3D = get_viewport().get_camera_3d()
 	_update_particles(delta, cam)
 	_update_blur(delta)
@@ -404,8 +515,9 @@ func _update_particles(_delta: float, cam: Camera3D) -> void:
 		else:
 			d.color = Color(0.56, 0.53, 0.48, 0.34 if kmh < 60.0 else 0.50)
 	if _rain != null:
-		var rain_on: bool = weather == "rain" and quality != "Low" and cam != null
+		var rain_on: bool = (weather == "rain" or _rain_target > 0.05) and quality != "Low" and cam != null
 		_rain.emitting = rain_on
+		_rain.amount = 900 if quality == "High" else (420 if quality == "Medium" else 160)
 		if cam != null:
 			var ct: Transform3D = cam.global_transform
 			var f: Vector3 = -ct.basis.z
@@ -414,3 +526,14 @@ func _update_particles(_delta: float, cam: Camera3D) -> void:
 				f = Vector3(0, 0, 1)
 			f = f.normalized()
 			_rain.global_position = ct.origin + f * 7.0 + Vector3(0.0, 8.5, 0.0)
+	if _snow != null:
+		_snow.emitting = _snow_intensity > 0.05 and quality != "Low" and cam != null
+		if _snow.emitting and cam != null:
+			_snow.amount = 1100 if quality == "High" else 700
+			var ct2: Transform3D = cam.global_transform
+			var f2: Vector3 = -ct2.basis.z
+			f2.y = 0.0
+			if f2.length() < 0.01:
+				f2 = Vector3(0, 0, 1)
+			f2 = f2.normalized()
+			_snow.global_position = ct2.origin + f2 * 6.0 + Vector3(0.0, 6.0, 0.0)

@@ -129,6 +129,13 @@ var _h := 720.0
 var _panel := Rect2()
 var _row_rects: Array = []
 var _button_rects: Array = []
+var _cond_rects: Array = []
+var _live_rects: Dictionary = {}
+const PAUSE_COND_ROWS := ["ow_time_mode", "ow_fixed_hour", "ow_start_hour", "ow_time_speed", "ow_weather_pick", "ow_wind_ms", "ow_visibility_m"]
+const PAUSE_COND_CAPTIONS := {
+	"ow_time_mode": "Mode", "ow_fixed_hour": "Fixed hour", "ow_start_hour": "Start hour",
+	"ow_time_speed": "Speed", "ow_weather_pick": "Weather", "ow_wind_ms": "Wind", "ow_visibility_m": "Visibility",
+}
 
 
 func _ready() -> void:
@@ -281,6 +288,21 @@ func handle_key(k: InputEventKey) -> bool:
 		KEY_BACKSPACE:
 			_trigger("restart")
 			return true
+		KEY_F7:
+			if _host != null and _host.has_method("_condition_key"):
+				_host._condition_key("F7")
+				_queue()
+			return true
+		KEY_F8:
+			if _host != null and _host.has_method("_condition_key"):
+				_host._condition_key("F8")
+				_queue()
+			return true
+		KEY_Y:
+			if _host != null and _host.has_method("_condition_key"):
+				_host._condition_key("Y")
+				_queue()
+			return true
 	return false
 
 
@@ -314,6 +336,8 @@ func _layout() -> void:
 		_h = 720.0
 	_row_rects.clear()
 	_button_rects.clear()
+	_cond_rects.clear()
+	_live_rects.clear()
 	if _mode == "menu":
 		var pw: float = minf(720.0, _w * 0.96)
 		var ph: float = minf(452.0, _h * 0.94)
@@ -322,6 +346,28 @@ func _layout() -> void:
 		var y: float = _panel.position.y + 34.0
 		for i in range(ROW_LABELS.size()):
 			_row_rects.append(Rect2(x, y + float(i) * 33.0, 300.0 - 16.0, 33.0))
+		var col_x: float = _panel.position.x + 300.0
+		var rx: float = col_x + 8.0
+		var rw: float = _panel.end.x - rx - 8.0
+		var cy: float = _panel.position.y + 34.0
+		var row_i := 0
+		for key in PAUSE_COND_ROWS:
+			if row_i == 0:
+				cy += 28.0
+			elif row_i == 4:
+				cy += 88.0
+			else:
+				cy += 24.0
+			var plus := Rect2(rx + rw - 20.0, cy + 2.0, 20.0, 20.0)
+			var val := Rect2(plus.position.x - 3.0 - 92.0, cy + 2.0, 92.0, 20.0)
+			var minus := Rect2(val.position.x - 3.0 - 20.0, cy + 2.0, 20.0, 20.0)
+			_cond_rects.append({"key": key, "minus": minus, "value": val, "plus": plus, "y": cy})
+			row_i += 1
+		_live_rects["time"] = Rect2(rx + rw - 92.0, cy + 0.0, 0.0, 0.0)
+		# Time live button sits under the 4 time rows (after 4th row at cy).
+		var time_btn := Rect2(rx + rw - 92.0, _cond_rects[3]["y"] + 25.0, 92.0, 20.0)
+		_live_rects["time"] = time_btn
+		_live_rects["weather"] = Rect2(rx + rw - 108.0, _cond_rects[6]["y"] + 25.0, 108.0, 20.0)
 	elif _mode == "help":
 		var pw2: float = minf(920.0, _w * 0.96)
 		var ph2: float = minf(664.0, _h * 0.94)
@@ -343,6 +389,14 @@ func _hit(pos: Vector2) -> String:
 		for i in range(_row_rects.size()):
 			if (_row_rects[i] as Rect2).has_point(pos):
 				return "row:%s" % str(ROW_LABELS[i][0])
+		for cr in _cond_rects:
+			if (cr["minus"] as Rect2).has_point(pos):
+				return "cond:%s:-1" % str(cr["key"])
+			if (cr["plus"] as Rect2).has_point(pos) or (cr["value"] as Rect2).has_point(pos):
+				return "cond:%s:1" % str(cr["key"])
+		for lk in _live_rects.keys():
+			if (_live_rects[lk] as Rect2).has_point(pos):
+				return "live:" + str(lk)
 	elif _mode == "help":
 		for b in _button_rects:
 			if (b["rect"] as Rect2).has_point(pos):
@@ -379,6 +433,15 @@ func _on_gui_input(event: InputEvent) -> void:
 		var id2 := _hit(mb.position)
 		if id2.begins_with("row:"):
 			_trigger(id2.substr(4))
+		elif id2.begins_with("cond:"):
+			var parts := id2.substr(5).split(":")
+			if parts.size() == 2 and _host != null and _host.has_method("_condition_step"):
+				_host._condition_step(str(parts[0]), int(parts[1]))
+				_queue()
+		elif id2.begins_with("live:"):
+			if _host != null and _host.has_method("_condition_step"):
+				_host._condition_step("live", 0 if id2.substr(5) == "time" else 1)
+				_queue()
 		elif id2.begins_with("btn:"):
 			var bid := id2.substr(4)
 			if bid == "close":
@@ -435,22 +498,37 @@ func _draw_pause(fr: Font, fb: Font) -> void:
 	var ny: float = _panel.position.y + 34.0 + float(ROW_LABELS.size()) * 33.0 + 6.0
 	if _notice != "":
 		_root.draw_multiline_string(fr, Vector2(_panel.position.x + 8.0, ny + fr.get_ascent(11.0)), _notice, HORIZONTAL_ALIGNMENT_CENTER, 284.0, 11, -1, DIM)
-	# Right column: reserved for Open World Time and Weather (next job).
+	# Right column: working Open World Time and Weather controls.
 	var col_x: float = _panel.position.x + 300.0
 	_root.draw_line(Vector2(col_x, _panel.position.y + 34.0), Vector2(col_x, _panel.end.y), LINE, 1.0)
 	var rx: float = col_x + 8.0
 	var rw: float = _panel.end.x - rx - 8.0
-	var y: float = _panel.position.y + 34.0
-	y = _section(fr, fb, rx, rw, y, "Open World - Time", "Time controls will be added here.")
-	y = _section(fr, fb, rx, rw, y, "Open World - Weather", "Weather controls will be added here.")
-	_text(fr, rx, y + 6.0, "Live returns to real time and the real weather report. Changes save at once.", 10.5, DIM, rw)
-
-
-func _section(fr: Font, fb: Font, x: float, w: float, y: float, title: String, placeholder: String) -> float:
-	_text(fb, x, y + 4.0, title, 12.0, WHITE)
-	_root.draw_line(Vector2(x, y + 22.0), Vector2(x + w, y + 22.0), LINE, 1.0)
-	_text(fr, x, y + 28.0, placeholder, 11.0, DIM, w)
-	return y + 28.0 + 26.0
+	var ty: float = _panel.position.y + 34.0
+	_text(fb, rx, ty + 5.0, "Open World time", 12.0, WHITE)
+	_root.draw_line(Vector2(rx, ty + 23.0), Vector2(rx + rw, ty + 23.0), LINE, 1.0)
+	var wy: float = _panel.position.y + 198.0
+	_text(fb, rx, wy, "Open World weather", 12.0, WHITE)
+	_root.draw_line(Vector2(rx, wy + 18.0), Vector2(rx + rw, wy + 18.0), LINE, 1.0)
+	for cr in _cond_rects:
+		var key := str(cr["key"])
+		var cy := float(cr["y"])
+		_text(fr, rx, cy + (20.0 - fr.get_height(10.5)) * 0.5, str(PAUSE_COND_CAPTIONS.get(key, key)), 10.5, WHITE, 140.0)
+		for which in ["minus", "plus"]:
+			var br: Rect2 = cr[which]
+			var hid := "cond:%s:%s" % [key, "-1" if which == "minus" else "1"]
+			_draw_button(fr, br, "-" if which == "minus" else "+", _hover == hid)
+		var vr: Rect2 = cr["value"]
+		var vt := ""
+		if _host != null and _host.has_method("_option_value"):
+			vt = str(_host._option_value(key))
+		_text(fr, vr.position.x, vr.position.y + (vr.size.y - fr.get_height(10.5)) * 0.5, vt, 10.5, WHITE, vr.size.x, HORIZONTAL_ALIGNMENT_CENTER)
+	var tbtn: Rect2 = _live_rects["time"]
+	_draw_button(fr, tbtn, "Use live time", _hover == "live:time")
+	_text(fr, rx, tbtn.end.y + 3.0, str(_host._option_time_now_text()) if _host != null and _host.has_method("_option_time_now_text") else "", 9.5, DIM, rw)
+	var wbtn: Rect2 = _live_rects["weather"]
+	_draw_button(fr, wbtn, "Use live weather", _hover == "live:weather")
+	_text(fr, rx, wbtn.end.y + 3.0, str(_host._option_weather_now_text()) if _host != null and _host.has_method("_option_weather_now_text") else "", 9.5, DIM, rw)
+	_text(fr, rx, _panel.end.y - 24.0, "F7/F8: time -/+ 30 min.  Y: next weather.  Changes save at once.", 9.5, DIM, rw)
 
 
 func _draw_help(fr: Font, fb: Font) -> void:

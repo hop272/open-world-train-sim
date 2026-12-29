@@ -356,7 +356,7 @@ static func _sun_dir(hour: float) -> Vector3:
 	return Vector3(cos(el) * sin(az), sin(el), -cos(el) * cos(az)).normalized()
 
 
-static func state(hour: float) -> Dictionary:
+static func state(hour: float, weather = null) -> Dictionary:
 	hour = fposmod(hour, 24.0)
 	var d: Vector3 = _sun_dir(hour)
 	var s: float = clampf(d.y, -1.0, 1.0)
@@ -368,15 +368,67 @@ static func state(hour: float) -> Dictionary:
 	var fog_col: Color = hor.lerp(zen, 0.30)
 	var morning: float = exp(-pow((hour - 7.0) / 1.6, 2.0)) + 0.55 * exp(-pow((hour - 19.0) / 1.8, 2.0))
 	var fog_density: float = 0.00022 + 0.00055 * morning + 0.0002 * (1.0 - day)
+	var ambient_col: Color = (hor.lerp(zen, 0.25) as Color).lerp(Color(0.60, 0.64, 0.70), 0.55)
+	var ambient_energy: float = lerpf(0.35, 1.05, day)
+	var fill_energy: float = lerpf(0.10, 0.28, day)
+	var exposure: float = lerpf(1.45, 0.92, day)
+	var cloud_cover := 0.40
+	if weather is Dictionary and not (weather as Dictionary).is_empty():
+		var w: Dictionary = weather
+		var cloud: float = clampf(float(w.get("cloud", 0.0)), 0.0, 1.0)
+		var overcast: float = pow(cloud, 1.2)
+		var rain: float = clampf(float(w.get("rain_intensity", 0.0)), 0.0, 1.0)
+		var snow: float = clampf(float(w.get("snow_intensity", 0.0)), 0.0, 1.0)
+		var fog: float = clampf(float(w.get("fog", 0.0)), 0.0, 1.0)
+		var storm: float = 1.0 if str(w.get("kind", "")) == "Thunder" else 0.0
+		var light: float = clampf(1.0 - 0.82 * pow(cloud, 1.5), 0.04, 1.0)
+		light *= 1.0 - 0.30 * rain
+		light *= 1.0 - 0.25 * storm
+		light *= 1.0 - 0.55 * fog
+		light = maxf(light, 0.025)
+		var day_sky_scale: float = 0.12 + 0.88 * day
+		var over_zen: Color = Color(0.30, 0.34, 0.42) * (day_sky_scale * 0.78)
+		var over_hor: Color = Color(0.54, 0.59, 0.66) * (day_sky_scale * 0.78)
+		var rain_zen: Color = Color(0.16, 0.19, 0.25) * (day_sky_scale * 0.82)
+		var rain_hor: Color = Color(0.32, 0.36, 0.43) * (day_sky_scale * 0.70)
+		var fog_zen: Color = Color(0.52, 0.55, 0.59) * day_sky_scale
+		var fog_hor: Color = Color(0.68, 0.71, 0.75) * day_sky_scale
+		var snow_zen: Color = Color(0.46, 0.51, 0.60) * day_sky_scale
+		var snow_hor: Color = Color(0.72, 0.77, 0.85) * day_sky_scale
+		zen = zen.lerp(over_zen, overcast * 0.88)
+		hor = hor.lerp(over_hor, overcast * 0.82)
+		hor = hor.lerp(rain_hor, rain * 0.78 + storm * 0.25)
+		zen = zen.lerp(rain_zen, rain * 0.8 + storm * 0.25)
+		hor = hor.lerp(fog_hor, fog * 0.9)
+		zen = zen.lerp(fog_zen, fog * 0.9)
+		hor = hor.lerp(snow_hor, snow * 0.55)
+		zen = zen.lerp(snow_zen, snow * 0.5)
+		var grey := Color(0.60, 0.69, 0.83)
+		var cloud_tint: float = clampf(overcast * 0.62 + rain * 0.22 + fog * 0.35 + snow * 0.35, 0.0, 0.9)
+		sun_col = sun_col.lerp(grey, cloud_tint)
+		sun_energy *= light
+		var vis: float = clampf(float(w.get("visibility_m", 24000.0)), 40.0, 40000.0)
+		var vis_density: float = 1.75 / vis
+		fog_density = maxf(fog_density, vis_density) * (1.0 + 0.25 * rain + 0.15 * snow)
+		fog_col = hor.lerp(Color(0.82, 0.85, 0.88) * maxf(day_sky_scale, 0.13), fog * 0.55 + snow * 0.25)
+		ambient_col = ambient_col.lerp(hor, 0.45)
+		ambient_energy *= (0.35 + 0.65 * light)
+		fill_energy *= light
+		exposure += -(0.55 * pow(cloud, 1.5) + 0.35 * rain + 0.20 * fog)
+		cloud_cover = clampf(cloud, 0.0, 1.0)
+	var sun_vis: float = smoothstep(-0.10, 0.02, s)
+	if weather is Dictionary and not (weather as Dictionary).is_empty():
+		var w2: Dictionary = weather
+		sun_vis *= clampf(1.0 - 0.85 * float(w2.get("cloud", 0.0)) - 0.9 * float(w2.get("fog", 0.0)), 0.0, 1.0)
 	return {
 		"hour": hour, "dir": d, "height": s, "day": day,
 		"sun_col": sun_col, "sun_energy": sun_energy,
 		"zenith": zen, "horizon": hor, "fog_col": fog_col,
 		"fog_density": fog_density, "morning": morning,
-		"ambient_col": (hor.lerp(zen, 0.25) as Color).lerp(Color(0.60, 0.64, 0.70), 0.55), "ambient_energy": lerpf(0.35, 1.05, day),
-		"fill_col": Color(0.80, 0.86, 1.0), "fill_energy": lerpf(0.10, 0.28, day),
-		"exposure": lerpf(1.45, 0.92, day), "bg_energy": lerpf(1.0, 1.0, day),
-		"cloud_cover": 0.40, "sun_visible": smoothstep(-0.10, 0.02, s),
+		"ambient_col": ambient_col, "ambient_energy": ambient_energy,
+		"fill_col": Color(0.80, 0.86, 1.0), "fill_energy": fill_energy,
+		"exposure": exposure, "bg_energy": 1.0,
+		"cloud_cover": cloud_cover, "sun_visible": sun_vis,
 	}
 
 
@@ -397,8 +449,8 @@ static func _cloud_noise() -> PackedByteArray:
 	return raw
 
 
-static func _make_hdri(hour: float, w: int, h: int) -> ImageTexture:
-	var st: Dictionary = state(hour)
+static func _make_hdri(hour: float, w: int, h: int, weather = null) -> ImageTexture:
+	var st: Dictionary = state(hour, weather)
 	var sun_dir: Vector3 = st["dir"]
 	var zen: Color = st["zenith"]
 	var hor: Color = st["horizon"]
@@ -467,17 +519,21 @@ static func _make_hdri(hour: float, w: int, h: int) -> ImageTexture:
 	return tex
 
 
-static func hdri(hour: float, w: int, h: int) -> ImageTexture:
+static func hdri(hour: float, w: int, h: int, weather = null) -> ImageTexture:
 	var bucket: float = round(hour * 4.0) / 4.0
-	var key: String = "%s_%d_%d" % [str(bucket), w, h]
+	var wsig := ""
+	if weather is Dictionary and not (weather as Dictionary).is_empty():
+		var ww: Dictionary = weather
+		wsig = "_%d_%d_%d_%d" % [int(round(float(ww.get("cloud", 0.0)) * 5.0)), int(round(float(ww.get("rain_intensity", 0.0)) * 4.0)), int(round(float(ww.get("snow_intensity", 0.0)) * 4.0)), int(round(float(ww.get("fog", 0.0)) * 4.0))]
+	var key: String = "%s_%d_%d%s" % [str(bucket), w, h, wsig]
 	if _hdri_cache.has(key):
 		return _hdri_cache[key]
-	if _hdri_cache.size() > 24:
+	if _hdri_cache.size() > 32:
 		for k in _hdri_cache.keys():
 			if str(k) != "_clouds":
 				_hdri_cache.erase(k)
 				break
-	var tex: ImageTexture = _make_hdri(bucket, w, h)
+	var tex: ImageTexture = _make_hdri(bucket, w, h, weather)
 	_hdri_cache[key] = tex
 	return tex
 
@@ -616,11 +672,20 @@ static func install(parent: Node3D, hour: float = 12.0) -> Dictionary:
 	return nodes
 
 
+# Apply the resolved time and weather state every frame (sky, sun, fog, light).
+static func apply_conditions(nodes: Dictionary, hour: float, weather: Dictionary, _surface: Dictionary = {}) -> void:
+	if nodes.is_empty():
+		return
+	nodes["weather"] = weather
+	apply_time(nodes, hour)
+
+
 static func apply_time(nodes: Dictionary, hour: float, force: bool = false) -> void:
 	if nodes.is_empty():
 		return
 	nodes["cur_hour"] = hour
-	var st: Dictionary = state(hour)
+	var weather = nodes.get("weather", null)
+	var st: Dictionary = state(hour, weather)
 	var sun: DirectionalLight3D = nodes.get("sun", null)
 	var fill: DirectionalLight3D = nodes.get("fill", null)
 	var we: WorldEnvironment = nodes.get("env", null)
@@ -650,10 +715,15 @@ static func apply_time(nodes: Dictionary, hour: float, force: bool = false) -> v
 		env.background_energy_multiplier = st["bg_energy"]
 	if skymat != null:
 		var bucket: float = round(fposmod(hour, 24.0) * 4.0) / 4.0
-		if force or absf(float(nodes.get("hour", -999.0)) - bucket) > 0.001:
+		var wsig := ""
+		if weather is Dictionary and not (weather as Dictionary).is_empty():
+			var ww: Dictionary = weather
+			wsig = "_%d_%d_%d_%d" % [int(round(float(ww.get("cloud", 0.0)) * 5.0)), int(round(float(ww.get("rain_intensity", 0.0)) * 4.0)), int(round(float(ww.get("snow_intensity", 0.0)) * 4.0)), int(round(float(ww.get("fog", 0.0)) * 4.0))]
+		if force or absf(float(nodes.get("hour", -999.0)) - bucket) > 0.001 or str(nodes.get("wsig", "")) != wsig:
 			var hs: Vector2i = nodes.get("hdri_size", Vector2i(256, 128))
-			skymat.panorama = hdri(fposmod(hour, 24.0), hs.x, hs.y)
+			skymat.panorama = hdri(fposmod(hour, 24.0), hs.x, hs.y, weather)
 			nodes["hour"] = bucket
+			nodes["wsig"] = wsig
 
 
 # --------------------------------------------------------------- quality -----

@@ -70,7 +70,8 @@ var _points: Array = []
 var _route_points := {}
 var _train_idx := 1
 var _point_idx := 0
-var _time_h := 12
+const OwConditions = preload("res://core/ow_conditions.gd")
+var _time_h := 12.0
 var _weather_i := 0
 var _open_field := ""
 var _focused := ""
@@ -85,6 +86,15 @@ var _options_open := false
 var _opt_row := 0
 var _opt_hover := ""
 var _opt_rect := Rect2()
+var _browser_open := false
+var _browser_path := ""
+var _browser_entries: Array = []
+var _browser_sel := 0
+var _browser_scroll := 0
+var _browser_message := ""
+var _folder_status := ""
+var _os_status := "OS maps data: not downloaded (download hook comes in a later job)."
+var _nwr_status := "Hook for a later job: NWR Track Model zip import is not in this build yet."
 # layout cache
 var _fields := {}
 var _buttons: Array = []
@@ -149,7 +159,9 @@ func setup(core_obj, points: Array, route_points: Dictionary = {}, store_obj = n
 				if want_start != "" and str(_points[i].get("id", "")) == want_start:
 					_point_idx = i
 					break
-		_time_h = int(round(float(_store.settings.get("time_of_day", 12.0)))) % 24
+		_time_h = fposmod(float(_store.settings.get("time_of_day", 12.0)), 24.0)
+		if str(_store.settings.get("ow_time_mode", "Live")) == "Fixed":
+			_time_h = fposmod(float(_store.settings.get("ow_fixed_hour", _time_h)), 24.0)
 		var wl := str(_store.settings.get("weather", "Clear")).strip_edges().to_lower()
 		var wv := "Clear"
 		if wl == "rain" or wl == "overcast, rain" or wl == "overcast" or wl == "cloudy":
@@ -166,6 +178,8 @@ func setup(core_obj, points: Array, route_points: Dictionary = {}, store_obj = n
 	_focused = ""
 	_status = ""
 	_options_open = false
+	_scan_openrails_folder()
+	sync_from_store()
 	queue_redraw()
 
 
@@ -177,9 +191,62 @@ func _remember() -> void:
 	_store.settings["selected_route"] = _point_idx
 	_store.settings["selected_activity"] = 0
 	_store.settings["selected_start"] = str(get_selected_point().get("id", ""))
-	_store.settings["time_of_day"] = float(_time_h)
+	_store.settings["time_of_day"] = fposmod(float(_time_h), 24.0)
 	_store.settings["weather"] = WEATHER_KEYS[_weather_i]
 	_store.save_settings()
+
+
+# Read Time and Weather back from settings (F7/F8/Y, Open World controls).
+func sync_from_store() -> void:
+	if _store == null:
+		return
+	var s: Dictionary = _store.settings
+	if str(s.get("ow_time_mode", "Live")) == "Fixed":
+		_time_h = fposmod(float(s.get("ow_fixed_hour", 12.0)), 24.0)
+	else:
+		_time_h = fposmod(float(s.get("time_of_day", 12.0)), 24.0)
+	var wl := str(s.get("weather", "Clear")).strip_edges().to_lower()
+	var wv := "Clear"
+	if wl == "rain" or wl == "overcast, rain" or wl == "overcast" or wl == "cloudy":
+		wv = "Rain"
+	elif wl == "fog":
+		wv = "Fog"
+	elif wl == "snow":
+		wv = "Snow"
+	var wi: int = WEATHER_KEYS.find(wv)
+	_weather_i = wi if wi >= 0 else 0
+	if _store != null:
+		var folder := str(s.get("openrails_folder", "")).strip_edges()
+		if _folder_status == "":
+			_folder_status = "Folder: not set" if folder == "" else "Folder: %s" % folder
+	queue_redraw()
+
+
+func _step_menu_time(delta: float) -> void:
+	if _store == null:
+		return
+	_time_h = fposmod(float(_time_h) + delta * 0.5, 24.0)
+	OwConditions.set_menu_time(_store, _time_h)
+	_store.settings["weather"] = WEATHER_KEYS[_weather_i]
+	_store.save_settings()
+	open_field_close()
+	options_changed.emit()
+	queue_redraw()
+
+
+func _step_menu_weather(delta: int) -> void:
+	if _store == null:
+		return
+	_weather_i = posmod(_weather_i + delta, WEATHER_KEYS.size())
+	OwConditions.set_menu_weather(_store, WEATHER_KEYS[_weather_i])
+	_store.save_settings()
+	open_field_close()
+	options_changed.emit()
+	queue_redraw()
+
+
+func open_field_close() -> void:
+	_open_field = ""
 
 
 func _subtext() -> String:
@@ -279,7 +346,7 @@ func _choices(field: String) -> Array:
 
 func _field_label(field: String) -> String:
 	if field == "time":
-		return "%02d:00" % _time_h
+		return OwConditions.format_time_of_day(float(_time_h))
 	if field == "weather":
 		return WEATHERS[_weather_i]
 	var items := _choices(field)
@@ -437,24 +504,42 @@ const OPT_QUALITIES := ["Low", "Medium", "High"]
 const OPT_CAMERAS := ["Chase", "Cab", "Side"]
 const OPT_ROWS := [
 	{"key": "quality", "caption": "Graphics quality"},
+	{"key": "fsr", "caption": "FSR upscaling"},
+	{"key": "sharpen", "caption": "RCAS sharpening"},
+	{"key": "sharpen_amount", "caption": "Sharpen strength"},
 	{"key": "master_volume", "caption": "Sound volume"},
-	{"key": "camera_mode", "caption": "Camera view"},
-	{"key": "show_fps", "caption": "FPS counter"},
 	{"key": "mouse_sensitivity", "caption": "Mouse sensitivity"},
+	{"key": "speed_unit", "caption": "Speed units"},
 	{"key": "enforce_speed_limit", "caption": "Speed limit assist"},
+	{"key": "aws_enabled", "caption": "AWS signal warning"},
+	{"key": "time_of_day", "caption": "Time of day"},
+	{"key": "weather", "caption": "Weather"},
+	{"key": "use_osm_openworld", "caption": "Use OSM in Open World"},
+	{"key": "ow_time_mode", "caption": "Time (Live / Fixed / Running)", "right": true},
+	{"key": "ow_fixed_hour", "caption": "Fixed hour (24 hour clock)", "right": true},
+	{"key": "ow_start_hour", "caption": "Running start hour", "right": true},
+	{"key": "ow_time_speed", "caption": "Running speed", "right": true},
+	{"key": "ow_weather_pick", "caption": "Weather (Live or preset)", "right": true},
+	{"key": "ow_wind_ms", "caption": "Wind", "right": true},
+	{"key": "ow_visibility_m", "caption": "Visibility", "right": true},
 ]
+const OPT_LEFT_COUNT := 12
+const OPT_OW_PRESETS := ["Live", "clear", "partly cloudy", "overcast", "rain", "heavy rain", "snow", "fog", "thunder"]
 
 
 func open_options() -> void:
 	_options_open = true
 	_opt_row = 0
+	_opt_hover = ""
 	_open_field = ""
 	_help_open = false
+	_browser_open = false
 	queue_redraw()
 
 
 func close_options() -> void:
 	_options_open = false
+	_browser_open = false
 	queue_redraw()
 
 
@@ -465,17 +550,71 @@ func _opt_value(key: String) -> String:
 	match key:
 		"quality":
 			return str(s.get("quality", "Medium"))
+		"fsr":
+			return "On" if bool(s.get("fsr", true)) else "Off"
+		"sharpen":
+			return "On" if bool(s.get("sharpen", true)) else "Off"
+		"sharpen_amount":
+			return "%.2f" % float(s.get("sharpen_amount", 0.35))
 		"master_volume":
 			return "%d %%" % int(round(float(s.get("master_volume", 0.8)) * 100.0))
-		"camera_mode":
-			return str(s.get("camera_mode", "Chase"))
-		"show_fps":
-			return "On" if bool(s.get("show_fps", false)) else "Off"
 		"mouse_sensitivity":
 			return "%.2fx" % float(s.get("mouse_sensitivity", 1.0))
+		"speed_unit":
+			return "km/h" if str(s.get("speed_unit", "Kmh")) == "Kmh" else "mph"
 		"enforce_speed_limit":
 			return "On" if bool(s.get("enforce_speed_limit", true)) else "Off"
+		"aws_enabled":
+			return "On" if bool(s.get("aws_enabled", false)) else "Off"
+		"time_of_day":
+			return OwConditions.format_time_of_day(float(s.get("time_of_day", 12.0)))
+		"weather":
+			var wl: String = str(s.get("weather", "Clear"))
+			return str({"Clear": "Clear", "Rain": "Overcast, rain", "Fog": "Fog", "Snow": "Snow"}.get(wl, wl))
+		"use_osm_openworld":
+			return "On" if bool(s.get("use_osm_openworld", true)) else "Off (NWR + OS + DEM only)"
+		"ow_time_mode":
+			return OwConditions.time_choice_label(s)
+		"ow_fixed_hour":
+			return OwConditions.format_time_of_day(float(s.get("ow_fixed_hour", 14.0)))
+		"ow_start_hour":
+			return OwConditions.format_time_of_day(float(s.get("ow_start_hour", 8.0)))
+		"ow_time_speed":
+			return OwConditions.format_clock_speed(float(s.get("ow_time_speed", 1.0)))
+		"ow_weather_pick":
+			return OwConditions.weather_choice_label(s)
+		"ow_wind_ms":
+			return "%.0f m/s" % float(s.get("ow_wind_ms", 2.0))
+		"ow_visibility_m":
+			return OwConditions.format_visibility(float(s.get("ow_visibility_m", 24000.0)))
 	return ""
+
+
+func _ow_time_now_text() -> String:
+	if _store == null:
+		return ""
+	var s: Dictionary = _store.settings
+	var mode := str(s.get("ow_time_mode", "Live"))
+	if mode == "Live":
+		return "Live real time - now %s" % OwConditions.format_time_of_day(OwConditions.now_unix() / 3600.0)
+	var pt := get_selected_point()
+	var lon: float = float(pt.get("lon", -3.9343)) if not pt.is_empty() else -3.9343
+	var rep := OwConditions.read_report_file(OwConditions.cache_path(_store.data_dir()))
+	var tz: int = int(rep.get("_utc_offset_s", 0)) if not rep.is_empty() else 0
+	var t: Dictionary = OwConditions.resolve_time(mode, float(s.get("ow_fixed_hour", 14.0)), float(s.get("ow_start_hour", 8.0)), float(s.get("ow_time_speed", 1.0)), 0.0, OwConditions.now_unix(), lon, tz)
+	return "%s - now %s" % [OwConditions.time_choice_label(s), OwConditions.format_time_of_day(float(t.get("local_time", 0.0)))]
+
+
+func _ow_weather_now_text() -> String:
+	if _store == null:
+		return ""
+	var s: Dictionary = _store.settings
+	if str(s.get("ow_weather_mode", "Live")) == "Preset":
+		return "Fixed weather: %s" % OwConditions.preset_label(str(s.get("ow_weather_preset", "clear")))
+	var rep := OwConditions.read_report_file(OwConditions.cache_path(_store.data_dir()))
+	if not rep.is_empty():
+		return "Open-Meteo cache (%s) at %.2f, %.2f" % [str(rep.get("_observation_time", "")), float(rep.get("_lat", 0.0)), float(rep.get("_lon", 0.0))]
+	return "Live weather: waiting for first report"
 
 
 func _opt_step(row: int, delta: int) -> void:
@@ -487,57 +626,312 @@ func _opt_step(row: int, delta: int) -> void:
 		"quality":
 			var i: int = OPT_QUALITIES.find(str(s.get("quality", "Medium")))
 			s["quality"] = OPT_QUALITIES[posmod((i if i >= 0 else 1) + delta, OPT_QUALITIES.size())]
+		"fsr":
+			s["fsr"] = not bool(s.get("fsr", true))
+		"sharpen":
+			s["sharpen"] = not bool(s.get("sharpen", true))
+		"sharpen_amount":
+			var sa: float = snappedf(float(s.get("sharpen_amount", 0.35)) + 0.05 * float(delta), 0.01)
+			s["sharpen_amount"] = clampf(sa, 0.0, 1.0)
 		"master_volume":
 			s["master_volume"] = clampf(snappedf(float(s.get("master_volume", 0.8)) + 0.05 * float(delta), 0.05), 0.0, 1.0)
-		"camera_mode":
-			var i2: int = OPT_CAMERAS.find(str(s.get("camera_mode", "Chase")))
-			s["camera_mode"] = OPT_CAMERAS[posmod((i2 if i2 >= 0 else 0) + delta, OPT_CAMERAS.size())]
-		"show_fps":
-			s["show_fps"] = not bool(s.get("show_fps", false))
 		"mouse_sensitivity":
 			s["mouse_sensitivity"] = clampf(snappedf(float(s.get("mouse_sensitivity", 1.0)) + 0.1 * float(delta), 0.01), 0.2, 4.0)
+		"speed_unit":
+			s["speed_unit"] = "Mph" if str(s.get("speed_unit", "Kmh")) == "Kmh" else "Kmh"
 		"enforce_speed_limit":
 			s["enforce_speed_limit"] = not bool(s.get("enforce_speed_limit", true))
+		"aws_enabled":
+			s["aws_enabled"] = not bool(s.get("aws_enabled", false))
+		"time_of_day":
+			var h: float = fposmod(float(s.get("time_of_day", 12.0)) + 0.5 * float(delta), 24.0)
+			OwConditions.set_menu_time(_store, h)
+			_time_h = h
+		"weather":
+			var wkeys := ["Clear", "Rain", "Fog", "Snow"]
+			var wi: int = wkeys.find(str(s.get("weather", "Clear")))
+			var wname: String = wkeys[posmod((wi if wi >= 0 else 0) + delta, 4)]
+			OwConditions.set_menu_weather(_store, wname)
+			_weather_i = posmod(_weather_i + delta, 4)
+		"use_osm_openworld":
+			s["use_osm_openworld"] = not bool(s.get("use_osm_openworld", true))
+		"ow_time_mode":
+			var modes := ["Live", "Fixed", "Running"]
+			var mi: int = modes.find(str(s.get("ow_time_mode", "Live")))
+			s["ow_time_mode"] = modes[posmod((mi if mi >= 0 else 0) + delta, 3)]
+			if str(s["ow_time_mode"]) == "Fixed":
+				s["time_of_day"] = float(s.get("ow_fixed_hour", 14.0))
+				_time_h = float(s["time_of_day"])
+		"ow_fixed_hour":
+			var fh: float = fposmod(float(s.get("ow_fixed_hour", 14.0)) + 0.5 * float(delta), 24.0)
+			s["ow_fixed_hour"] = fh
+			s["time_of_day"] = fh
+			s["ow_time_mode"] = "Fixed"
+			_time_h = fh
+		"ow_start_hour":
+			s["ow_start_hour"] = fposmod(float(s.get("ow_start_hour", 8.0)) + 0.5 * float(delta), 24.0)
+		"ow_time_speed":
+			var sp: Array = OwConditions.OW_CLOCK_SPEEDS
+			var si: int = 0
+			for k in range(sp.size()):
+				if absf(float(sp[k]) - float(s.get("ow_time_speed", 1.0))) < 0.01:
+					si = k
+					break
+			s["ow_time_speed"] = float(sp[posmod(si + delta, sp.size())])
+		"ow_weather_pick":
+			var cur := 0
+			if str(s.get("ow_weather_mode", "Live")) == "Preset":
+				var pi: int = OPT_OW_PRESETS.find(str(s.get("ow_weather_preset", "clear")).to_lower())
+				cur = pi if pi > 0 else 1
+			var ni: int = posmod(cur + delta, OPT_OW_PRESETS.size())
+			if ni == 0:
+				s["ow_weather_mode"] = "Live"
+			else:
+				var pn: String = OPT_OW_PRESETS[ni]
+				s["ow_weather_mode"] = "Preset"
+				s["ow_weather_preset"] = pn
+				var pst: Dictionary = OwConditions.preset(pn)
+				if not pst.is_empty():
+					s["ow_wind_ms"] = float(pst.get("wind_ms", 2.0))
+					s["ow_visibility_m"] = float(pst.get("visibility_m", 24000.0))
+				for wk in ["clear", "rain", "fog", "snow"]:
+					if pn == wk:
+						s["weather"] = wk.capitalize()
+						_weather_i = ["Clear", "Rain", "Fog", "Snow"].find(wk.capitalize())
+		"ow_wind_ms":
+			s["ow_weather_mode"] = "Preset"
+			s["ow_wind_ms"] = clampf(float(s.get("ow_wind_ms", 2.0)) + float(delta), 0.0, 40.0)
+		"ow_visibility_m":
+			s["ow_weather_mode"] = "Preset"
+			s["ow_visibility_m"] = clampf(float(s.get("ow_visibility_m", 24000.0)) + 500.0 * float(delta), 40.0, 40000.0)
 	_store.save_settings()
 	options_changed.emit()
+	sync_from_store()
 	_opt_row = row
 	queue_redraw()
-
-
 func _options_panel() -> Rect2:
-	return Rect2((_w - 640.0) * 0.5, (_h - 372.0) * 0.5, 640.0, 372.0)
+	var pw: float = minf(1220.0, _w - 24.0)
+	var ph: float = minf(664.0, _h - 20.0)
+	return Rect2((_w - pw) * 0.5, (_h - ph) * 0.5, pw, ph)
+
+
+# All Options rects: rows 0..11 left, rows 12..18 right, buttons, folder block.
+func _opt_geom() -> Dictionary:
+	var p := _options_panel()
+	var lx: float = p.position.x + 18.0
+	var top: float = p.position.y + 48.0
+	var lw := 520.0
+	var rx: float = lx + lw + 16.0
+	var rw: float = p.end.x - 18.0 - rx
+	var rows: Array = []
+	rows.resize(OPT_ROWS.size())
+	for i in range(OPT_LEFT_COUNT):
+		var y: float = top + float(i) * 30.0
+		var plus := Rect2(lx + lw - 24.0, y + 4.0, 22.0, 22.0)
+		var val := Rect2(plus.position.x - 4.0 - 150.0, y + 2.0, 150.0, 26.0)
+		var minus := Rect2(val.position.x - 4.0 - 22.0, y + 4.0, 22.0, 22.0)
+		rows[i] = {"minus": minus, "value": val, "plus": plus, "row": Rect2(lx, y, lw, 30.0), "y": y, "caption_x": lx + 6.0}
+	var lb: float = top + float(OPT_LEFT_COUNT) * 30.0 + 4.0
+	var btns := {}
+	btns["folder_browse"] = Rect2(lx + lw - 70.0 - 4.0 - 70.0, lb + 4.0, 70.0, 22.0)
+	btns["folder_reload"] = Rect2(lx + lw - 70.0, lb + 4.0, 70.0, 22.0)
+	btns["os_data"] = Rect2(lx + lw - 150.0, lb + 68.0, 150.0, 22.0)
+	var rt: float = top
+	for j in range(4):
+		var i2: int = OPT_LEFT_COUNT + j
+		var y2: float = rt + 26.0 + float(j) * 27.0
+		var plus2 := Rect2(rx + rw - 22.0, y2 + 3.0, 22.0, 22.0)
+		var val2 := Rect2(plus2.position.x - 4.0 - 136.0, y2 + 2.0, 136.0, 24.0)
+		var minus2 := Rect2(val2.position.x - 4.0 - 22.0, y2 + 3.0, 22.0, 22.0)
+		rows[i2] = {"minus": minus2, "value": val2, "plus": plus2, "row": Rect2(rx, y2, rw, 27.0), "y": y2, "caption_x": rx + 6.0}
+	var tafter: float = rt + 26.0 + 4.0 * 27.0
+	btns["time_live"] = Rect2(rx + rw - 116.0, tafter + 2.0, 116.0, 22.0)
+	var wt: float = tafter + 66.0
+	for j in range(3):
+		var i3: int = OPT_LEFT_COUNT + 4 + j
+		var y3: float = wt + 26.0 + float(j) * 27.0
+		var plus3 := Rect2(rx + rw - 22.0, y3 + 3.0, 22.0, 22.0)
+		var val3 := Rect2(plus3.position.x - 4.0 - 136.0, y3 + 2.0, 136.0, 24.0)
+		var minus3 := Rect2(val3.position.x - 4.0 - 22.0, y3 + 3.0, 22.0, 22.0)
+		rows[i3] = {"minus": minus3, "value": val3, "plus": plus3, "row": Rect2(rx, y3, rw, 27.0), "y": y3, "caption_x": rx + 6.0}
+	var wafter: float = wt + 26.0 + 3.0 * 27.0
+	btns["weather_live"] = Rect2(rx + rw - 140.0, wafter + 2.0, 140.0, 22.0)
+	var nwr_y: float = wafter + 118.0
+	btns["nwr_site"] = Rect2(rx + 6.0, nwr_y + 26.0, 104.0, 22.0)
+	btns["nwr_zip"] = Rect2(rx + 116.0, nwr_y + 26.0, 172.0, 22.0)
+	btns["back"] = Rect2(p.end.x - 18.0 - 88.0, p.end.y - 14.0 - 28.0, 88.0, 28.0)
+	return {"panel": p, "rows": rows, "buttons": btns, "lb": lb, "rt": rt, "tafter": tafter, "wt": wt, "wafter": wafter, "nwr_y": nwr_y, "lx": lx, "rx": rx, "lw": lw, "rw": rw, "top": top}
 
 
 func _opt_row_rects(row: int) -> Dictionary:
-	var p := _options_panel()
-	var lx: float = p.position.x + 16.0
-	var ly: float = p.position.y + 50.0
-	var lw: float = p.size.x - 32.0
-	var ry: float = ly + 3.0 + float(row) * 31.0
-	var rx1: float = lx + lw - 4.0
-	var plus := Rect2(rx1 - 22.0, ry + 4.0, 22.0, 22.0)
-	var val := Rect2(plus.position.x - 4.0 - 140.0, ry + 2.0, 140.0, 27.0)
-	var minus := Rect2(val.position.x - 4.0 - 22.0, ry + 4.0, 22.0, 22.0)
-	return {"minus": minus, "value": val, "plus": plus, "back": Rect2(p.end.x - 16.0 - 88.0, p.end.y - 16.0 - 26.0, 88.0, 26.0), "list": Rect2(lx, ly, lw, float(OPT_ROWS.size()) * 31.0 + 6.0)}
+	var g := _opt_geom()
+	return (g["rows"] as Array)[clampi(row, 0, OPT_ROWS.size() - 1)]
 
 
-# Returns "", "minus", "plus", "back", "row" or "panel" for a click at pos.
 func _opt_hit(pos: Vector2) -> Dictionary:
 	if not _options_open:
 		return {}
-	for i in range(OPT_ROWS.size()):
-		var rr := _opt_row_rects(i)
+	if _browser_open:
+		var bp := Rect2((_w - 760.0) * 0.5, (_h - 460.0) * 0.5, 760.0, 460.0)
+		if not bp.has_point(pos):
+			return {"kind": "panel"}
+		var list := Rect2(bp.position.x + 14.0, bp.position.y + 76.0, bp.size.x - 28.0, 300.0)
+		if list.has_point(pos):
+			var rowi: int = int((pos.y - list.position.y - 4.0) / 24.0) + _browser_scroll
+			if rowi >= 0 and rowi < _browser_entries.size():
+				return {"kind": "browser_row", "index": rowi}
+			return {"kind": "panel"}
+		var bb := {
+			"browser_up": Rect2(bp.end.x - 14.0 - 110.0 - 130.0 - 130.0 - 24.0, bp.end.y - 14.0 - 28.0, 110.0, 28.0),
+			"browser_use": Rect2(bp.end.x - 14.0 - 130.0 - 130.0, bp.end.y - 14.0 - 28.0, 130.0, 28.0),
+			"browser_cancel": Rect2(bp.end.x - 14.0 - 130.0, bp.end.y - 14.0 - 28.0, 130.0, 28.0),
+		}
+		for k in bb.keys():
+			if (bb[k] as Rect2).has_point(pos):
+				return {"kind": "button", "id": k}
+		return {"kind": "panel"}
+	var g := _opt_geom()
+	var rows: Array = g["rows"]
+	for i in range(rows.size()):
+		var rr: Dictionary = rows[i]
 		if (rr["minus"] as Rect2).has_point(pos):
 			return {"kind": "minus", "row": i}
 		if (rr["plus"] as Rect2).has_point(pos):
 			return {"kind": "plus", "row": i}
 		if (rr["value"] as Rect2).has_point(pos):
 			return {"kind": "plus", "row": i}
-	if (_opt_row_rects(0)["back"] as Rect2).has_point(pos):
-		return {"kind": "back"}
-	if _opt_row_rects(0)["list"] is Rect2 and (_opt_row_rects(0)["list"] as Rect2).has_point(pos):
-		return {"kind": "row"}
+		if i == 9 or i == 10:
+			if (rr["row"] as Rect2).has_point(pos):
+				return {"kind": "plus", "row": i}
+	var btns: Dictionary = g["buttons"]
+	for k in btns.keys():
+		if (btns[k] as Rect2).has_point(pos):
+			return {"kind": "button", "id": k}
 	return {"kind": "panel"}
+
+
+func _browser_load(path: String) -> void:
+	_browser_path = path
+	_browser_entries.clear()
+	_browser_sel = 0
+	_browser_scroll = 0
+	var d := DirAccess.open(path)
+	if d == null:
+		_browser_message = "Cannot open %s" % path
+		return
+	var parent := path.get_base_dir()
+	if parent != path and parent != "" and parent != ".":
+		_browser_entries.append({"name": "..", "path": parent, "dir": true})
+	var dirs: Array = []
+	for f in d.get_directories():
+		dirs.append(f)
+	dirs.sort()
+	for dd in dirs:
+		_browser_entries.append({"name": "%s/" % str(dd), "path": path.path_join(str(dd)), "dir": true})
+	_browser_message = "Click a folder to open it.  Up/Down: pick.  Enter/Use: use this folder.  Backspace: up.  Esc: cancel."
+
+
+func _browser_open_at() -> void:
+	if _store == null:
+		return
+	var start := str(_store.settings.get("openrails_folder", "")).strip_edges()
+	if start == "" or not DirAccess.dir_exists_absolute(start):
+		start = OS.get_environment("HOME")
+	if start == "":
+		start = "res://"
+	_browser_open = true
+	_browser_load(start)
+	queue_redraw()
+
+
+func _browser_enter(index: int) -> void:
+	if index < 0 or index >= _browser_entries.size():
+		return
+	var e: Dictionary = _browser_entries[index]
+	var p := str(e["path"])
+	if not DirAccess.dir_exists_absolute(p):
+		return
+	_browser_load(p)
+	queue_redraw()
+
+
+func _browser_use() -> void:
+	if _store != null and _browser_path != "":
+		_store.settings["openrails_folder"] = _browser_path
+		_store.save_settings()
+		_scan_openrails_folder()
+		print("[options] OpenRails folder set: %s; %s" % [_browser_path, _folder_status])
+		options_changed.emit()
+	_browser_open = false
+	queue_redraw()
+
+
+func _scan_openrails_folder() -> void:
+	if _store == null:
+		return
+	var folder := str(_store.settings.get("openrails_folder", "")).strip_edges()
+	if folder == "" or not DirAccess.dir_exists_absolute(folder):
+		_folder_status = "Folder: not set"
+		return
+	var d := DirAccess.open(folder)
+	var routes := 0
+	var trains := 0
+	if d != null:
+		for f in d.get_files():
+			if str(f).to_lower().ends_with(".trk"):
+				routes += 1
+		for dd in d.get_directories():
+			var sub := DirAccess.open(folder.path_join(str(dd)))
+			if sub != null:
+				for f in sub.get_files():
+					if str(f).to_lower().ends_with(".trk"):
+						routes += 1
+					if str(f).to_lower().ends_with(".eng") or str(f).to_lower().ends_with(".con"):
+						trains += 1
+	_folder_status = "Using folder: %s  (%d route(s), %d train(s) loaded)" % [folder, routes, trains]
+
+
+func _opt_button(id: String) -> void:
+	match id:
+		"back", "browser_cancel":
+			if _browser_open:
+				_browser_open = false
+			else:
+				close_options()
+		"browser_up":
+			var parent := _browser_path.get_base_dir()
+			if parent != "" and parent != _browser_path:
+				_browser_load(parent)
+		"browser_use":
+			_browser_use()
+		"folder_browse":
+			_browser_open_at()
+		"folder_reload":
+			_scan_openrails_folder()
+			print("[options] OpenRails folder reload: %s" % _folder_status)
+			options_changed.emit()
+		"os_data":
+			_os_status = "OS maps data: download hook for a later job (not downloaded)."
+			print("[options] %s" % _os_status)
+		"nwr_site":
+			_nwr_status = "Rail data site: hook for a later job (no browser opened)."
+			print("[options] %s" % _nwr_status)
+		"nwr_zip":
+			_nwr_status = "Hook for a later job: NWR Track Model zip import is not in this build yet."
+			print("[options] %s" % _nwr_status)
+		"time_live":
+			if _store != null:
+				_store.settings["ow_time_mode"] = "Live"
+				_store.save_settings()
+				options_changed.emit()
+				sync_from_store()
+		"weather_live":
+			if _store != null:
+				_store.settings["ow_weather_mode"] = "Live"
+				_store.save_settings()
+				options_changed.emit()
+				sync_from_store()
+	queue_redraw()
 
 
 func _hit(pos: Vector2) -> Dictionary:
@@ -602,8 +996,10 @@ func _gui_input(event: InputEvent) -> void:
 					_opt_step(int(oh2["row"]), -1)
 				"plus":
 					_opt_step(int(oh2["row"]), 1)
-				"back":
-					close_options()
+				"button":
+					_opt_button(str(oh2["id"]))
+				"browser_row":
+					_browser_enter(int(oh2["index"]))
 			accept_event()
 		return
 	if event is InputEventMouseMotion:
@@ -631,15 +1027,9 @@ func _gui_input(event: InputEvent) -> void:
 					else:
 						_open(f)
 				elif f == "time":
-					_time_h = (_time_h + 1) % 24
-					_open_field = ""
-					_remember()
-					queue_redraw()
+					_step_menu_time(1.0)
 				elif f == "weather":
-					_weather_i = (_weather_i + 1) % WEATHERS.size()
-					_open_field = ""
-					_remember()
-					queue_redraw()
+					_step_menu_weather(1)
 			"button":
 				_trigger(str(h["id"]))
 			"help":
@@ -682,6 +1072,24 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		return
 	var key: int = k.keycode
 	if _options_open:
+		if _browser_open:
+			match key:
+				KEY_UP:
+					_browser_sel = clampi(_browser_sel - 1, 0, maxi(0, _browser_entries.size() - 1))
+					_browser_scroll = clampi(_browser_scroll, maxi(0, _browser_sel - 11), _browser_sel)
+				KEY_DOWN:
+					_browser_sel = clampi(_browser_sel + 1, 0, maxi(0, _browser_entries.size() - 1))
+					if _browser_sel >= _browser_scroll + 12:
+						_browser_scroll = _browser_sel - 11
+				KEY_ENTER, KEY_KP_ENTER:
+					_browser_use()
+				KEY_BACKSPACE:
+					_opt_button("browser_up")
+				KEY_ESCAPE:
+					_browser_open = false
+			queue_redraw()
+			get_viewport().set_input_as_handled()
+			return
 		match key:
 			KEY_UP:
 				_opt_row = posmod(_opt_row - 1, OPT_ROWS.size())
@@ -693,6 +1101,12 @@ func _unhandled_key_input(event: InputEvent) -> void:
 				_opt_step(_opt_row, -1)
 			KEY_RIGHT, KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
 				_opt_step(_opt_row, 1)
+			KEY_F7:
+				_opt_step(9, -1)
+			KEY_F8:
+				_opt_step(9, 1)
+			KEY_Y:
+				_opt_step(10, 1)
 			KEY_ESCAPE, KEY_F2:
 				close_options()
 		get_viewport().set_input_as_handled()
@@ -742,17 +1156,22 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		KEY_F9:
 			_trigger("resume")
 			get_viewport().set_input_as_handled()
+		KEY_F7:
+			_step_menu_time(-1.0)
+			get_viewport().set_input_as_handled()
+		KEY_F8:
+			_step_menu_time(1.0)
+			get_viewport().set_input_as_handled()
+		KEY_Y:
+			_step_menu_weather(1)
+			get_viewport().set_input_as_handled()
 		KEY_SPACE:
 			if _focused != "" and COMBO_FIELDS.has(_focused):
 				_open(_focused)
 			elif _focused == "time":
-				_time_h = (_time_h + 1) % 24
-				_remember()
-				queue_redraw()
+				_step_menu_time(1.0)
 			elif _focused == "weather":
-				_weather_i = (_weather_i + 1) % WEATHERS.size()
-				_remember()
-				queue_redraw()
+				_step_menu_weather(1)
 
 
 # ------------------------------------------------------------- drawing ------
@@ -907,28 +1326,96 @@ func _draw() -> void:
 
 	# ---- Options dialog (F2 / Options...) ----
 	if _options_open:
-		draw_rect(Rect2(0, 0, _w, _h), Color(0, 0, 0, 0.25), true)
-		var p := _options_panel()
+		draw_rect(Rect2(0, 0, _w, _h), Color(0, 0, 0, 0.32), true)
+		var g := _opt_geom()
+		var p: Rect2 = g["panel"]
 		_draw_control(p, BG, BORDER)
-		_text(fb, p.position.x + 16.0, p.position.y + 12.0, "Options", 17.0, TEXT_MAIN)
-		var list: Rect2 = _opt_row_rects(0)["list"]
-		_draw_control(list, LIST_BG, FIELD_BORDER)
-		for i in range(OPT_ROWS.size()):
-			var rr := _opt_row_rects(i)
-			var ry: float = list.position.y + 3.0 + float(i) * 31.0
+		_text(fb, p.position.x + 18.0, p.position.y + 12.0, "Options", 17.0, TEXT_MAIN)
+		var rows: Array = g["rows"]
+		var btns: Dictionary = g["buttons"]
+		var lx: float = g["lx"]
+		var rx: float = g["rx"]
+		var lw: float = g["lw"]
+		var rw: float = g["rw"]
+		for i in range(rows.size()):
+			var rr: Dictionary = rows[i]
+			var row_r: Rect2 = rr["row"]
 			if i == _opt_row:
-				draw_rect(Rect2(list.position.x + 3.0, ry, list.size.x - 6.0, 31.0), Color(0.898, 0.945, 0.984), true)
-			_text(fr, list.position.x + 10.0, ry + (31.0 - fr.get_height(12.0)) * 0.5, str(OPT_ROWS[i]["caption"]), 12.0, TEXT_MAIN)
+				draw_rect(row_r, Color(0.898, 0.945, 0.984), true)
+			_text(fr, float(rr["caption_x"]), row_r.position.y + (row_r.size.y - fr.get_height(11.5)) * 0.5, str(OPT_ROWS[i]["caption"]), 11.5, TEXT_MAIN)
 			for which in ["minus", "plus"]:
 				var br: Rect2 = rr[which]
 				var hov: bool = _opt_hover == ("opt_minus:%d" % i if which == "minus" else "opt_plus:%d" % i)
 				_draw_control(br, BUTTON_HOVER if hov else BUTTON, BUTTON_BORDER)
-				_text(fr, br.position.x, br.position.y + (br.size.y - fr.get_height(12.0)) * 0.5, "-" if which == "minus" else "+", 12.0, TEXT_MAIN, br.size.x, HORIZONTAL_ALIGNMENT_CENTER)
+				_text(fr, br.position.x, br.position.y + (br.size.y - fr.get_height(11.5)) * 0.5, "-" if which == "minus" else "+", 11.5, TEXT_MAIN, br.size.x, HORIZONTAL_ALIGNMENT_CENTER)
 			var vr: Rect2 = rr["value"]
-			_text(fr, vr.position.x, vr.position.y + (vr.size.y - fr.get_height(12.0)) * 0.5, _opt_value(str(OPT_ROWS[i]["key"])), 12.0, TEXT_MAIN, vr.size.x, HORIZONTAL_ALIGNMENT_CENTER)
-			if i + 1 < OPT_ROWS.size():
-				draw_line(Vector2(list.position.x + 6.0, ry + 31.0), Vector2(list.end.x - 6.0, ry + 31.0), Color(0.88, 0.88, 0.88), 1.0)
-		var bk: Rect2 = _opt_row_rects(0)["back"]
-		_draw_control(bk, BUTTON, BUTTON_BORDER)
+			_text(fr, vr.position.x, vr.position.y + (vr.size.y - fr.get_height(11.5)) * 0.5, _opt_value(str(OPT_ROWS[i]["key"])), 11.5, TEXT_MAIN, vr.size.x, HORIZONTAL_ALIGNMENT_CENTER)
+			if i + 1 < rows.size() and not bool(OPT_ROWS[i + 1].get("right", false)):
+				draw_line(Vector2(lx + 6.0, row_r.end.y), Vector2(lx + lw - 6.0, row_r.end.y), Color(0.88, 0.88, 0.88), 1.0)
+			elif i + 1 < rows.size() and bool(OPT_ROWS[i + 1].get("right", false)):
+				draw_line(Vector2(lx + 6.0, row_r.end.y), Vector2(lx + lw - 6.0, row_r.end.y), Color(0.88, 0.88, 0.88), 1.0)
+		var lb: float = g["lb"]
+		_text(fr, lx + 6.0, lb + 18.0, "OpenRails folder", 12.0, TEXT_MAIN)
+		for bid in ["folder_browse", "folder_reload"]:
+			var fb2: Rect2 = btns[bid]
+			_draw_control(fb2, BUTTON_HOVER if _opt_hover == ("button:" + str(bid)) else BUTTON, BUTTON_BORDER)
+			_text(fr, fb2.position.x, fb2.position.y + (fb2.size.y - fr.get_height(11.0)) * 0.5, "Browse..." if bid == "folder_browse" else "Reload", 11.0, TEXT_MAIN, fb2.size.x, HORIZONTAL_ALIGNMENT_CENTER)
+		_text(fr, lx + 6.0, lb + 44.0, _folder_status, 10.5, TEXT_DIM, lw - 12.0)
+		_text(fr, lx + 6.0, lb + 64.0, "OS maps data", 12.0, TEXT_MAIN)
+		var osb: Rect2 = btns["os_data"]
+		_draw_control(osb, BUTTON, BUTTON_BORDER)
+		_text(fr, osb.position.x, osb.position.y + (osb.size.y - fr.get_height(10.5)) * 0.5, "Check maps data", 10.5, TEXT_MAIN, osb.size.x, HORIZONTAL_ALIGNMENT_CENTER)
+		_text(fr, lx + 6.0, lb + 104.0, _os_status, 10.5, TEXT_DIM, lw - 12.0)
+		_text(fr, lx + 6.0, lb + 136.0, "Help: every row changes the next drive and is saved in settings.ron.  Time (menu) and Weather (menu) set the Open World time and weather to Fixed or Preset.  While driving: F7 = 30 min back, F8 = 30 min on, Y = next weather preset.", 10.5, TEXT_DIM, lw - 12.0)
+		# Right column: Open World time and weather
+		var rt: float = g["rt"]
+		_text(fb, rx + 6.0, rt + 2.0, "Open World time", 13.5, TEXT_MAIN)
+		var tafter: float = g["tafter"]
+		_text(fr, rx + 6.0, tafter + 30.0, _ow_time_now_text(), 10.5, TEXT_DIM, rw - 12.0)
+		var tlb: Rect2 = btns["time_live"]
+		_draw_control(tlb, BUTTON_HOVER if _opt_hover == "button:time_live" else BUTTON, BUTTON_BORDER)
+		_text(fr, tlb.position.x, tlb.position.y + (tlb.size.y - fr.get_height(10.5)) * 0.5, "Use live time", 10.5, TEXT_MAIN, tlb.size.x, HORIZONTAL_ALIGNMENT_CENTER)
+		var wt: float = g["wt"]
+		_text(fb, rx + 6.0, wt + 2.0, "Open World weather", 13.5, TEXT_MAIN)
+		var wafter: float = g["wafter"]
+		_text(fr, rx + 6.0, wafter + 30.0, _ow_weather_now_text(), 10.5, TEXT_DIM, rw - 12.0)
+		var wlb: Rect2 = btns["weather_live"]
+		_draw_control(wlb, BUTTON_HOVER if _opt_hover == "button:weather_live" else BUTTON, BUTTON_BORDER)
+		_text(fr, wlb.position.x, wlb.position.y + (wlb.size.y - fr.get_height(10.5)) * 0.5, "Use live weather", 10.5, TEXT_MAIN, wlb.size.x, HORIZONTAL_ALIGNMENT_CENTER)
+		_text(fr, rx + 6.0, wafter + 68.0, "Live time and live weather fetch Open-Meteo for the selected point and cache the last report in weather/last.json.", 10.0, TEXT_DIM, rw - 12.0)
+		var nwr_y: float = g["nwr_y"]
+		draw_line(Vector2(rx + 6.0, nwr_y), Vector2(rx + rw - 6.0, nwr_y), Color(0.88, 0.88, 0.88), 1.0)
+		_text(fb, rx + 6.0, nwr_y + 8.0, "Rail data site (NWR Track Model)", 12.0, TEXT_MAIN)
+		for bid2 in ["nwr_site", "nwr_zip"]:
+			var nb: Rect2 = btns[bid2]
+			_draw_control(nb, BUTTON, BUTTON_BORDER)
+			_text(fr, nb.position.x, nb.position.y + (nb.size.y - fr.get_height(10.5)) * 0.5, "Rail data site" if bid2 == "nwr_site" else "Choose Track Model zip", 10.5, TEXT_MAIN, nb.size.x, HORIZONTAL_ALIGNMENT_CENTER)
+		_text(fr, rx + 6.0, nwr_y + 64.0, _nwr_status, 10.0, TEXT_DIM, rw - 12.0)
+		var bk: Rect2 = btns["back"]
+		_draw_control(bk, BUTTON_HOVER if _opt_hover == "button:back" else BUTTON, BUTTON_BORDER)
 		_text(fr, bk.position.x, bk.position.y + (bk.size.y - fr.get_height(13.0)) * 0.5, "Back", 13.0, TEXT_MAIN, bk.size.x, HORIZONTAL_ALIGNMENT_CENTER)
-		_text(fr, p.position.x + 16.0, bk.position.y + (bk.size.y - fr.get_height(10.5)) * 0.5, "Up/Down: row.  Left/Right: change.  Esc: close.  Saved in settings.ron.", 10.5, TEXT_DIM)
+		_text(fr, p.position.x + 18.0, bk.position.y + (bk.size.y - fr.get_height(10.0)) * 0.5, "Up/Down: row.  Left/Right: change.  F7/F8: time.  Y: weather.  Esc: close.", 10.0, TEXT_DIM)
+		# Folder browser overlay
+		if _browser_open:
+			draw_rect(Rect2(0, 0, _w, _h), Color(0, 0, 0, 0.35), true)
+			var bp := Rect2((_w - 760.0) * 0.5, (_h - 460.0) * 0.5, 760.0, 460.0)
+			_draw_control(bp, BG, BORDER)
+			_text(fb, bp.position.x + 16.0, bp.position.y + 12.0, "OpenRails folder", 17.0, TEXT_MAIN)
+			_text(fr, bp.position.x + 14.0, bp.position.y + 40.0, _browser_path, 11.0, TEXT_MAIN, bp.size.x - 28.0)
+			_text(fr, bp.position.x + 14.0, bp.position.y + 58.0, _browser_message, 10.5, TEXT_DIM, bp.size.x - 28.0)
+			var list := Rect2(bp.position.x + 14.0, bp.position.y + 76.0, bp.size.x - 28.0, 300.0)
+			_draw_control(list, LIST_BG, FIELD_BORDER)
+			for n in range(12):
+				var idx: int = _browser_scroll + n
+				if idx >= _browser_entries.size():
+					break
+				var er := Rect2(list.position.x + 3.0, list.position.y + 4.0 + float(n) * 24.0, list.size.x - 6.0, 23.0)
+				if idx == _browser_sel:
+					draw_rect(er, Color(0.898, 0.945, 0.984), true)
+				_text(fr, er.position.x + 8.0, er.position.y + (er.size.y - fr.get_height(11.5)) * 0.5, str(_browser_entries[idx]["name"]), 11.5, TEXT_MAIN)
+			var b_up := Rect2(bp.end.x - 14.0 - 110.0 - 130.0 - 130.0 - 24.0, bp.end.y - 14.0 - 28.0, 110.0, 28.0)
+			var b_use := Rect2(bp.end.x - 14.0 - 130.0 - 130.0, bp.end.y - 14.0 - 28.0, 130.0, 28.0)
+			var b_can := Rect2(bp.end.x - 14.0 - 130.0, bp.end.y - 14.0 - 28.0, 130.0, 28.0)
+			for bd in [[b_up, "Up one level", "browser_up"], [b_use, "Use this folder", "browser_use"], [b_can, "Cancel", "browser_cancel"]]:
+				_draw_control(bd[0], BUTTON, BUTTON_BORDER)
+				_text(fr, (bd[0] as Rect2).position.x, (bd[0] as Rect2).position.y + ((bd[0] as Rect2).size.y - fr.get_height(12.0)) * 0.5, str(bd[1]), 12.0, TEXT_MAIN, (bd[0] as Rect2).size.x, HORIZONTAL_ALIGNMENT_CENTER)

@@ -80,8 +80,13 @@ func _draw() -> void:
 	var fb := _f(true)
 	if fr == null or fb == null:
 		return
-	var speed: float = float(state.get("speed_kmh", 0.0))
-	var limit: float = float(state.get("limit_kmh", 0.0))
+	var speed_kmh: float = float(state.get("speed_kmh", 0.0))
+	var limit_kmh: float = float(state.get("limit_kmh", 0.0))
+	var use_mph: bool = str(state.get("speed_unit", "Kmh")) == "Mph"
+	var unit_txt: String = "mph" if use_mph else "km/h"
+	var conv: float = 0.621371 if use_mph else 1.0
+	var speed: float = speed_kmh * conv
+	var limit: float = limit_kmh * conv
 	var excess: float = speed - limit
 	var throttle_notch: int = int(state.get("throttle", 0))
 	var brake_notch: int = int(state.get("brake", 0))
@@ -109,7 +114,7 @@ func _draw() -> void:
 		speed_col = HUD_RED
 	elif excess > 0.5:
 		speed_col = HUD_AMBER
-	values["SPEED"] = "%.0f km/h" % speed
+	values["SPEED"] = "%.0f %s" % [speed, unit_txt]
 	colours["SPEED"] = speed_col
 	values["THROTTLE"] = "%.0f %%" % throttle_pct
 	colours["THROTTLE"] = HUD_TEXT if throttle_notch > 0 else HUD_DIM
@@ -123,19 +128,19 @@ func _draw() -> void:
 	var next_txt := ""
 	var next = state.get("next_limit", null)
 	if next is Array and limit > 0.0 and (next as Array).size() >= 2:
-		next_txt = "  >  %.0f km/h in %.0f m" % [float(next[1]), maxf(0.0, float(next[0]))]
+		next_txt = "  >  %.0f %s in %.0f m" % [float(next[1]) * conv, unit_txt, maxf(0.0, float(next[0]))]
 	if limit > 0.0:
-		values["LIMIT"] = "%.0f km/h%s" % [limit, next_txt]
+		values["LIMIT"] = "%.0f %s%s" % [limit, unit_txt, next_txt]
 		colours["LIMIT"] = speed_col
 	else:
 		values["LIMIT"] = "--"
 		colours["LIMIT"] = HUD_TEXT
-	values["SIGNAL"] = "None"
+	values["SIGNAL"] = "AWS on" if bool(state.get("aws_enabled", false)) else "None"
 	colours["SIGNAL"] = HUD_DIM
 	var force_col := HUD_TEXT if (throttle_notch > 0 or brake_notch > 0) else HUD_DIM
-	values["FORCES"] = "trac %.0f kN  brk %.0f kN  grav 0 kN  res 0 kN  curve 0 kN  cpl 0 kN  cyl %.0f/%.0f psi  pipe %.0f psi  Clear" % [
+	values["FORCES"] = "trac %.0f kN  brk %.0f kN  grav 0 kN  res 0 kN  curve 0 kN  cpl 0 kN  cyl %.0f/%.0f psi  pipe %.0f psi  %s" % [
 		float(state.get("traction_kn", 0.0)), float(state.get("brake_kn", 0.0)),
-		float(state.get("cyl_psi", 0.0)), CYL_MAX_PSI, float(state.get("pipe_psi", 0.0))]
+		float(state.get("cyl_psi", 0.0)), CYL_MAX_PSI, float(state.get("pipe_psi", 0.0)), str(state.get("weather", "Clear"))]
 	colours["FORCES"] = HUD_DIM
 	values["STATUS"] = "%s  |  Grade %+.1f%%  |  %s" % [rv_label, grade, cam_label]
 	colours["STATUS"] = HUD_DIM
@@ -158,10 +163,10 @@ func _draw() -> void:
 	var warn_col := HUD_RED
 	if excess > 0.5:
 		if excess > 5.0:
-			warning = "OVERSPEED  +%.0f km/h (warning only)" % excess
+			warning = "OVERSPEED  +%.0f %s (warning only)" % [excess, unit_txt]
 			warn_col = HUD_RED
 		else:
-			warning = "OVERSPEED  +%.0f km/h" % excess
+			warning = "OVERSPEED  +%.0f %s" % [excess, unit_txt]
 			warn_col = HUD_AMBER
 	if warning != "":
 		_txt(fb, Vector2(x, y + fb.get_ascent(13.0)), warning, 13.0, warn_col)

@@ -26,6 +26,9 @@ var minimap
 var cam: Camera3D
 var info := {}
 var store
+var conditions = null
+var aws_enabled := false
+var use_osm_openworld := true
 var train_index := 1
 var camera_mode := "chase"
 var input_enabled := true
@@ -98,6 +101,8 @@ func setup(core_obj, index: int, track_path, store_obj = null) -> void:
 	minimap.set_route(path.minimap_points(), null, path.length)
 	if store != null:
 		hud.show_fps = bool(store.settings.get("show_fps", false))
+		aws_enabled = bool(store.settings.get("aws_enabled", false))
+		use_osm_openworld = bool(store.settings.get("use_osm_openworld", true))
 
 	if rig.cab != null:
 		rig.cab.set_lamps(true, false, false, true)
@@ -130,7 +135,10 @@ func _process(delta: float) -> void:
 	if sim == null:
 		return
 	var dt: float = minf(delta, 0.1)
-	clock_s = fposmod(clock_s + dt, 86400.0)
+	if conditions != null:
+		clock_s = fposmod(float(conditions.time.get("local_time", clock_s / 3600.0)), 24.0) * 3600.0
+	else:
+		clock_s = fposmod(clock_s + dt, 86400.0)
 	elapsed_s += dt
 	var sf: float = sim.get_s_front()
 	var smp: Dictionary = path.sample(sf)
@@ -269,6 +277,19 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 # F3 and the Options dialog share this: toggle the FPS counter and remember it.
+# Apply the Options settings that touch this drive right away.
+func apply_options() -> void:
+	if store == null:
+		return
+	aws_enabled = bool(store.settings.get("aws_enabled", false))
+	use_osm_openworld = bool(store.settings.get("use_osm_openworld", true))
+	if sim != null:
+		sim.set_enforce_speed_limit(bool(store.settings.get("enforce_speed_limit", true)))
+	if hud != null:
+		hud.show_fps = bool(store.settings.get("show_fps", false))
+		hud.queue_redraw()
+
+
 func toggle_fps() -> void:
 	if hud == null:
 		return
@@ -337,11 +358,27 @@ func _push_ui() -> void:
 	var lim: float = path.speed_limit_for(sf, sim.consist_length())
 	var rv: int = sim.get_reverser()
 	var smp: Dictionary = path.sample(sf)
+	var wlabel := "Clear"
+	if conditions != null:
+		wlabel = str(conditions.weather_state.get("kind", "Clear"))
+	elif store != null:
+		var wl := str(store.settings.get("weather", "Clear")).strip_edges().to_lower()
+		if wl == "rain" or wl == "overcast, rain" or wl == "overcast" or wl == "cloudy":
+			wlabel = "Rain"
+		elif wl == "fog":
+			wlabel = "Fog"
+		elif wl == "snow":
+			wlabel = "Snow"
+		else:
+			wlabel = "Clear"
 	var d := {
 		"name": str(info["name"]),
 		"number": str(info["number"]),
 		"speed_kmh": sim.speed_kmh(),
 		"speed_mph": sim.speed_mph(),
+		"speed_unit": str(store.settings.get("speed_unit", "Kmh")) if store != null else "Kmh",
+		"aws_enabled": aws_enabled,
+		"weather": wlabel,
 		"limit_kmh": lim,
 		"next_limit": _next_limit_ahead(sf, lim),
 		"throttle": sim.get_throttle(),
@@ -504,7 +541,11 @@ func simulate(seconds: float) -> void:
 	if sim == null:
 		return
 	var steps: int = int(seconds / 0.05)
-	clock_s = fposmod(clock_s + seconds, 86400.0)
+	if conditions != null:
+		conditions.update(seconds, store)
+		clock_s = fposmod(float(conditions.time.get("local_time", 0.0)), 24.0) * 3600.0
+	else:
+		clock_s = fposmod(clock_s + seconds, 86400.0)
 	elapsed_s += seconds
 	for i in range(steps):
 		var sf: float = sim.get_s_front()

@@ -27,6 +27,7 @@ const TrainEnv = preload("res://trains/scripts/train_env.gd")
 const TrackSource = preload("res://trains/scripts/track_source.gd")
 const AppStore = preload("res://trains/scripts/app_store.gd")
 const WorldLook = preload("res://core/world_look.gd")
+const OwConditions = preload("res://core/ow_conditions.gd")
 const LoadingScreen = preload("res://ui/loading_screen.gd")
 const PauseMenu = preload("res://ui/pause_menu.gd")
 
@@ -54,6 +55,7 @@ var _paused := false
 var _pre_pause_process := true
 var _pre_pause_input := true
 var _pause_notice := ""
+var conditions
 
 
 func _ready() -> void:
@@ -88,6 +90,10 @@ func _ready() -> void:
 	if pause_dir != "":
 		await _run_pause_proof(pause_dir)
 		return
+	var opt_dir := OS.get_environment("OW_OPTIONS_SHOTS")
+	if opt_dir != "":
+		await _run_options_proof(opt_dir)
+		return
 	var shots := OS.get_environment("OW_GAME_SHOTS")
 	if shots != "":
 		await _run_proof(shots)
@@ -102,10 +108,20 @@ func _ensure_env() -> void:
 		_env_nodes = TrainEnv.install(self)
 		_env_nodes["cur_hour"] = 12.0
 		TrainEnv.apply_quality(_env_nodes, str(store.settings.get("quality", "Medium")))
+		conditions = OwConditions.new()
+		conditions.name = "Conditions"
+		add_child(conditions)
+		conditions.sync_weather(0.0)
+		_apply_view_options()
 		_env_done = true
 
 
 func _process(delta: float) -> void:
+	# Conditions clock and weather while driving (not while paused or loading).
+	if session != null and _load_state == "done" and not _paused and not _menu_layer.visible and conditions != null and store != null:
+		if session.conditions == null:
+			session.conditions = conditions
+		conditions.update(minf(delta, 0.5), store)
 	# Autosave every 10 s while driving (not while paused).
 	if session != null and _menu_layer != null and not _menu_layer.visible and not _paused:
 		_autosave_t += delta
@@ -207,20 +223,199 @@ func _on_map_start_requested(point: Dictionary, train_index: int) -> void:
 		map_screen.on_drive_finished(bool(res.get("ok", false)), str(res.get("note", "")))
 
 
+# 3D scaling: quality Low = 0.67 bilinear; FSR on = FSR upscaling 0.77;
+# otherwise native resolution (bilinear 1.0).
+func _apply_view_options() -> void:
+	var vp := get_viewport()
+	if vp == null or store == null:
+		return
+	var q := str(store.settings.get("quality", "Medium"))
+	if q == "Low":
+		vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+		vp.scaling_3d_scale = 0.67
+	elif bool(store.settings.get("fsr", true)):
+		vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR
+		vp.scaling_3d_scale = 0.77
+	else:
+		vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+		vp.scaling_3d_scale = 1.0
+
+
+func _options_summary() -> String:
+	var s: Dictionary = store.settings
+	return "quality=%s fsr=%s sharpen=%s amount=%.2f volume=%.2f sens=%.2f speed_unit=%s limit=%s aws=%s time=%s weather=%s osm=%s | time_mode=%s fixed=%.2f start=%.2f speed=%s | weather_mode=%s preset=%s wind=%.1f vis=%.0f" % [
+		str(s.get("quality", "Medium")), str(s.get("fsr", true)), str(s.get("sharpen", true)), float(s.get("sharpen_amount", 0.35)),
+		float(s.get("master_volume", 0.8)), float(s.get("mouse_sensitivity", 1.0)), str(s.get("speed_unit", "Kmh")),
+		str(s.get("enforce_speed_limit", true)), str(s.get("aws_enabled", false)), str(s.get("time_of_day", 12.0)), str(s.get("weather", "Clear")), str(s.get("use_osm_openworld", true)),
+		str(s.get("ow_time_mode", "Live")), float(s.get("ow_fixed_hour", 14.0)), float(s.get("ow_start_hour", 8.0)), OwConditions.format_clock_speed(float(s.get("ow_time_speed", 1.0))),
+		str(s.get("ow_weather_mode", "Live")), str(s.get("ow_weather_preset", "clear")), float(s.get("ow_wind_ms", 2.0)), float(s.get("ow_visibility_m", 24000.0))]
+
+
 func _on_options_changed() -> void:
 	# Apply the changed settings right away (menu and driving session).
+	if store == null:
+		return
 	TrainEnv.apply_quality(_env_nodes, str(store.settings.get("quality", "Medium")))
+	_apply_view_options()
 	if _fx != null:
 		_fx.set_quality(str(store.settings.get("quality", "Medium")))
+		_fx.apply_options()
+	if conditions != null:
+		if session != null and _load_state == "done":
+			conditions.update(0.0, store)
+			if session != null:
+				session.clock_s = fposmod(float(conditions.time.get("local_time", session.clock_s / 3600.0)), 24.0) * 3600.0
+				if session.path != null:
+					session.refresh_view()
+		else:
+			conditions.sync_weather(0.0)
 	if session != null:
 		session.store = store
 		session.input_enabled = true
+		session.conditions = conditions
+		session.apply_options()
 		if session.hud != null:
 			session.hud.show_fps = bool(store.settings.get("show_fps", false))
 			session.hud.queue_redraw()
-		session.sim.set_enforce_speed_limit(bool(store.settings.get("enforce_speed_limit", true)))
-		if menu != null:
-			menu.queue_redraw()
+	if menu != null:
+		menu.sync_from_store()
+		menu.queue_redraw()
+	print("[options] applied: %s" % _options_summary())
+	if conditions != null and not conditions.weather_state.is_empty():
+		var w: Dictionary = conditions.weather_state
+		var look: Dictionary = WorldLook.state(float(conditions.time.get("local_time", 12.0)), w)
+		print("[conditions] %s | weather=%s cloud=%.2f visibility=%.0f m snow=%.2f rain=%.2f fog=%.3f wind=%.1f m/s | sun_energy=%.3f exposure=%.2f" % [str(conditions.time_label), str(w.get("kind", "Clear")), float(w.get("cloud", 0.0)), float(w.get("visibility_m", 0.0)), float(w.get("snow_intensity", 0.0)), float(w.get("rain_intensity", 0.0)), float(w.get("fog", 0.0)), float(w.get("wind_ms", 0.0)), float(look.get("sun_energy", 0.0)), float(look.get("exposure", 0.0))])
+
+
+# Values and steps for the pause menu and the options proof (keys = OPT_ROWS keys).
+func _option_value(key: String) -> String:
+	if store == null:
+		return ""
+	var s: Dictionary = store.settings
+	match key:
+		"ow_time_mode":
+			return OwConditions.time_choice_label(s)
+		"ow_fixed_hour":
+			return OwConditions.format_time_of_day(float(s.get("ow_fixed_hour", 14.0)))
+		"ow_start_hour":
+			return OwConditions.format_time_of_day(float(s.get("ow_start_hour", 8.0)))
+		"ow_time_speed":
+			return OwConditions.format_clock_speed(float(s.get("ow_time_speed", 1.0)))
+		"ow_weather_pick":
+			return OwConditions.weather_choice_label(s)
+		"ow_wind_ms":
+			return "%.0f m/s" % float(s.get("ow_wind_ms", 2.0))
+		"ow_visibility_m":
+			return OwConditions.format_visibility(float(s.get("ow_visibility_m", 24000.0)))
+	return ""
+
+
+func _option_time_now_text() -> String:
+	if conditions != null and session != null and _load_state == "done":
+		return conditions.time_now_text()
+	if store == null:
+		return ""
+	var s: Dictionary = store.settings
+	var mode := str(s.get("ow_time_mode", "Live"))
+	if mode == "Live":
+		return "Live real time - now %s UTC" % OwConditions.format_time_of_day(OwConditions.now_unix() / 3600.0)
+	var t: Dictionary = OwConditions.resolve_time(mode, float(s.get("ow_fixed_hour", 14.0)), float(s.get("ow_start_hour", 8.0)), float(s.get("ow_time_speed", 1.0)), 0.0, OwConditions.now_unix(), float(_active_point.get("lon", -3.9343)) if not _active_point.is_empty() else -3.9343, 0)
+	return "%s - now %s" % [OwConditions.time_choice_label(s), OwConditions.format_time_of_day(float(t.get("local_time", 0.0)))]
+
+
+func _option_weather_now_text() -> String:
+	if conditions != null and session != null and _load_state == "done":
+		return str(conditions.show_now())
+	if store == null:
+		return ""
+	var s: Dictionary = store.settings
+	if str(s.get("ow_weather_mode", "Live")) == "Preset":
+		return "Fixed weather: %s" % OwConditions.preset_label(str(s.get("ow_weather_preset", "clear")))
+	return "Live weather: waiting for first report"
+
+
+func _condition_step(key: String, delta: int) -> void:
+	if store == null:
+		return
+	var s: Dictionary = store.settings
+	match key:
+		"live":
+			if delta == 0:
+				s["ow_time_mode"] = "Live"
+			else:
+				s["ow_weather_mode"] = "Live"
+		"ow_time_mode":
+			var modes := ["Live", "Fixed", "Running"]
+			var mi: int = modes.find(str(s.get("ow_time_mode", "Live")))
+			s["ow_time_mode"] = modes[posmod((mi if mi >= 0 else 0) + delta, 3)]
+			if str(s["ow_time_mode"]) == "Fixed":
+				s["time_of_day"] = float(s.get("ow_fixed_hour", 14.0))
+		"ow_fixed_hour":
+			var fh: float = fposmod(float(s.get("ow_fixed_hour", 14.0)) + 0.5 * float(delta), 24.0)
+			s["ow_fixed_hour"] = fh
+			s["time_of_day"] = fh
+			s["ow_time_mode"] = "Fixed"
+		"ow_start_hour":
+			s["ow_start_hour"] = fposmod(float(s.get("ow_start_hour", 8.0)) + 0.5 * float(delta), 24.0)
+		"ow_time_speed":
+			var sp: Array = OwConditions.OW_CLOCK_SPEEDS
+			var si: int = 0
+			for k in range(sp.size()):
+				if absf(float(sp[k]) - float(s.get("ow_time_speed", 1.0))) < 0.01:
+					si = k
+					break
+			s["ow_time_speed"] = float(sp[posmod(si + delta, sp.size())])
+		"ow_weather_pick":
+			var pre: Array = ["Live"] + OwConditions.WEATHER_PRESETS
+			var cur := 0
+			if str(s.get("ow_weather_mode", "Live")) == "Preset":
+				var pi: int = pre.find(str(s.get("ow_weather_preset", "clear")).strip_edges().to_lower())
+				cur = pi if pi > 0 else 1
+			var ni: int = posmod(cur + delta, pre.size())
+			if ni == 0:
+				s["ow_weather_mode"] = "Live"
+			else:
+				var pn: String = str(pre[ni])
+				s["ow_weather_mode"] = "Preset"
+				s["ow_weather_preset"] = pn
+				var pst: Dictionary = OwConditions.preset(pn)
+				if not pst.is_empty():
+					s["ow_wind_ms"] = float(pst.get("wind_ms", 2.0))
+					s["ow_visibility_m"] = float(pst.get("visibility_m", 24000.0))
+				for wk in ["clear", "rain", "fog", "snow"]:
+					if pn == wk:
+						s["weather"] = wk.capitalize()
+		"ow_wind_ms":
+			s["ow_weather_mode"] = "Preset"
+			s["ow_wind_ms"] = clampf(float(s.get("ow_wind_ms", 2.0)) + float(delta), 0.0, 40.0)
+		"ow_visibility_m":
+			s["ow_weather_mode"] = "Preset"
+			s["ow_visibility_m"] = clampf(float(s.get("ow_visibility_m", 24000.0)) + 500.0 * float(delta), 40.0, 40000.0)
+		_:
+			return
+	store.save_settings()
+	print("[options] %s: %s" % [key, _option_value(key) if key != "live" else ("Time live" if delta == 0 else "Weather live")])
+	_on_options_changed()
+
+
+# F7 / F8 / Y (driving and pause menu).
+func _condition_key(key: String) -> void:
+	if store == null or conditions == null:
+		return
+	match key:
+		"F7":
+			conditions.key_time(store, -0.5)
+		"F8":
+			conditions.key_time(store, 0.5)
+		"Y":
+			conditions.key_weather(store)
+		_:
+			return
+	_on_options_changed()
+	if _fx != null and session != null and _load_state == "done":
+		# Finish the weather blend quickly when paused or just stepped.
+		conditions.update(0.0, store)
+		_fx.set_quality(str(store.settings.get("quality", "Medium")))
 
 
 func _on_back_requested() -> void:
@@ -471,10 +666,35 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 		session.sim.set_s_front(sf)
 		session.sim.set_speed_mps(0.0)
 		session.refresh_view()
+	# Resume keeps the saved time and weather; a new drive uses the chosen settings.
+	if not load_save.is_empty() and store != null:
+		var wpreset := str(OwConditions.MENU_WEATHER_TO_PRESET.get(str(store.settings.get("weather", "Clear")), "clear"))
+		store.settings["ow_time_mode"] = "Fixed"
+		store.settings["ow_fixed_hour"] = fposmod(session.clock_s / 3600.0, 24.0)
+		store.settings["time_of_day"] = float(store.settings["ow_fixed_hour"])
+		store.settings["ow_weather_mode"] = "Preset"
+		store.settings["ow_weather_preset"] = wpreset
+		var pst: Dictionary = OwConditions.preset(wpreset)
+		if not pst.is_empty():
+			store.settings["ow_wind_ms"] = float(pst.get("wind_ms", 2.0))
+			store.settings["ow_visibility_m"] = float(pst.get("visibility_m", 24000.0))
+		store.save_settings()
+	if conditions != null:
+		conditions.start_drive(store, float(point.get("lat", 56.11965)), float(point.get("lon", -3.9343)))
+		conditions.update(0.0, store)
+		session.conditions = conditions
+		session.clock_s = fposmod(float(conditions.time.get("local_time", session.clock_s / 3600.0)), 24.0) * 3600.0
+		session.apply_options()
+		if session.path != null:
+			session.refresh_view()
 	# Remember the last route area for the open world map, and write the save.
 	store.save_last_area(point)
 	_save_session_now()
 	_attach_look(world)
+	if conditions != null:
+		var cw: Dictionary = conditions.weather_state
+		var clook: Dictionary = WorldLook.state(float(conditions.time.get("local_time", 12.0)), cw)
+		print("[conditions] drive start: %s | local_time=%s | weather=%s cloud=%.2f visibility=%.0f m snow=%.2f rain=%.2f fog=%.3f wind=%.1f m/s | sun_energy=%.3f exposure=%.2f" % [str(conditions.time_label), OwConditions.format_time_of_day(float(conditions.time.get("local_time", 0.0))), str(cw.get("kind", "Clear")), float(cw.get("cloud", 0.0)), float(cw.get("visibility_m", 0.0)), float(cw.get("snow_intensity", 0.0)), float(cw.get("rain_intensity", 0.0)), float(cw.get("fog", 0.0)), float(cw.get("wind_ms", 0.0)), float(clook.get("sun_energy", 0.0)), float(clook.get("exposure", 0.0))])
 	print("[game] drive: %s on %s; path %.0f m; real world=%s; camera=%s" % [str(session.info["name"]), str(point.get("name", "")), path.length, str(world != null), session.camera_mode])
 	print("[game] load time: %d ms total (%d ms world build, %s)" % [Time.get_ticks_msec() - t_all, build_ms, str(point.get("name", ""))])
 	_hide_loading()
@@ -705,6 +925,15 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_F9:
 			_pause_load()
 			get_viewport().set_input_as_handled()
+		KEY_F7:
+			_condition_key("F7")
+			get_viewport().set_input_as_handled()
+		KEY_F8:
+			_condition_key("F8")
+			get_viewport().set_input_as_handled()
+		KEY_Y:
+			_condition_key("Y")
+			get_viewport().set_input_as_handled()
 
 
 # ---------------------------------------------------------------- proof -------
@@ -842,6 +1071,163 @@ func _run_pause_proof(dir: String) -> void:
 	await _frames(3)
 	print("[proof] FAILED: Quit row did not quit")
 	get_tree().quit(1)
+
+
+# Options + time/weather proof (OW_OPTIONS_SHOTS=<dir>): every row changes
+# settings and logs applied values; 22:00 + Snow drive; F7/F8/Y; pause right column.
+func _run_options_proof(dir: String) -> void:
+	DirAccess.make_dir_recursive_absolute(dir)
+	_ensure_env()
+	_open_menu()
+	await _frames(2)
+	menu.select_train(1)
+	menu.select_point(0)
+	await _frames(2)
+	menu.open_options()
+	await _frames(2)
+	# Every Options row must change its value (and save + emit apply).
+	var row_ok := 0
+	var row_bad: Array = []
+	for i in range(menu.OPT_ROWS.size()):
+		var key: String = str(menu.OPT_ROWS[i]["key"])
+		var before: String = str(menu._opt_value(key))
+		menu._opt_step(i, 1)
+		var after: String = str(menu._opt_value(key))
+		if before != after:
+			row_ok += 1
+		else:
+			row_bad.append("%d:%s" % [i, key])
+	print("[proof] options rows changed: %d / %d; unchanged=%s" % [row_ok, menu.OPT_ROWS.size(), str(row_bad)])
+	# Set 22:00 and Snow through the same helpers the menu fields use.
+	menu.open_options()
+	OwConditions.set_menu_time(store, 22.0)
+	OwConditions.set_menu_weather(store, "Snow")
+	store.save_settings()
+	_on_options_changed()
+	menu.sync_from_store()
+	menu._opt_row = 10
+	await _frames(2)
+	await _save(dir, "80_options_dialog.png")
+	var stxt: String = FileAccess.get_file_as_string(store.settings_path())
+	var rust_fields := ["quality", "fsr", "sharpen", "sharpen_amount", "master_volume", "mouse_sensitivity", "speed_unit", "selected_route", "selected_train", "selected_activity", "openrails_folder", "use_osm_openworld", "drive_mode", "explore_start", "explore_reverse", "enforce_speed_limit", "aws_enabled", "branch_switches", "time_of_day", "weather", "ow_time_mode", "ow_fixed_hour", "ow_start_hour", "ow_time_speed", "ow_weather_mode", "ow_weather_preset", "ow_wind_ms", "ow_visibility_m"]
+	var missing: Array = []
+	for f in rust_fields:
+		if not stxt.contains("    %s:" % f):
+			missing.append(f)
+	print("[proof] settings.ron after options: fields=%d missing=%s weather_Snow=%s fixed_22=%s preset_snow=%s time_22=%s" % [rust_fields.size(), str(missing), str(stxt.contains("weather: Snow")), str(stxt.contains("ow_fixed_hour: 22")), str(stxt.contains("ow_weather_preset: \"snow\"")), str(stxt.contains("time_of_day: 22"))])
+	print("[proof] menu choice: time=%s weather=%s" % [str(menu._field_label("time")), str(menu._field_label("weather"))])
+	# Browse / Reload folder hook.
+	DirAccess.make_dir_recursive_absolute("/tmp/owopt_openrails")
+	var tf := FileAccess.open("/tmp/owopt_openrails/test.trk", FileAccess.WRITE)
+	if tf != null:
+		tf.store_string("test")
+		tf.close()
+	menu._browser_open_at()
+	menu._browser_load("/tmp/owopt_openrails")
+	menu._browser_use()
+	menu._opt_button("folder_reload")
+	print("[proof] folder browse: openrails_folder=%s status='%s'" % [str(store.settings.get("openrails_folder", "")), str(menu._folder_status)])
+	store.settings["openrails_folder"] = ""
+	store.save_settings()
+	menu._scan_openrails_folder()
+	menu.close_options()
+	await _frames(1)
+	# START DRIVING reads the chosen time and weather.
+	menu.start_requested.emit(1, "scenario_stirling")
+	await _wait_drive_ready()
+	if session == null or world == null or path == null:
+		print("[proof] FAILED: no real driving session for scenario_stirling")
+		get_tree().quit(1)
+		return
+	_freeze()
+	conditions.update(0.0, store)
+	session._push_ui()
+	if session.hud != null:
+		session.hud.queue_redraw()
+	await _frames(8)
+	conditions.update(0.0, store)
+	session.clock_s = fposmod(float(conditions.time.get("local_time", 0.0)), 24.0) * 3600.0
+	session._push_ui()
+	if session.hud != null:
+		session.hud.queue_redraw()
+	await _frames(2)
+	var w: Dictionary = conditions.weather_state
+	var look: Dictionary = WorldLook.state(float(conditions.time.get("local_time", 0.0)), w)
+	var hud_clock_s: float = float(session.hud.state.get("clock_s", -1.0)) if session.hud != null else -1.0
+	var hud_weather: String = str(session.hud.state.get("weather", "")) if session.hud != null else ""
+	print("[proof] drive 22:00 Snow: time=%s local=%s weather=%s cloud=%.2f vis=%.0f snow=%.2f fog=%.3f | sun_energy=%.3f exposure=%.2f | HUD clock=%s (%s) HUD weather=%s" % [str(conditions.time_label), OwConditions.format_time_of_day(float(conditions.time.get("local_time", 0.0))), str(w.get("kind", "")), float(w.get("cloud", 0.0)), float(w.get("visibility_m", 0.0)), float(w.get("snow_intensity", 0.0)), float(w.get("fog", 0.0)), float(look.get("sun_energy", 0.0)), float(look.get("exposure", 0.0)), OwConditions.format_time_of_day(hud_clock_s / 3600.0), str(snappedf(hud_clock_s, 1.0)), hud_weather])
+	await _save(dir, "82_drive_22_snow.png")
+	# Drive HUD / effects follow options: mph unit, AWS flag, sharpen, FSR scaling.
+	store.settings["speed_unit"] = "Mph"
+	store.settings["aws_enabled"] = true
+	_on_options_changed()
+	session._push_ui()
+	var mph_ok: bool = str(session.hud.state.get("speed_unit", "")) == "Mph" and bool(session.hud.state.get("aws_enabled", false))
+	print("[proof] drive options: speed_unit=Mph -> HUD=%s; aws_enabled=true -> HUD=%s" % [str(session.hud.state.get("speed_unit", "")), str(session.hud.state.get("aws_enabled", false))])
+	store.settings["speed_unit"] = "Kmh"
+	store.settings["aws_enabled"] = false
+	_on_options_changed()
+	var sharp_vis := false
+	store.settings["sharpen"] = false
+	_on_options_changed()
+	sharp_vis = _fx != null and _fx._sharpen_layer != null and not _fx._sharpen_layer.visible
+	store.settings["sharpen"] = true
+	_on_options_changed()
+	print("[proof] drive fx options: mph+aws_ok=%s sharpen off hides layer=%s sharpen on layer=%s" % [str(mph_ok), str(sharp_vis), str(_fx != null and _fx._sharpen_layer != null and _fx._sharpen_layer.visible)])
+	store.settings["fsr"] = false
+	_on_options_changed()
+	var fsr_off_ok: bool = get_viewport().scaling_3d_mode == Viewport.SCALING_3D_MODE_BILINEAR and absf(get_viewport().scaling_3d_scale - 1.0) < 0.01
+	store.settings["fsr"] = true
+	_on_options_changed()
+	print("[proof] view scaling: fsr off bilinear 1.0=%s; fsr on mode=%d scale=%.2f" % [str(fsr_off_ok), get_viewport().scaling_3d_mode, get_viewport().scaling_3d_scale])
+	# F7 / F8 / Y while driving.
+	var t0: float = float(store.settings.get("ow_fixed_hour", 0.0))
+	_condition_key("F8")
+	var t1: float = float(store.settings.get("ow_fixed_hour", 0.0))
+	_condition_key("F7")
+	var t2: float = float(store.settings.get("ow_fixed_hour", 0.0))
+	var w0: String = str(store.settings.get("ow_weather_preset", ""))
+	_condition_key("Y")
+	var w1: String = str(store.settings.get("ow_weather_preset", ""))
+	print("[proof] drive keys: F8 %.1f -> %.1f, F7 -> %.1f; Y %s -> %s" % [t0, t1, t2, w0, w1])
+	# Back to 22:00 Snow and let the weather blend finish.
+	OwConditions.set_menu_time(store, 22.0)
+	OwConditions.set_menu_weather(store, "Snow")
+	store.save_settings()
+	_on_options_changed()
+	conditions.update(9.0, store)
+	session._push_ui()
+	if session.hud != null:
+		session.hud.queue_redraw()
+	await _frames(2)
+	# Pause menu right column (Open World Time and Weather controls).
+	await _press_key(KEY_ESCAPE)
+	await _frames(3)
+	if session.hud != null:
+		_ensure_pause_menu()
+	_pause_menu._layout()
+	print("[proof] pause right column: visible=%s paused=%s time='%s' weather='%s' wind='%s' vis='%s' live_btns=%s" % [str(_pause_menu != null and _pause_menu.visible), str(_paused), _option_value("ow_time_mode"), _option_value("ow_weather_pick"), _option_value("ow_wind_ms"), _option_value("ow_visibility_m"), str(_pause_menu._live_rects.keys())])
+	await _save(dir, "83_pause_conditions.png")
+	# Click the wind minus button in the pause right column.
+	_pause_menu._layout()
+	var wind0: float = float(store.settings.get("ow_wind_ms", 0.0))
+	var hit := Vector2(-1.0, -1.0)
+	for cr in _pause_menu._cond_rects:
+		if str(cr["key"]) == "ow_wind_ms":
+			var rr: Rect2 = cr["minus"]
+			hit = rr.position + rr.size * 0.5
+	await _click_at(hit)
+	await _frames(2)
+	var wind1: float = float(store.settings.get("ow_wind_ms", 0.0))
+	print("[proof] pause wind minus click at %s: %.0f -> %.0f; F7/F8/Y while paused:" % [str(hit), wind0, wind1])
+	await _press_key(KEY_F8)
+	var ph1: float = float(conditions.time.get("local_time", 0.0))
+	await _press_key(KEY_F7)
+	var ph2: float = float(conditions.time.get("local_time", 0.0))
+	await _press_key(KEY_Y)
+	var pw: String = OwConditions.weather_choice_label(store.settings)
+	print("[proof] pause keys: F8 local=%.2f, F7 local=%.2f, Y weather=%s" % [ph1, ph2, pw])
+	get_tree().quit(0)
 
 
 func _freeze() -> void:
@@ -1476,23 +1862,23 @@ func _run_proof(dir: String) -> void:
 	# ---- Settings (Options dialog, F2): change, save to settings.ron, frame ----
 	menu.open_options()
 	await _frames(2)
-	menu._opt_step(1, 1)  # Sound volume 80 % -> 85 %
-	menu._opt_step(3, 1)  # FPS counter off -> on
+	menu._opt_step(4, 1)  # Sound volume 80 % -> 85 %
+	menu._opt_step(1, 1)  # FSR off (proof of toggle)
 	await _frames(2)
 	await _save(dir, "01b_options_dialog.png")
 	var stxt: String = FileAccess.get_file_as_string(store.settings_path())
-	print("[proof] options: path=%s master_volume=%.2f show_fps=%s; settings.ron has show_fps: true -> %s" % [store.settings_path(), float(store.settings["master_volume"]), str(store.settings["show_fps"]), str(stxt.contains("show_fps: true"))])
+	print("[proof] options: path=%s master_volume=%.2f fsr=%s; settings.ron has fsr: false -> %s" % [store.settings_path(), float(store.settings["master_volume"]), str(store.settings["fsr"]), str(stxt.contains("fsr: false"))])
 	menu._opt_step(0, 1)  # Medium -> High
 	var hi_ok: bool = (_env_nodes["env"].environment as Environment).ssr_enabled and (_env_nodes["env"].environment as Environment).ssr_max_steps == 96
 	menu._opt_step(0, 1)  # High -> Low
 	var low_env: Environment = _env_nodes["env"].environment
 	print("[proof] quality High ok=%s; Low: glow=%s ssr=%s ssao=%s shadow_max=%.0f scale=%.2f" % [str(hi_ok), str(low_env.glow_enabled), str(low_env.ssr_enabled), str(low_env.ssao_enabled), (_env_nodes["sun"] as DirectionalLight3D).directional_shadow_max_distance, get_viewport().scaling_3d_scale])
 	menu._opt_step(0, 1)  # Low -> Medium
-	menu._opt_step(1, -1)  # Sound back to 80 %
-	menu._opt_step(3, 1)  # FPS counter back off for now
+	menu._opt_step(4, -1)  # Sound back to 80 %
+	menu._opt_step(1, 1)  # FSR back on
 	menu.close_options()
 	var stxt2: String = FileAccess.get_file_as_string(store.settings_path())
-	print("[proof] options restored: quality=%s master_volume=%.2f show_fps=%s; settings.ron has show_fps: false -> %s" % [str(store.settings["quality"]), float(store.settings["master_volume"]), str(store.settings["show_fps"]), str(stxt2.contains("show_fps: false"))])
+	print("[proof] options restored: quality=%s master_volume=%.2f fsr=%s; settings.ron has fsr: true -> %s" % [str(store.settings["quality"]), float(store.settings["master_volume"]), str(store.settings["fsr"]), str(stxt2.contains("fsr: true"))])
 	await _frames(1)
 
 	# Flow check through the menu signal: the default real pin (Stirling - Dunblane).

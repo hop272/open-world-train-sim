@@ -21,6 +21,7 @@ uniform float ao_strength = 0.85;
 uniform float metallic = 0.0;
 uniform float specular = 0.35;
 uniform float wetness = 0.0;
+uniform float snow = 0.0;
 uniform float puddle_amount = 0.0;
 uniform float refl_strength = 0.0;
 uniform float refl_gain = 1.2;
@@ -102,6 +103,9 @@ void fragment() {
 	float wet = clamp(wetness + (roof ? 0.35 : 0.0), 0.0, 1.0);
 	float pud = puddle_amount * smoothstep(0.50, 0.30, rgh.b) * smoothstep(0.86, 0.98, n.y);
 	base *= mix(1.0, 0.60, wet * 0.8 + pud * 0.4);
+	float snoww = snow * smoothstep(0.20, 0.80, n.y) * (roof ? 1.0 : 0.82);
+	base = mix(base, vec3(0.80, 0.84, 0.90), snoww);
+	rough = mix(rough, 0.78, snoww);
 	rough = mix(rough, 0.12, wet * 0.45);
 	rough = mix(rough, 0.03, pud);
 	vec3 col = base;
