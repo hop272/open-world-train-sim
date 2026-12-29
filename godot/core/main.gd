@@ -94,6 +94,10 @@ func _ready() -> void:
 	if opt_dir != "":
 		await _run_options_proof(opt_dir)
 		return
+	var cam_dir := OS.get_environment("OW_CAMERA_SHOTS")
+	if cam_dir != "":
+		await _run_camera_proof(cam_dir)
+		return
 	var shots := OS.get_environment("OW_GAME_SHOTS")
 	if shots != "":
 		await _run_proof(shots)
@@ -661,7 +665,7 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 		print("[game] resume: %s on %s at s=%.1f m, speed %.1f km/h, camera %s" % [str(session.info["name"]), str(point.get("name", "")), session.sim.get_s_front(), session.sim.speed_kmh(), session.camera_mode])
 	else:
 		var cam_mode: String = str(store.settings.get("camera_mode", "Chase")).to_lower()
-		session.set_camera_mode(cam_mode if ["chase", "cab", "side"].has(cam_mode) else "chase")
+		session.set_camera_mode(cam_mode if ["cab", "chase", "side", "overhead", "trackside", "free"].has(cam_mode) else "chase")
 		var sf: float = minf(path.length - 15.0, session.sim.consist_length() + 25.0)
 		session.sim.set_s_front(sf)
 		session.sim.set_speed_mps(0.0)
@@ -1230,6 +1234,278 @@ func _run_options_proof(dir: String) -> void:
 	get_tree().quit(0)
 
 
+# Camera views + driving keys proof (OW_CAMERA_SHOTS=<dir>): one frame of each
+# of the 6 views, the Key Commands page, every key handled in the log, then
+# save and load back to the same view and free camera pose.
+func _run_camera_proof(dir: String) -> void:
+	DirAccess.make_dir_recursive_absolute(dir)
+	_ensure_env()
+	_open_menu()
+	await _frames(2)
+	menu.start_requested.emit(1, "scenario_stirling")
+	await _wait_drive_ready()
+	if session == null or world == null or path == null:
+		print("[proof] FAILED: no real driving session for scenario_stirling")
+		get_tree().quit(1)
+		return
+	session.set_process(true)
+	session.input_enabled = true
+	session.sim.set_reverser(0)
+	session.sim.set_brake(0)
+	session.sim.set_throttle(0)
+	session.sim.set_speed_mps(0.0)
+	session.refresh_view()
+	await _frames(4)
+	print("[proof] camera proof start: mode=%s camera_current=%s viewport_cam=%s" % [session.camera_mode, str(session.cam.current), str(get_viewport().get_camera_3d() == session.cam)])
+	var modes := ["cab", "chase", "side", "overhead", "trackside", "free"]
+	for i in range(6):
+		await _tap_key(KEY_1 + i)
+		await _frames(1)
+		var cpos: Vector3 = session.cam.global_position
+		print("[proof] view %d (%s): mode=%s fov=%.1f cam_pos=(%.1f, %.1f, %.1f) current=%s" % [i + 1, modes[i], session.camera_mode, session.cam.fov, cpos.x, cpos.y, cpos.z, str(session.cam.current)])
+		await _save(dir, "9%d_%s.png" % [i + 1, modes[i]])
+
+	# Chase orbit, wheel zoom, then B snap behind the train.
+	await _tap_key(KEY_2)
+	await _frames(2)
+	var yaw0: float = session.chase_yaw
+	var pitch0: float = session.chase_pitch
+	var dist0: float = session.chase_distance
+	await _mouse_drag(Vector2(180.0, 70.0), 3)
+	await _frames(2)
+	print("[proof] chase orbit drag: yaw %.3f -> %.3f, pitch %.3f -> %.3f" % [yaw0, session.chase_yaw, pitch0, session.chase_pitch])
+	await _wheel(1)
+	await _wheel(1)
+	var dist_after: float = session.chase_distance
+	print("[proof] chase wheel zoom up x2: distance %.1f -> %.1f m" % [dist0, dist_after])
+	await _wheel(-1)
+	print("[proof] chase wheel zoom down: distance %.1f -> %.1f m" % [dist_after, session.chase_distance])
+	await _tap_key(KEY_B)
+	await _frames(2)
+	print("[proof] B snap chase: mode=%s yaw=%.3f pitch=%.3f distance=%.1f" % [session.camera_mode, session.chase_yaw, session.chase_pitch, session.chase_distance])
+
+	# Trackside T cycles the 3 spots.
+	await _tap_key(KEY_5)
+	await _frames(2)
+	var spot0: int = session._trackside_spot
+	await _tap_key(KEY_T)
+	await _frames(2)
+	var spot1: int = session._trackside_spot
+	await _tap_key(KEY_T)
+	await _frames(2)
+	var spot2: int = session._trackside_spot
+	print("[proof] T trackside spots: %d -> %d -> %d" % [spot0, spot1, spot2])
+	await _tap_key(KEY_T)
+	await _frames(2)
+
+	# Free camera: start pose, I/K along line, Q/E lift, J/L strafe, Shift
+	# boost, wheel move along view, N station, M speed limit sign.
+	await _tap_key(KEY_6)
+	await _frames(3)
+	var f0: Vector3 = session._get_free_eye()
+	var span0: float = session._nearest_s(f0)
+	print("[proof] free start: eye=(%.1f, %.1f, %.1f) yaw=%.3f pitch=%.3f s=%.0f ground=%.1f" % [f0.x, f0.y, f0.z, session.free_yaw, session.free_pitch, span0, session._ground_at(f0)])
+	session._held_keys[KEY_I] = true
+	await _frames(3)
+	session._held_keys[KEY_I] = false
+	await _frames(1)
+	var f1: Vector3 = session._get_free_eye()
+	var span1: float = session._nearest_s(f1)
+	print("[proof] free I along line: s %.1f -> %.1f m, eye=(%.1f, %.1f, %.1f), yaw=%.3f pitch=%.3f" % [span0, span1, f1.x, f1.y, f1.z, session.free_yaw, session.free_pitch])
+	session._held_keys[KEY_SHIFT] = true
+	var f_fast0: Vector3 = session._get_free_eye()
+	var s_fast0: float = session._nearest_s(f_fast0)
+	session._held_keys[KEY_I] = true
+	await _frames(3)
+	session._held_keys[KEY_I] = false
+	session._held_keys[KEY_SHIFT] = false
+	await _frames(1)
+	var s_fast1: float = session._nearest_s(session._get_free_eye())
+	print("[proof] free Shift boost I: s %.1f -> %.1f m (boost=%.0f), normal step was %.1f m" % [s_fast0, s_fast1, 4.0, span1 - span0])
+	session._held_keys[KEY_K] = true
+	await _frames(2)
+	session._held_keys[KEY_K] = false
+	await _frames(1)
+	var span_k: float = session._nearest_s(session._get_free_eye())
+	print("[proof] free K along line: s %.1f -> %.1f m, yaw=%.3f" % [s_fast1, span_k, session.free_yaw])
+	var y_e0: float = session._get_free_eye().y
+	session._held_keys[KEY_E] = true
+	await _frames(2)
+	session._held_keys[KEY_E] = false
+	await _frames(1)
+	var y_e1: float = session._get_free_eye().y
+	session._held_keys[KEY_Q] = true
+	await _frames(2)
+	session._held_keys[KEY_Q] = false
+	await _frames(1)
+	var y_q1: float = session._get_free_eye().y
+	print("[proof] free E raise / Q lower: y %.1f -> %.1f -> %.1f (emergency brake not fired=%s)" % [y_e0, y_e1, y_q1, str(session.sim.get_brake() == 0)])
+	var before_strafe: Vector3 = session._get_free_eye()
+	session._held_keys[KEY_L] = true
+	await _frames(2)
+	session._held_keys[KEY_L] = false
+	await _frames(1)
+	var after_l: Vector3 = session._get_free_eye()
+	session._held_keys[KEY_J] = true
+	await _frames(2)
+	session._held_keys[KEY_J] = false
+	await _frames(1)
+	var after_j: Vector3 = session._get_free_eye()
+	print("[proof] free L/J strafe: moved %.2f m then back %.2f m" % [before_strafe.distance_to(after_l), after_l.distance_to(after_j)])
+	# Wheel moves along the view direction.
+	var wheel0: Vector3 = session._get_free_eye()
+	await _wheel(1)
+	var wheel1: Vector3 = session._get_free_eye()
+	print("[proof] free wheel up: eye moved %.2f m along view" % wheel0.distance_to(wheel1))
+	# Ground clamp: put the eye far below ground, let one frame clamp it.
+	var gy: float = session._ground_at(Vector3(wheel1.x, 0.0, wheel1.z))
+	session._set_free_eye(Vector3(wheel1.x, -500.0, wheel1.z))
+	await _frames(3)
+	var clamped: Vector3 = session._get_free_eye()
+	print("[proof] free ground clamp: ground %.1f m, eye y -500 -> %.1f (min ground+1.2 = %.1f)" % [gy, clamped.y, gy + 1.2])
+	# N next station, M next speed limit sign.
+	await _tap_key(KEY_N)
+	await _frames(2)
+	var s_n: float = session._nearest_s(session._get_free_eye())
+	print("[proof] N next station: s=%.0f m (%d stations), eye=(%.1f, %.1f, %.1f)" % [s_n, session._station_s.size(), session._get_free_eye().x, session._get_free_eye().y, session._get_free_eye().z])
+	await _tap_key(KEY_M)
+	await _frames(2)
+	var s_m: float = session._nearest_s(session._get_free_eye())
+	print("[proof] M next speed limit sign: s=%.0f m, limit=%.0f km/h" % [s_m, path.speed_limit_for(s_m, session.sim.consist_length())])
+	# Free orbit with right mouse drag.
+	var fy0: float = session.free_yaw
+	var fp0: float = session.free_pitch
+	await _mouse_drag(Vector2(-140.0, 50.0), 3)
+	await _frames(2)
+	print("[proof] free orbit drag: yaw %.3f -> %.3f, pitch %.3f -> %.3f" % [fy0, session.free_yaw, fp0, session.free_pitch])
+	await _save(dir, "96b_free_moved.png")
+
+	# Remaining driving keys: all handled and logged.
+	await _tap_key(KEY_W)
+	await _tap_key(KEY_S)
+	await _tap_key(KEY_D)
+	await _tap_key(KEY_A)
+	await _tap_key(KEY_R)
+	await _tap_key(KEY_R)
+	await _tap_key(KEY_R)
+	await _tap_key(KEY_SPACE)
+	var h_down := InputEventKey.new()
+	h_down.keycode = KEY_H
+	h_down.physical_keycode = KEY_H
+	h_down.pressed = true
+	Input.parse_input_event(h_down)
+	await _frames(4)
+	var bell_on: bool = session.sound.bell_playing()
+	var h_up := InputEventKey.new()
+	h_up.keycode = KEY_H
+	h_up.physical_keycode = KEY_H
+	h_up.pressed = false
+	Input.parse_input_event(h_up)
+	await _frames(3)
+	var bell_off: bool = session.sound.bell_playing()
+	print("[proof] H bell hold: playing on press=%s, stopped on release=%s, rings=%d" % [str(bell_on), str(not bell_off), session.sound.bell_count])
+	await _tap_key(KEY_O)
+	var muted_on: bool = session.sound.muted
+	await _tap_key(KEY_O)
+	var muted_off: bool = session.sound.muted
+	print("[proof] O mute: on=%s off=%s" % [str(muted_on), str(not muted_off)])
+	var vol0: float = float(store.settings.get("master_volume", 0.8))
+	await _tap_key(KEY_MINUS)
+	var vol1: float = float(store.settings.get("master_volume", 0.8))
+	await _tap_key(KEY_EQUAL)
+	var vol2: float = float(store.settings.get("master_volume", 0.8))
+	print("[proof] - / = volume: %.2f -> %.2f -> %.2f" % [vol0, vol1, vol2])
+	await _tap_key(KEY_F4)
+	await _frames(3)
+	print("[proof] F4 sound list: visible=%s overlay=%s lines=%d" % [str(session.sound_list_visible), str(session._sound_panel.visible if session._sound_panel != null else false), session._sound_list_text().split("\n").size()])
+	await _save(dir, "98_sound_list.png")
+	await _tap_key(KEY_F4)
+	await _frames(1)
+	await _tap_key(KEY_X)
+	await _tap_key(KEY_G)
+	await _tap_key(KEY_Z)
+	var z_on: bool = session.electric_override
+	await _tap_key(KEY_Z)
+	print("[proof] X/G/Z hooks: Z flag %s -> %s; brake=%d throttle=%d" % [str(z_on), str(session.electric_override), session.sim.get_brake(), session.sim.get_throttle()])
+	# E outside free view is still the emergency brake; U is headlights.
+	await _tap_key(KEY_1)
+	await _tap_key(KEY_E)
+	print("[proof] E emergency outside free view: brake=%d" % session.sim.get_brake())
+	await _tap_key(KEY_A)
+	await _tap_key(KEY_D)
+	var lights0: bool = session.lights_on
+	await _tap_key(KEY_U)
+	var lights1: bool = session.lights_on
+	await _tap_key(KEY_U)
+	print("[proof] U headlights: %s -> %s -> %s" % [str(lights0), str(lights1), str(session.lights_on)])
+	await _tap_key(KEY_V)
+	print("[proof] V cab look reset: look_forward=%s" % str(session.look_forward()))
+	await _tap_key(KEY_3)
+	await _tap_key(KEY_C)
+	await _tap_key(KEY_C)
+	await _tap_key(KEY_4)
+	await _tap_key(KEY_5)
+	await _tap_key(KEY_6)
+	await _tap_key(KEY_F3)
+	await _tap_key(KEY_F3)
+	await _tap_key(KEY_F12)
+	await _tap_key(KEY_F12)
+	var t0: float = float(conditions.time.get("local_time", 0.0))
+	await _tap_key(KEY_F8)
+	await _tap_key(KEY_F7)
+	await _tap_key(KEY_Y)
+	print("[proof] F3/F12/F8/F7/Y: time %.2f -> %.2f, weather=%s, HUD visible=%s, fps=%s" % [t0, float(conditions.time.get("local_time", 0.0)), OwConditions.weather_choice_label(store.settings), str(session.hud.visible), str(session.hud.show_fps)])
+
+	# Key Commands page (pause menu F1): save a frame and check notes.
+	await _tap_key(KEY_ESCAPE)
+	await _frames(3)
+	await _tap_key(KEY_F1)
+	await _frames(3)
+	print("[proof] Key Commands page: pause_visible=%s mode=%s has_notes=%s has_godot_extras=%s" % [str(_pause_menu != null and _pause_menu.visible), str(_pause_menu._mode), str(_pause_menu.CONTROLS_TEXT.contains("NOTES (this build")), str(_pause_menu.CONTROLS_TEXT.contains("Godot extra"))])
+	await _save(dir, "97_key_commands.png")
+	await _tap_key(KEY_ESCAPE)
+	await _frames(2)
+	await _tap_key(KEY_ESCAPE)
+	await _frames(3)
+	print("[proof] resume after help: paused=%s input=%s" % [str(_paused), str(session.input_enabled)])
+
+	# Save then load must return to the same view and free camera pose.
+	await _tap_key(KEY_6)
+	await _frames(2)
+	session._held_keys[KEY_I] = true
+	await _frames(3)
+	session._held_keys[KEY_I] = false
+	await _mouse_drag(Vector2(90.0, 30.0))
+	await _wheel(1)
+	await _frames(2)
+	var save_mode: String = session.camera_mode
+	var save_eye: Vector3 = session._get_free_eye()
+	var save_yaw: float = session.free_yaw
+	var save_pitch: float = session.free_pitch
+	await _tap_key(KEY_F6)
+	await _frames(3)
+	var save_txt: String = FileAccess.get_file_as_string(store.save_path())
+	print("[proof] save F6 in Free view: mode=%s eye=(%.2f, %.2f, %.2f) yaw=%.4f pitch=%.4f | save.ron Free=%s free_pos_Some=%s" % [save_mode, save_eye.x, save_eye.y, save_eye.z, save_yaw, save_pitch, str(save_txt.contains('camera_mode: "Free"')), str(save_txt.contains("free_pos: Some("))])
+	await _tap_key(KEY_2)
+	await _frames(2)
+	print("[proof] switched away before load: mode=%s" % session.camera_mode)
+	await _tap_key(KEY_F9)
+	await _frames(1)
+	await _wait_drive_ready()
+	if session == null:
+		print("[proof] FAILED: no session after F9 load")
+		get_tree().quit(1)
+		return
+	await _frames(4)
+	var load_eye: Vector3 = session._get_free_eye()
+	var eye_err: float = load_eye.distance_to(save_eye)
+	print("[proof] load F9: mode=%s (want %s) free_pos=(%.2f, %.2f, %.2f) yaw=%.4f (want %.4f) pitch=%.4f (want %.4f) eye_err=%.4f m current=%s" % [session.camera_mode, save_mode, load_eye.x, load_eye.y, load_eye.z, session.free_yaw, save_yaw, session.free_pitch, save_pitch, eye_err, str(session.cam.current)])
+	var ok: bool = session.camera_mode == save_mode and eye_err < 0.05 and absf(session.free_yaw - save_yaw) < 0.001 and absf(session.free_pitch - save_pitch) < 0.001
+	await _save(dir, "99_after_load_free.png")
+	print("[proof] camera proof %s: 6 views saved, Key Commands saved, save/load same view=%s" % ["PASS" if ok else "FAILED", str(ok)])
+	get_tree().quit(0 if ok else 1)
+
+
 func _freeze() -> void:
 	if session != null:
 		session.set_process(false)
@@ -1305,8 +1581,8 @@ func _sound_rms(cap: AudioEffectCapture, tag: String) -> void:
 
 
 # Hold the right mouse button and move the mouse in steps, as a player does.
-func _mouse_drag(delta: Vector2) -> void:
-	var steps := 6
+func _mouse_drag(delta: Vector2, steps_in: int = 6) -> void:
+	var steps := steps_in
 	for i in range(steps):
 		var ev := InputEventMouseMotion.new()
 		ev.button_mask = MOUSE_BUTTON_MASK_RIGHT
@@ -1323,6 +1599,35 @@ func _press_key(keycode: int) -> void:
 	ev.pressed = true
 	Input.parse_input_event(ev)
 	await _frames(2)
+	var up := InputEventKey.new()
+	up.keycode = keycode
+	up.physical_keycode = keycode
+	up.pressed = false
+	Input.parse_input_event(up)
+	await _frames(1)
+
+
+func _wheel(scroll: int) -> void:
+	var ev := InputEventMouseButton.new()
+	ev.button_index = MOUSE_BUTTON_WHEEL_UP if scroll > 0 else MOUSE_BUTTON_WHEEL_DOWN
+	ev.pressed = true
+	ev.position = Vector2(640.0, 360.0)
+	Input.parse_input_event(ev)
+	var up := InputEventMouseButton.new()
+	up.button_index = ev.button_index
+	up.pressed = false
+	up.position = Vector2(640.0, 360.0)
+	Input.parse_input_event(up)
+	await _frames(1)
+
+
+# Press and release in the same frame, then wait one frame (proof only).
+func _tap_key(keycode: int) -> void:
+	var ev := InputEventKey.new()
+	ev.keycode = keycode
+	ev.physical_keycode = keycode
+	ev.pressed = true
+	Input.parse_input_event(ev)
 	var up := InputEventKey.new()
 	up.keycode = keycode
 	up.physical_keycode = keycode

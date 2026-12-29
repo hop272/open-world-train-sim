@@ -27,91 +27,67 @@ const ROW_LABELS := [
 	["quit", "Quit Open World Train Sim (Alt + F4)"],
 ]
 
-# Full Rust CONTROLS_TEXT (src/menu.rs), split at PAUSE MENU for two columns.
+# Godot Open World key list, matching the real bindings in train_session.gd,
+# main.gd and the pause menu. Split at PAUSE MENU for two columns. Actions
+# that cannot work yet (G, X, Z) are marked with * and explained in NOTES.
 const CONTROLS_TEXT := """DRIVING
-  W / Up ................ Throttle up
-  S / Down .............. Throttle down
-  D / Right ............. Brake apply
-  A / Left .............. Brake release
+  W / S, Up / Down ...... Throttle up / down
+  D / A, Right / Left ... Brake apply / release
   R ..................... Reverser
   Space ................. Horn
-  H ..................... Bell (hold)
-  O ..................... Mute sound
-  - / = ................. Sound volume down / up
-  F4 .................... Sound list
-  X ..................... Cancel AWS warning
-  G ..................... Next switch: normal / branch
-  F6 .................... Save session
-  F9 .................... Load saved session
+  H (hold) / O .......... Bell / mute sound
+  - / = ................. Volume down / up
+  F4 .................... Sound list panel (F4 closes)
+  X * ................... Cancel AWS warning
+  G * ................... Switch points: normal / branch
+  Z * ................... Electric supply override
+  F6 / F9 ............... Save session / load saved session
   F3 .................... FPS counter on / off
-  Z ..................... Electric supply override
-  F7 / F8 ............... Time back / forward (30 min)
-  Y ..................... Next weather
+  F7 / F8 / Y ........... Time -/+ 30 min / next weather
+  E / U ................. Emergency brake / headlights (Godot extras)
+  V ..................... Cab look straight ahead
 
 VIEWS
-  1 ..................... Cab
-  2 ..................... Chase
-  3 ..................... Side
-  4 ..................... Overhead
-  5 ..................... Trackside
-  6 ..................... Free
-  C ..................... Switch cab / chase
-  B ..................... Snap chase camera behind train
-  T ..................... Next trackside spot
-  Right mouse ........... Look / orbit
-  Mouse wheel ........... Zoom / move free camera
+  1 Cab  2 Chase  3 Side  4 Overhead  5 Trackside  6 Free
+  C / B ................. Cab / chase toggle / snap chase behind train
+  T ..................... Next trackside spot (Trackside view)
+  Right mouse ........... Look / orbit (hold); V resets cab look
+  Mouse wheel ........... Chase zoom / move free camera
   Free camera:
     I / K ............... Move along the line
     J / L ............... Strafe left / right
-    Q / E ............... Lower / raise
+    Q / E ............... Lower / raise (E raises here, not brake)
     Shift ............... Move faster
-    N ................... Next station
-    M ................... Next speed limit sign
+    N / M ............... Next station / next speed limit sign
 
 PAUSE MENU
-  Esc ................... Pause / continue playing
-  Enter ................. Continue playing
-  F6 .................... Save your game
-  F9 .................... Load saved session
-  F1 .................... Key Commands
-  F10 ................... Content report
-  Backspace ............. Restart
+  Esc / Enter ........... Pause / continue playing
+  F6 / F9 ............... Save your game / load saved session
+  F1 / F10 / Backspace .. Key Commands / report / restart
   F12 ................... Hide / show the on-screen display
 
 MAIN MENU
   Left / Right .......... Route
   Up / Down ............. Locomotive / consist
-  M ..................... Activity
+  M / V ................. Activity / direction
   [ / ] ................. Start point
-  V ..................... Direction
   Enter ................. Start
-  F9 .................... Resume/ Replay...
-  F2 or Tab ............. Options
+  F9 .................... Resume / Replay...
+  F2 or Tab ............. Options (B: browse content folder)
   F1 .................... Key Commands
   Esc ................... Quit
 
-OPTIONS
-  B ..................... Browse content folder
-  G ..................... Graphics quality
-  S ..................... Sharpening on / off
-  Z / X ................. Sharpening strength down / up
-  - / = ................. Sound volume
-  , / . ................. Mouse sensitivity
-  U ..................... Speed units km/h / mph
-  L ..................... Speed limit assist
-  K ..................... AWS signal warning
-  F7 / F8 ............... Time of day
-  Y ..................... Weather
-  F5 .................... Reload content folder
-  Esc or Backspace ...... Back
-
-CONTENT BROWSER
-  Up / Down ............. Pick folder
-  PageUp / PageDown ..... Page
-  Enter ................. Open folder
-  Space ................. Use this folder
-  Backspace ............. Up one folder
-  Esc ................... Cancel"""
+NOTES (this build; * = harmless hook)
+  G: no switch branch data on Open World routes;
+     logs the reason, changes nothing.
+  X: no signal aspect model; no AWS warning can
+     be active; logs only.
+  Z: no electric supply warning source; toggles a
+     flag and logs only.
+  Free view: E raises, L strafes. Elsewhere E is
+  emergency brake, U headlights. F4 sound panel;
+  H bell hold; O mute; -/= volume.
+"""
 
 const REPORT_ROWS := 30
 

@@ -15,9 +15,9 @@ extends RefCounted
 
 const SAVE_VERSION := 2
 const QUALITIES := ["Low", "Medium", "High"]
-const CAMERAS := ["Chase", "Cab", "Side"]
-const CAMERA_KEYS := {"Chase": "chase", "Cab": "cab", "Side": "side"}
-const CAMERA_NAMES := {"chase": "Chase", "cab": "Cab", "side": "Side"}
+const CAMERAS := ["Chase", "Cab", "Side", "Overhead", "Trackside", "Free"]
+const CAMERA_KEYS := {"Chase": "chase", "Cab": "cab", "Side": "side", "Overhead": "overhead", "Trackside": "trackside", "Free": "free"}
+const CAMERA_NAMES := {"chase": "Chase", "cab": "Cab", "side": "Side", "overhead": "Overhead", "trackside": "Trackside", "free": "Free"}
 const SPEED_UNITS := ["Kmh", "Mph"]
 # Rust Weather enum names (written to settings.ron / save.ron) and their menu labels.
 const WEATHERS := ["Clear", "Rain", "Fog", "Snow"]

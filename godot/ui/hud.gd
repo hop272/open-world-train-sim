@@ -18,7 +18,7 @@ const HUD_RED := Color(1.0, 0.42, 0.36)
 const SHADOW := Color(0.0, 0.0, 0.0, 0.85)
 
 const ROWS := ["SPEED", "THROTTLE", "BRAKE", "DIRECTION", "TIME", "LIMIT", "SIGNAL", "FORCES", "STATUS"]
-const CAMERA_LABELS := {"chase": "Chase cam", "cab": "Cab cam", "side": "Side cam"}
+const CAMERA_LABELS := {"chase": "Chase cam", "cab": "Cab cam", "side": "Side cam", "overhead": "Overhead cam", "trackside": "Trackside cam", "free": "Free cam"}
 const CYL_MAX_PSI := 54.0  # 64 psi * 0.85, train_core.cpp
 
 var state := {}

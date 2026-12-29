@@ -6,12 +6,21 @@ extends Node3D
 #     session.setup(train_core, train_index, track_path, store)
 # See godot/trains/README.md.
 #
-# Keys: W/S throttle, D/A brake, R reverser, E emergency, H headlight,
-# Space horn (one chime), C camera, 1 cab, 2 chase, 3 side, F3 FPS counter,
-# F12 hide HUD, V look straight ahead (cab mouse look: hold right button).
+# Keys: W/S throttle, D/A brake, R reverser, E emergency (free view: raise),
+# Space horn, H bell (hold), O mute, -/= volume, F4 sound list, X AWS cancel,
+# G switches, Z electric override, U headlights, C cab/chase, 1..6 views,
+# B chase snap, T trackside spot, V look ahead, F3 FPS, F12 HUD.
+# Cab mouse look: hold right button. Chase/free: hold right button to orbit.
+# Wheel: chase zoom, free move along view. Free camera keys: I/K along line,
+# J/L strafe, Q/E lower/raise, Shift boost, N station, M speed limit sign.
 
-const CAMERA_MODES := ["chase", "cab", "side"]
-const CAMERA_NAMES := {"chase": "Chase", "cab": "Cab", "side": "Side"}
+const CAMERA_MODES := ["cab", "chase", "side", "overhead", "trackside", "free"]
+const CAMERA_NAMES := {"cab": "Cab", "chase": "Chase", "side": "Side", "overhead": "Overhead", "trackside": "Trackside", "free": "Free"}
+const TRACKSIDE_LATERAL := [-13.0, 15.0, -18.0]
+const FREE_FLY_SPEED := 40.0
+const FREE_STRAFE_SPEED := 24.0
+const FREE_LIFT_SPEED := 18.0
+const FREE_BOOST := 4.0
 const BASE_MOUSE_SENSITIVITY := 0.0026
 const CAB_PITCH_DEFAULT := -0.02
 const REVERSER_KEYS := ["Forward", "Neutral", "Reverse"]
@@ -55,6 +64,17 @@ var free_pos = null
 var free_yaw := 0.0
 var free_pitch := 0.0
 var _saved_car_state := {}
+var _trackside_spot := 0
+var electric_override := false
+var sound_list_visible := false
+var _sound_overlay: CanvasLayer
+var _sound_panel: Control
+var _sound_font: Font
+var _held_keys := {}
+var _blocker_marks: Array = []
+var _blocker_age := 99.0
+var _station_s: Array = []
+var _stations_loaded := false
 
 
 func setup(core_obj, index: int, track_path, store_obj = null) -> void:
@@ -127,6 +147,7 @@ func setup(core_obj, index: int, track_path, store_obj = null) -> void:
 	sound.name = "CabSound"
 	add_child(sound)
 	sound.setup(store, info, sim.loco_center_offset())
+	_build_sound_overlay()
 	_place()
 	_update_sound(0.0)
 
@@ -148,6 +169,8 @@ func _process(delta: float) -> void:
 		sim.set_speed_mps(0.0)
 	_stream_update(false)
 	_place()
+	if camera_mode == "free" and input_enabled:
+		_update_free_camera(dt)
 	_update_camera()
 	_push_ui()
 	_update_sound(dt)
@@ -225,55 +248,213 @@ func look_forward() -> bool:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if not input_enabled:
-		return
 	if event is InputEventMouseMotion:
+		if not input_enabled:
+			return
 		var mm: InputEventMouseMotion = event
-		if camera_mode == "cab" and (mm.button_mask & MOUSE_BUTTON_MASK_RIGHT) != 0:
+		if (mm.button_mask & MOUSE_BUTTON_MASK_RIGHT) == 0:
+			return
+		if camera_mode == "cab":
 			_apply_look(mm.relative.x, mm.relative.y)
+		elif camera_mode == "chase":
+			var sens: float = BASE_MOUSE_SENSITIVITY * (float(store.settings.get("mouse_sensitivity", 1.0)) if store != null else 1.0)
+			chase_yaw = wrapf(chase_yaw + mm.relative.x * sens, -PI, PI)
+			chase_pitch = clampf(chase_pitch + mm.relative.y * sens, -0.10, 1.35)
+		elif camera_mode == "free":
+			var sens: float = BASE_MOUSE_SENSITIVITY * (float(store.settings.get("mouse_sensitivity", 1.0)) if store != null else 1.0)
+			free_yaw = wrapf(free_yaw + mm.relative.x * sens, -PI, PI)
+			free_pitch = clampf(free_pitch + mm.relative.y * sens, -1.45, 1.45)
+		return
+	if event is InputEventMouseButton:
+		if not input_enabled:
+			return
+		var mb: InputEventMouseButton = event
+		if mb.pressed and (mb.button_index == MOUSE_BUTTON_WHEEL_UP or mb.button_index == MOUSE_BUTTON_WHEEL_DOWN):
+			var scroll: float = 1.0 if mb.button_index == MOUSE_BUTTON_WHEEL_UP else -1.0
+			if camera_mode == "chase":
+				chase_distance = clampf(chase_distance * (1.0 - scroll * 0.10), 7.0, 95.0)
+				print("[keys] mouse wheel chase zoom distance=%.1f" % chase_distance)
+			elif camera_mode == "free":
+				var eye: Vector3 = _get_free_eye()
+				eye += _free_dir() * scroll * 9.0 * _free_boost()
+				_set_free_eye(_clamp_eye_ground(eye))
+				print("[keys] mouse wheel free move pos=%s" % str(_get_free_eye()))
 		return
 	if event is InputEventKey:
 		var k: InputEventKey = event
-		if k.keycode == KEY_SPACE:
-			if k.pressed and not k.echo and sound != null:
-				sound.play_horn()
+		if k.echo:
 			return
-		if not k.pressed or k.echo:
+		var kc: int = k.keycode
+		_held_keys[kc] = k.pressed
+		if k.physical_keycode != 0:
+			_held_keys[k.physical_keycode] = k.pressed
+		# Bell is hold: release must reach the sound even when input is off.
+		if kc == KEY_H and sound != null:
+			if k.pressed and input_enabled:
+				sound.set_bell(true)
+				print("[keys] H bell on (hold)")
+			elif not k.pressed:
+				sound.set_bell(false)
+				print("[keys] H bell off")
+			if not k.pressed:
+				return
+		if not k.pressed:
 			return
-		match k.keycode:
-			KEY_W:
+		if not input_enabled:
+			return
+		match kc:
+			KEY_SPACE:
+				if sound != null:
+					sound.play_horn()
+				print("[keys] Space horn")
+			KEY_W, KEY_UP:
 				sim.notch_up()
-			KEY_S:
+				print("[keys] W/Up throttle up -> %d" % sim.get_throttle())
+			KEY_S, KEY_DOWN:
 				sim.notch_down()
-			KEY_D:
+				print("[keys] S/Down throttle down -> %d" % sim.get_throttle())
+			KEY_D, KEY_RIGHT:
 				sim.brake_apply()
-			KEY_A:
+				print("[keys] D/Right brake apply -> %d" % sim.get_brake())
+			KEY_A, KEY_LEFT:
 				sim.brake_release()
+				print("[keys] A/Left brake release -> %d" % sim.get_brake())
 			KEY_R:
 				sim.cycle_reverser()
+				print("[keys] R reverser -> %d" % sim.get_reverser())
 			KEY_E:
-				sim.emergency_brake()
-			KEY_H:
-				lights_on = not lights_on
+				# In free view E raises the camera; elsewhere it is emergency brake.
+				if camera_mode != "free":
+					sim.emergency_brake()
+					print("[keys] E emergency brake")
+			KEY_O:
+				if sound != null:
+					var m: bool = sound.toggle_mute()
+					print("[keys] O mute %s" % ("on" if m else "off"))
+			KEY_MINUS:
+				_change_volume(-0.1)
+			KEY_EQUAL:
+				_change_volume(0.1)
+			KEY_F4:
+				_toggle_sound_list()
+			KEY_X:
+				_aws_cancel()
+			KEY_G:
+				_switch_toggle()
+			KEY_Z:
+				_electric_override()
 			KEY_C:
-				_cam_index = (_cam_index + 1) % CAMERA_MODES.size()
-				_set_camera(CAMERA_MODES[_cam_index])
+				_set_camera("chase" if camera_mode == "cab" else "cab")
 			KEY_1:
-				_cam_index = 1
 				_set_camera("cab")
 			KEY_2:
-				_cam_index = 0
 				_set_camera("chase")
 			KEY_3:
-				_cam_index = 2
 				_set_camera("side")
+			KEY_4:
+				_set_camera("overhead")
+			KEY_5:
+				_set_camera("trackside")
+			KEY_6:
+				_set_camera("free")
+			KEY_B:
+				_set_camera("chase")
+			KEY_T:
+				if camera_mode == "trackside":
+					_trackside_spot = (_trackside_spot + 1) % TRACKSIDE_LATERAL.size()
+					print("[keys] T trackside spot=%d" % _trackside_spot)
+					_update_camera()
+				else:
+					print("[keys] T ignored: T only moves spots in Trackside view (press 5)")
+			KEY_N:
+				if camera_mode == "free":
+					_free_jump_station()
+			KEY_M:
+				if camera_mode == "free":
+					_free_jump_limit()
+			KEY_U:
+				lights_on = not lights_on
+				print("[keys] U headlights %s" % ("on" if lights_on else "off"))
 			KEY_V:
 				reset_look()
+				print("[keys] V cab look reset")
 			KEY_F3:
 				toggle_fps()
+				print("[keys] F3 FPS counter %s" % ("on" if hud.show_fps else "off"))
 			KEY_F12:
 				hud.visible = not hud.visible
 				minimap.visible = hud.visible
+				print("[keys] F12 HUD %s" % ("on" if hud.visible else "off"))
+
+
+func _held(k: int) -> bool:
+	return bool(_held_keys.get(k, false))
+
+
+func _change_volume(delta: float) -> void:
+	if store == null:
+		return
+	var v: float = clampf(snappedf(float(store.settings.get("master_volume", 0.8)) + delta, 0.01), 0.0, 1.0)
+	store.settings["master_volume"] = v
+	store.save_settings()
+	print("[keys] %s master_volume=%.0f%%" % ["=" if delta > 0.0 else "-", v * 100.0])
+
+
+func _toggle_sound_list() -> void:
+	sound_list_visible = not sound_list_visible
+	if _sound_panel != null:
+		_sound_panel.visible = sound_list_visible
+		_sound_panel.queue_redraw()
+	print("[keys] F4 sound list %s (%d lines)" % ["on" if sound_list_visible else "off", _sound_list_text().split("\n").size()])
+
+
+func _sound_list_text() -> String:
+	if sound != null and sound.has_method("sound_list_text"):
+		return str(sound.sound_list_text())
+	return "SOUND FILES  (F4 to close)\nNo sound engine."
+
+
+func _build_sound_overlay() -> void:
+	_sound_overlay = CanvasLayer.new()
+	_sound_overlay.layer = 7
+	add_child(_sound_overlay)
+	_sound_panel = Control.new()
+	_sound_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_sound_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_sound_overlay.add_child(_sound_panel)
+	var f = load("res://ui/fonts/LiberationSans-Regular.ttf")
+	_sound_font = f if f is Font else ThemeDB.fallback_font
+	_sound_panel.draw.connect(_draw_sound_overlay)
+	_sound_panel.visible = false
+
+
+func _draw_sound_overlay() -> void:
+	if not sound_list_visible or _sound_panel == null:
+		return
+	var sz: Vector2 = _sound_panel.size
+	_sound_panel.draw_rect(Rect2(Vector2(14.0, 14.0), Vector2(minf(720.0, sz.x - 28.0), minf(460.0, sz.y - 28.0))), Color(0.02, 0.03, 0.04, 0.9), true)
+	_sound_panel.draw_rect(Rect2(Vector2(14.0, 14.0), Vector2(minf(720.0, sz.x - 28.0), minf(460.0, sz.y - 28.0))), Color(0.5, 0.55, 0.6, 0.8), false, 1.0)
+	var font: Font = _sound_font if _sound_font != null else ThemeDB.fallback_font
+	_sound_panel.draw_multiline_string(font, Vector2(28.0, 28.0 + font.get_ascent(13.0)), _sound_list_text(), HORIZONTAL_ALIGNMENT_LEFT, minf(680.0, sz.x - 56.0), 13, -1, Color(0.92, 0.95, 0.98))
+
+
+# X: cancel an AWS warning. Signal aspects are not part of this build yet, so
+# there is never an active warning; do nothing harmful and say so.
+func _aws_cancel() -> void:
+	print("[keys] X AWS cancel: no active AWS warning (signal aspects are not in this build yet)")
+
+
+# G: next switch normal / branch. Open World has no switch branch data in this
+# build; do nothing harmful and say so.
+func _switch_toggle() -> void:
+	print("[keys] G switch points: no switch branch data on Open World routes in this build yet (no change)")
+
+
+# Z: electric supply override. There is no electric supply warning source in
+# this build; toggle the hook flag, do nothing harmful and say so.
+func _electric_override() -> void:
+	electric_override = not electric_override
+	print("[keys] Z electric supply override %s (no supply warning source in this build yet)" % ("on" if electric_override else "off"))
 
 
 # F3 and the Options dialog share this: toggle the FPS counter and remember it.
@@ -300,6 +481,12 @@ func toggle_fps() -> void:
 
 
 func _set_camera(mode: String) -> void:
+	if not CAMERA_MODES.has(mode):
+		return
+	if mode == "chase":
+		_snap_chase()
+	elif mode == "free":
+		_init_free_camera()
 	camera_mode = mode
 	_cam_index = CAMERA_MODES.find(mode)
 	if _cam_index < 0:
@@ -307,49 +494,346 @@ func _set_camera(mode: String) -> void:
 	if store != null:
 		store.settings["camera_mode"] = CAMERA_NAMES.get(mode, "Chase")
 		store.save_settings()
+	_update_camera()
+	print("[keys] view=%s" % CAMERA_NAMES.get(mode, mode))
 
 
+# Restore/select a view without resetting its pose (Resume, start options).
 func set_camera_mode(mode: String) -> void:
+	if not CAMERA_MODES.has(mode):
+		mode = "chase"
+	if mode == "free" and free_pos == null:
+		_init_free_camera()
 	camera_mode = mode
 	_cam_index = CAMERA_MODES.find(mode)
 	if _cam_index < 0:
 		_cam_index = 0
 
 
+# B / entering Chase: orbit behind the train (yaw 0, pitch 0.30, distance 27).
+func _snap_chase() -> void:
+	chase_yaw = 0.0
+	chase_pitch = 0.30
+	chase_distance = 27.0
+
+
+func _lead_axes() -> Dictionary:
+	var lt: Transform3D = rig.lead_vehicle.global_transform
+	var fwd := Vector3(lt.basis.z.x, 0.0, lt.basis.z.z)
+	if fwd.length() < 0.0001:
+		fwd = Vector3(0.0, 0.0, 1.0)
+	fwd = fwd.normalized()
+	return {"center": lt.origin, "forward": fwd, "right": Vector3(fwd.z, 0.0, -fwd.x)}
+
+
+func _right_at(heading: float) -> Vector3:
+	return Vector3(cos(heading), 0.0, -sin(heading))
+
+
+# Free camera pose helpers ---------------------------------------------------
+
+func _free_dir() -> Vector3:
+	var cp: float = cos(free_pitch)
+	return Vector3(sin(free_yaw) * cp, -sin(free_pitch), cos(free_yaw) * cp)
+
+
+func _free_boost() -> float:
+	if _held(KEY_SHIFT) or Input.is_key_pressed(KEY_SHIFT):
+		return FREE_BOOST
+	return 1.0
+
+
+func _free_start_pose() -> Dictionary:
+	var s: float = clampf(sim.get_s_front() + 40.0, 0.0, path.length)
+	var smp: Dictionary = path.sample(s)
+	var p: Vector3 = smp["pos"]
+	var h: float = float(smp["heading"])
+	var right: Vector3 = _right_at(h)
+	var lead: Dictionary = _lead_axes()
+	var eye: Vector3 = p - right * 16.0 + Vector3.UP * 9.0
+	var target: Vector3 = (lead["center"] as Vector3) + Vector3.UP * 2.0
+	return {"eye": eye, "target": target}
+
+
+func _init_free_camera() -> void:
+	var st: Dictionary = _free_start_pose()
+	var eye: Vector3 = st["eye"]
+	var dir: Vector3 = (st["target"] as Vector3) - eye
+	free_pos = [eye.x, eye.y, eye.z]
+	free_yaw = atan2(dir.x, dir.z)
+	free_pitch = clampf(-atan2(dir.y, Vector2(dir.x, dir.z).length()), -1.45, 1.45)
+
+
+func _get_free_eye() -> Vector3:
+	if free_pos is Array and (free_pos as Array).size() == 3:
+		return Vector3(float(free_pos[0]), float(free_pos[1]), float(free_pos[2]))
+	return (_free_start_pose()["eye"] as Vector3)
+
+
+func _set_free_eye(p: Vector3) -> void:
+	free_pos = [p.x, p.y, p.z]
+
+
+func _nearest_s(pos: Vector3) -> float:
+	var arr_s: PackedFloat32Array = path.s_arr
+	var ax: PackedFloat32Array = path.x_arr
+	var az: PackedFloat32Array = path.z_arr
+	var n: int = mini(arr_s.size(), mini(ax.size(), az.size()))
+	if n <= 0:
+		return 0.0
+	var best_i := 0
+	var best_d := INF
+	for i in range(n):
+		var dx: float = pos.x - ax[i]
+		var dz: float = pos.z - az[i]
+		var d: float = dx * dx + dz * dz
+		if d < best_d:
+			best_d = d
+			best_i = i
+	return arr_s[best_i]
+
+
+func _ground_at(pos: Vector3) -> float:
+	var g := -100000.0
+	if world != null and world.has_method("ground_height"):
+		g = maxf(g, float(world.ground_height(pos.x, pos.z)))
+	if path != null and path.s_arr.size() > 0:
+		var smp: Dictionary = path.sample(_nearest_s(pos))
+		g = maxf(g, float((smp["pos"] as Vector3).y))
+	return g
+
+
+func _clamp_eye_ground(eye: Vector3) -> Vector3:
+	var g: float = _ground_at(eye)
+	if g < -90000.0:
+		return eye
+	if eye.y < g + 1.2:
+		eye.y = g + 1.2
+	return eye
+
+
+# Scenery blockers: building markers exposed by OWWorld (x, y, z at the eaves).
+# Each is treated as a box 12 m wide and 14 m high; the camera slides toward
+# the target or lifts over it so it never enters a building.
+func _blocker_refresh() -> void:
+	_blocker_age = 0.0
+	_blocker_marks.clear()
+	if world != null and world.has_method("scenery_info"):
+		var sc = world.scenery_info()
+		if sc is Dictionary:
+			var bm = (sc as Dictionary).get("building_marks", [])
+			if bm is Array:
+				_blocker_marks = bm
+
+
+func _blocked(p: Vector3) -> bool:
+	for m in _blocker_marks:
+		if not (m is Dictionary):
+			continue
+		var mx: float = float(m.get("x", 0.0))
+		var my: float = float(m.get("y", 0.0))
+		var mz: float = float(m.get("z", 0.0))
+		if absf(p.x - mx) < 6.0 and absf(p.z - mz) < 6.0 and p.y > my - 14.0 and p.y < my + 3.0:
+			return true
+	return false
+
+
+func _clear_eye(eye: Vector3, target: Vector3) -> Vector3:
+	if not _blocked(eye):
+		return eye
+	var p: Vector3 = eye
+	for i in range(160):
+		p = p.move_toward(target, 0.5)
+		if not _blocked(p):
+			return p
+	p = eye
+	for i in range(160):
+		p.y += 0.5
+		if not _blocked(p):
+			return p
+	return p
+
+
+func _free_jump_pose(s: float, forward: bool) -> void:
+	var smp: Dictionary = path.sample(clampf(s, 0.0, path.length))
+	var p: Vector3 = smp["pos"]
+	var h: float = float(smp["heading"])
+	var eye: Vector3 = p - _right_at(h) * 14.0 + Vector3.UP * 9.0
+	_set_free_eye(_clamp_eye_ground(eye))
+	free_yaw = h if forward else wrapf(h + PI, -PI, PI)
+	free_pitch = -0.14
+
+
+func _free_jump_station() -> void:
+	if not _stations_loaded:
+		_stations_loaded = true
+		_station_s.clear()
+		if world != null and world.has_method("lineside_info"):
+			var li = world.lineside_info()
+			if li is Dictionary:
+				for st in (li as Dictionary).get("stations", []):
+					if st is Dictionary:
+						var sp := Vector3(float(st.get("x", 0.0)), float(st.get("y", 0.0)), float(st.get("z", 0.0)))
+						_station_s.append(_nearest_s(sp))
+	var cur: float = _nearest_s(_get_free_eye())
+	var beat: float = cur + 45.0
+	var target := -1.0
+	for sv in _station_s:
+		var s: float = float(sv)
+		if s > beat and (target < 0.0 or s < target):
+			target = s
+	if target < 0.0 and _station_s.size() > 0:
+		target = INF
+		for sv in _station_s:
+			if float(sv) < target:
+				target = float(sv)
+	if target < 0.0:
+		target = fposmod(cur + 400.0, maxf(1.0, path.length))
+	_free_jump_pose(target, true)
+	print("[keys] N free jump station s=%.0f (%d stations)" % [target, _station_s.size()])
+
+
+func _free_jump_limit() -> void:
+	var cur: float = _nearest_s(_get_free_eye())
+	var beat: float = cur + 45.0
+	var target := -1.0
+	var arr_s: PackedFloat32Array = path.s_arr
+	var arr_l: PackedFloat32Array = path.l_arr
+	var n: int = mini(arr_s.size(), arr_l.size())
+	var prev: float = 0.0
+	var started := false
+	for i in range(n):
+		var s: float = arr_s[i]
+		if s <= beat:
+			continue
+		var lim: float = arr_l[i]
+		if not started:
+			prev = lim
+			started = true
+			continue
+		if absf(lim - prev) > 0.5:
+			target = maxf(0.0, s - 40.0)
+			break
+		prev = lim
+	if target < 0.0:
+		target = minf(path.length, cur + 400.0)
+	_free_jump_pose(target, true)
+	print("[keys] M free jump speed limit sign s=%.0f limit=%.0f km/h" % [target, path.speed_limit_for(target, sim.consist_length())])
+
+
+func _update_free_camera(dt: float) -> void:
+	var eye: Vector3 = _get_free_eye()
+	var boost: float = _free_boost()
+	var along: float = 0.0
+	if _held(KEY_I):
+		along += 1.0
+	if _held(KEY_K):
+		along -= 1.0
+	if along != 0.0:
+		# Move along the line at a fixed height above the track and fixed
+		# lateral offset, keeping within 60 m sideways and 3..250 m up.
+		var s_now: float = _nearest_s(eye)
+		var smp: Dictionary = path.sample(s_now)
+		var sp: Vector3 = smp["pos"]
+		var h: float = float(smp["heading"])
+		var right: Vector3 = _right_at(h)
+		var height: float = clampf(eye.y - sp.y, 3.0, 250.0)
+		var lateral: float = clampf((eye - sp).dot(right), -60.0, 60.0)
+		var s_next: float = clampf(s_now + along * FREE_FLY_SPEED * boost * dt, 0.0, path.length)
+		var nxt: Dictionary = path.sample(s_next)
+		var np: Vector3 = nxt["pos"]
+		var nh: float = float(nxt["heading"])
+		eye = np + _right_at(nh) * lateral + Vector3.UP * height
+		free_yaw = nh if along > 0.0 else wrapf(nh + PI, -PI, PI)
+		free_pitch = -0.14
+	else:
+		if _held(KEY_E):
+			eye.y += FREE_LIFT_SPEED * boost * dt
+		if _held(KEY_Q):
+			eye.y -= FREE_LIFT_SPEED * boost * dt
+		var right: Vector3 = Vector3(cos(free_yaw), 0.0, -sin(free_yaw))
+		if _held(KEY_L):
+			eye += right * FREE_STRAFE_SPEED * boost * dt
+		if _held(KEY_J):
+			eye -= right * FREE_STRAFE_SPEED * boost * dt
+	eye = _clamp_eye_ground(eye)
+	_set_free_eye(eye)
+
+
 func _update_camera() -> void:
 	if cam != null and not cam.current:
 		cam.make_current()
-	var lt: Transform3D = rig.lead_vehicle.global_transform
-	var ll: float = 18.0
-	if not info.is_empty():
-		ll = float(info["vehicles"][0]["length_m"])
+	_blocker_age += 0.016
+	if _blocker_age > 1.0:
+		_blocker_refresh()
+	var axes: Dictionary = _lead_axes()
+	var center: Vector3 = axes["center"]
+	var forward: Vector3 = axes["forward"]
+	var right: Vector3 = axes["right"]
 	if camera_mode == "cab":
 		var eye: Vector3 = rig.cab_eye_global()
 		# Head angles on top of the cab's start direction; the cab eye point
 		# itself is not moved.
 		var yaw: float = look_base_yaw - look_yaw
 		var pitch: float = look_base_pitch - look_pitch
-		var b: Basis = lt.basis * Basis.from_euler(Vector3(-pitch, PI + yaw, 0.0))
+		var b: Basis = rig.lead_vehicle.global_transform.basis * Basis.from_euler(Vector3(-pitch, PI + yaw, 0.0))
 		cam.global_transform = Transform3D(b, eye)
 		cam.fov = 64.0
 		cam.near = 0.06
+	elif camera_mode == "chase":
+		var target: Vector3 = center + Vector3.UP * 2.2
+		var cp: float = cos(chase_pitch)
+		var offset: Vector3 = (-forward * cos(chase_yaw) * cp + right * sin(chase_yaw) * cp + Vector3.UP * sin(chase_pitch)) * chase_distance
+		var eye: Vector3 = _clamp_eye_ground(target + offset)
+		eye = _clear_eye(eye, target)
+		cam.global_position = eye
+		if eye.distance_squared_to(target) > 0.01:
+			cam.look_at(target, Vector3.UP)
+		cam.fov = 52.0
+		cam.near = 0.1
 	elif camera_mode == "side":
-		var dist: float = clampf(10.0 + ll * 0.72, 13.0, 25.0)
-		var p: Vector3 = lt * Vector3(dist, 1.7 + ll * 0.06, -ll * 0.15)
-		cam.global_position = p
-		var target: Vector3 = lt * Vector3(0.0, 2.0, -minf(4.5, ll * 0.3))
+		var target: Vector3 = center + Vector3.UP * 2.2
+		var eye: Vector3 = _clear_eye(center + right * 13.0 + forward * 2.0 + Vector3.UP * 3.8, target)
+		cam.global_position = eye
+		cam.look_at(target, Vector3.UP)
+		cam.fov = 55.0
+		cam.near = 0.1
+	elif camera_mode == "overhead":
+		var target: Vector3 = center + forward * 2.0
+		var eye: Vector3 = _clear_eye(center - forward * 6.0 + Vector3.UP * 40.0, target)
+		cam.global_position = eye
 		cam.look_at(target, Vector3.UP)
 		cam.fov = 50.0
 		cam.near = 0.1
+	elif camera_mode == "trackside":
+		var sf: float = sim.get_s_front()
+		var len_s: float = path.length
+		var near_s: float = clampf(minf(sf + 70.0, len_s - 15.0), 20.0, maxf(20.0, len_s - 15.0))
+		var mid_s: float = clampf(len_s * 0.45, 60.0, maxf(60.0, len_s - 15.0))
+		var far_s: float = clampf(len_s * 0.80, 60.0, maxf(60.0, len_s - 15.0))
+		var spot_s: float = [near_s, mid_s, far_s][clampi(_trackside_spot, 0, 2)]
+		var smp: Dictionary = path.sample(spot_s)
+		var pos: Vector3 = smp["pos"]
+		var lateral: float = float(TRACKSIDE_LATERAL[clampi(_trackside_spot, 0, 2)])
+		var target: Vector3 = center + Vector3.UP * 2.2
+		var eye: Vector3 = _clear_eye(pos - _right_at(float(smp["heading"])) * lateral + Vector3.UP * 5.2, target)
+		cam.global_position = eye
+		if eye.distance_squared_to(target) > 0.01:
+			cam.look_at(target, Vector3.UP)
+		cam.fov = 48.0
+		cam.near = 0.1
 	else:
-		# Chase: above and just behind the leading vehicle, looking ahead.
-		var back: float = clampf(ll * 0.36, 5.0, 6.8)
-		var high: float = clampf(0.26 * ll + 1.9, 4.2, 5.4)
-		var p: Vector3 = lt * Vector3(-(1.1 + 0.05 * ll), high, -back)
-		cam.global_position = p
-		var target: Vector3 = lt * Vector3(0.0, 2.2, 0.3 * ll + 1.0)
-		cam.look_at(target, (lt.basis.y).normalized())
-		cam.fov = 62.0
+		# Free: position, yaw and pitch are saved in save.ron.
+		var eye: Vector3 = _clamp_eye_ground(_get_free_eye())
+		var dir: Vector3 = _free_dir()
+		if dir.length() < 0.0001:
+			dir = Vector3(0.0, 0.0, 1.0)
+		dir = dir.normalized()
+		var target: Vector3 = eye + dir * 20.0
+		eye = _clear_eye(eye, target)
+		cam.global_position = eye
+		cam.look_at(target, Vector3.UP)
+		cam.fov = 60.0
 		cam.near = 0.1
 
 

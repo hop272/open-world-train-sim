@@ -38,9 +38,11 @@ const WHEEL_HEIGHT_M := 0.6    # Rust clack = loco_pos - 0.9 m = track + 0.6 m
 const HORN_HEIGHT_M := 3.7     # Rust horn = loco_pos + 2.2 m
 const ROLL_LEVEL := 0.36
 const ROLL_POWER := 1.15
+const BELL_HEIGHT_M := 3.0
 
 var store
 var electric := false
+var muted := false
 var loco_offset := 0.0
 var _loops := {}                            # snd -> AudioStreamPlayer3D (idle load wind squeal hum)
 var _rolling: Array[AudioStreamPlayer3D] = []
@@ -51,6 +53,9 @@ var _clack_ready := false
 var _clack_last_s := 0.0
 var _last_clack_db := SILENCE_DB
 var _horn: AudioStreamPlayer3D
+var _bell: AudioStreamPlayer3D
+var _bell_gain := 0.0
+var bell_count := 0
 var _horn_gain := 1.0
 var _roll_rng := RandomNumberGenerator.new()
 var last_levels := {}
@@ -73,6 +78,7 @@ func setup(store_obj, info: Dictionary, loco_center_offset: float) -> void:
 		_loops[snd] = p
 	_rolling_stream = _make_rolling_stream()
 	_horn = _make_3d("Sound_horn", _stream("horn", false))
+	_bell = _make_3d("Sound_bell", _make_bell_stream())
 
 
 func _stream(snd: String, looped: bool) -> AudioStream:
@@ -157,9 +163,93 @@ func _make_rolling_stream() -> AudioStreamWAV:
 
 
 func master() -> float:
+	if muted:
+		return 0.0
 	if store == null:
 		return 0.8
 	return clampf(float(store.settings.get("master_volume", 0.8)), 0.0, 1.0)
+
+
+# O: mute / unmute all cab sound (runtime only, not saved in settings.ron).
+func toggle_mute() -> bool:
+	muted = not muted
+	if muted:
+		if _bell != null and _bell.playing:
+			_bell.stop()
+	return muted
+
+
+# H (hold): bell rings while the key is held. It plays on the bell layer at
+# the locomotive and stops when the key is released.
+func set_bell(on: bool) -> bool:
+	if _bell == null or _bell.stream == null:
+		return false
+	if on:
+		if not _bell.playing:
+			_bell.play()
+			bell_count += 1
+	else:
+		_bell.stop()
+	return _bell.playing
+
+
+func bell_playing() -> bool:
+	return _bell != null and _bell.playing
+
+
+func sound_list_text() -> String:
+	var lines: Array = []
+	lines.append("SOUND FILES  (F4 to close)")
+	lines.append("Master: %s, %.0f%%   |   Sources: %d   |   O mute, - / = volume" % ["MUTED" if muted else "on", master() * 100.0, _loops.size() + _rolling.size() + _clacks.size() + 2 + 1])
+	lines.append("")
+	lines.append("Loaded WAV files (res://trains/assets/sounds):")
+	for snd in ["idle", "load", "wind", "squeal", "hum", "horn", "clack", "aws"]:
+		var ok: bool = ResourceLoader.exists(SOUND_DIR + snd + ".wav") or FileAccess.file_exists(SOUND_DIR + snd + ".wav")
+		lines.append("  %-8s %s" % [snd, "loaded" if ok else "missing"])
+	lines.append("")
+	lines.append("Generated loops (no WAV file):")
+	lines.append("  rolling  %d bogie players at wheel level" % _rolling.size())
+	lines.append("  bell     %s (H hold, %d rings)" % ["ringing" if bell_playing() else "idle", bell_count])
+	lines.append("")
+	lines.append("Engine: %s" % ("electric hum" if electric else "diesel idle + load"))
+	lines.append("Master mute: %s   Master volume: %.0f%%" % ["on" if muted else "off", master() * 100.0])
+	return "\n".join(PackedStringArray(lines))
+
+
+# Bell: two inharmonic strike tones, 0.5 s apart, 1.6 s seamless loop.
+# 16-bit mono, 22050 Hz. Called on H press (hold) and stopped on release.
+func _make_bell_stream() -> AudioStreamWAV:
+	const RATE := 22050
+	const FRAMES := 35280   # 1.6 s
+	var buf := PackedFloat32Array()
+	buf.resize(FRAMES)
+	var peak := 0.0001
+	for i in range(FRAMES):
+		var t: float = float(i) / float(RATE)
+		var s := 0.0
+		for strike in range(2):
+			var dt: float = t - float(strike) * 0.8
+			if dt < 0.0:
+				dt += 1.6
+			if dt < 1.2:
+				var env: float = exp(-4.8 * dt)
+				s += (0.62 * sin(TAU * 880.0 * dt) + 0.24 * sin(TAU * 1777.0 * dt) + 0.10 * sin(TAU * 2637.0 * dt) + 0.04 * sin(TAU * 3560.0 * dt)) * env
+		buf[i] = s
+		peak = maxf(peak, absf(s))
+	var data := PackedByteArray()
+	data.resize(FRAMES * 2)
+	var gain: float = 0.55 / peak
+	for i in range(FRAMES):
+		data.encode_s16(i * 2, int(clampf(buf[i] * gain, -1.0, 1.0) * 32000.0))
+	var st := AudioStreamWAV.new()
+	st.format = AudioStreamWAV.FORMAT_16_BITS
+	st.mix_rate = RATE
+	st.stereo = false
+	st.data = data
+	st.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	st.loop_begin = 0
+	st.loop_end = FRAMES
+	return st
 
 
 # OpenRails inverse-distance gain, the Rust sound_engine.rs formula.
@@ -301,6 +391,11 @@ func update_sound(_dt: float, s_front: float, kmh: float, throttle_n: int, brake
 	if _horn != null:
 		_horn.global_position = loco_pos + Vector3(0.0, HORN_HEIGHT_M, 0.0)
 		_horn_gain = inverse_distance_gain(ear.distance_to(_horn.global_position))
+	# --- bell: position and gain while held ------------------------------------
+	if _bell != null:
+		_bell.global_position = loco_pos + Vector3(0.0, BELL_HEIGHT_M, 0.0)
+		_bell_gain = inverse_distance_gain(ear.distance_to(_bell.global_position))
+		_bell.volume_db = linear_to_db(clampf(0.62 * m * _bell_gain, 0.0, 1.0)) if m > 0.001 else SILENCE_DB
 	# --- rail joints: each vehicle's leading bogie fires when it crosses -------
 	_update_clacks(s_front, kmh, m, ear, wheels, loco_pos)
 	last_levels = lv
@@ -388,6 +483,9 @@ func spatial_report() -> Dictionary:
 		"wheel_gain": float(last_levels.get("wheel_gain", 1.0)),
 		"horn_dist": (_ear().distance_to(_horn.global_position) if _horn != null else 0.0),
 		"horn_gain": _horn_gain,
+		"bell_playing": bell_playing(),
+		"bell_count": bell_count,
+		"muted": muted,
 		"bogies": _rolling.size(),
 		"clack_players": _clacks.size(),
 		"rolling_level": float(last_levels.get("rolling", 0.0)),
