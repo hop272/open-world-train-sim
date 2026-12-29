@@ -56,8 +56,7 @@ var look_base_yaw := 0.0     # radians, from the cab's start direction
 var look_base_pitch := 0.0   # radians, positive looks down
 var _cam_index := 0
 var _headlight: SpotLight3D
-# Save.ron version 2 hooks: camera pose fields and per-car state. Later jobs
-# fill the chase/free camera controls and the per-car physics restore.
+# Save.ron version 2 fields: camera pose and per-car state.
 var chase_yaw := 0.0
 var chase_pitch := 0.30
 var chase_distance := 27.0
@@ -167,9 +166,7 @@ func _process(delta: float) -> void:
 	else:
 		clock_s = fposmod(clock_s + dt, 86400.0)
 	elapsed_s += dt
-	var sf: float = sim.get_s_front()
-	var smp: Dictionary = path.sample(sf)
-	sim.step(dt, float(smp["grade"]), path.speed_limit_for(sf, sim.consist_length()))
+	_step_sim(dt)
 	if sim.get_s_front() > path.length:
 		sim.set_s_front(path.length)
 		sim.set_speed_mps(0.0)
@@ -191,6 +188,19 @@ func _stream_s() -> float:
 func _stream_update(flush: bool) -> void:
 	if world != null and sim != null and world.has_method("update_stream"):
 		world.update_stream(_stream_s(), flush)
+
+
+# Advance one physics step with the grade at each vehicle's own track position.
+func _step_sim(dt: float) -> void:
+	if sim == null or path == null:
+		return
+	var sf: float = sim.get_s_front()
+	var ncar: int = sim.car_count()
+	var grades := PackedFloat32Array()
+	grades.resize(ncar)
+	for i in range(ncar):
+		grades[i] = float(path.sample(clampf(float(sim.car_s(i)), 0.0, path.length))["grade"])
+	sim.step_cars(dt, grades, path.speed_limit_for(sf, sim.consist_length()))
 
 
 func _place() -> void:
@@ -1046,23 +1056,21 @@ func _canon_weather(v: Variant) -> String:
 # Snapshot of the driving state in the Rust save.ron layout (version 2).
 func save_snapshot(point_id: String, route_name: String, route_index: int) -> Dictionary:
 	var rv: int = sim.get_reverser()
-	var nv: int = int(info.get("vehicles", []).size())
 	var spd: float = sim.get_speed_mps()
-	var pipe: float = sim.brake_pipe_psi()
-	var cyl: float = sim.brake_cyl_psi()
 	var car_s: Array = []
 	var car_v: Array = []
 	var slack: Array = []
 	var pipe_arr: Array = []
 	var cyl_arr: Array = []
 	var tilt: Array = []
-	for i in range(nv):
+	for i in range(sim.car_count()):
 		car_s.append(float(sim.car_s(i)))
-		car_v.append(spd)
-		slack.append(0.0)
-		pipe_arr.append(pipe)
-		cyl_arr.append(cyl)
-		tilt.append(0.0)
+		car_v.append(float(sim.car_speed_mps(i)))
+		pipe_arr.append(float(sim.car_brake_pipe_psi(i)))
+		cyl_arr.append(float(sim.car_brake_cyl_psi(i)))
+		tilt.append(float(sim.car_tilt_rad(i)))
+	for i in range(sim.coupler_count()):
+		slack.append(float(sim.coupler_slack_m(i)))
 	var weather := _canon_weather(store.settings.get("weather", "Clear")) if store != null else "Clear"
 	var branches: Array = []
 	if store != null and store.settings.get("branch_switches", []) is Array:
@@ -1098,7 +1106,7 @@ func save_snapshot(point_id: String, route_name: String, route_index: int) -> Di
 		"brake_pipe_psi": pipe_arr,
 		"brake_cylinder_psi": cyl_arr,
 		"tilt_rad": tilt,
-		"brake_command": float(clampi(sim.get_brake(), 0, 5)) / 5.0,
+		"brake_command": float(sim.air_command()) if sim.has_method("air_command") else float(clampi(sim.get_brake(), 0, 5)) / 5.0,
 		"time_of_day": fposmod(clock_s / 3600.0, 24.0),
 		"weather": weather,
 		"branch_switches": branches,
@@ -1126,15 +1134,39 @@ func apply_save(d: Dictionary) -> void:
 	free_pos = fp.duplicate() if fp is Array and fp.size() == 3 else null
 	free_yaw = float(d.get("free_yaw", free_yaw))
 	free_pitch = float(d.get("free_pitch", free_pitch))
-	# Per-car hooks: keep the saved lists for later jobs; TrainCore has no
-	# per-car restore setters yet.
+	# Per-car state: restore each body and coupler through the TrainSim
+	# setters, then freeze the air brake command at the saved value so the
+	# restored pipe and cylinder pressures do not jump on the next step.
+	var ncar: int = sim.car_count()
+	var cs: Array = d.get("car_s_m", []) if d.get("car_s_m", []) is Array else []
+	var cv: Array = d.get("car_speed_mps", []) if d.get("car_speed_mps", []) is Array else []
+	var sl: Array = d.get("coupler_slack_m", []) if d.get("coupler_slack_m", []) is Array else []
+	var pp: Array = d.get("brake_pipe_psi", []) if d.get("brake_pipe_psi", []) is Array else []
+	var cc: Array = d.get("brake_cylinder_psi", []) if d.get("brake_cylinder_psi", []) is Array else []
+	var tt: Array = d.get("tilt_rad", []) if d.get("tilt_rad", []) is Array else []
+	for i in range(ncar):
+		if i < cs.size():
+			sim.set_car_s(i, float(cs[i]))
+		if i < cv.size():
+			sim.set_car_speed_mps(i, float(cv[i]))
+		if i < pp.size():
+			sim.set_car_brake_pipe_psi(i, float(pp[i]))
+		if i < cc.size():
+			sim.set_car_brake_cyl_psi(i, float(cc[i]))
+		if i < tt.size():
+			sim.set_car_tilt_rad(i, float(tt[i]))
+	for i in range(sim.coupler_count()):
+		if i < sl.size():
+			sim.set_coupler_slack_m(i, float(sl[i]))
+	if sim.has_method("set_air_command"):
+		sim.set_air_command(float(d.get("brake_command", float(sim.get_brake()) / 5.0)))
 	_saved_car_state = {
-		"car_s_m": d.get("car_s_m", []),
-		"car_speed_mps": d.get("car_speed_mps", []),
-		"coupler_slack_m": d.get("coupler_slack_m", []),
-		"brake_pipe_psi": d.get("brake_pipe_psi", []),
-		"brake_cylinder_psi": d.get("brake_cylinder_psi", []),
-		"tilt_rad": d.get("tilt_rad", []),
+		"car_s_m": cs,
+		"car_speed_mps": cv,
+		"coupler_slack_m": sl,
+		"brake_pipe_psi": pp,
+		"brake_cylinder_psi": cc,
+		"tilt_rad": tt,
 		"brake_command": float(d.get("brake_command", 0.0)),
 	}
 	# Clock and weather hooks: put saved values back into settings.
@@ -1162,9 +1194,7 @@ func simulate(seconds: float) -> void:
 		clock_s = fposmod(clock_s + seconds, 86400.0)
 	elapsed_s += seconds
 	for i in range(steps):
-		var sf: float = sim.get_s_front()
-		var smp: Dictionary = path.sample(sf)
-		sim.step(0.05, float(smp["grade"]), path.speed_limit_for(sf, sim.consist_length()))
+		_step_sim(0.05)
 		_stream_update(true)
 		_update_sound(0.05)
 	_place()

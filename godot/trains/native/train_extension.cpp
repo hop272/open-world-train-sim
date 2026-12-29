@@ -481,21 +481,62 @@ public:
     bool get_enforce_speed_limit() const { return enforce_limit; }
 
     void step(double dt, double grade_pct, double limit_kmh) { sim.step((float)dt, (float)grade_pct, (float)limit_kmh, enforce_limit); }
+    void step_cars(double dt, const PackedFloat32Array& grades, double limit_kmh) {
+        sim.step_cars((float)dt, grades.size() > 0 ? grades.ptr() : nullptr, grades.size(), (float)limit_kmh, enforce_limit);
+    }
     void set_throttle(int n) { sim.throttle = n < 0 ? 0 : (n > 8 ? 8 : n); }
     int get_throttle() const { return sim.throttle; }
     void set_brake(int n) { sim.brake = n < 0 ? 0 : (n > 5 ? 5 : n); }
     int get_brake() const { return sim.brake; }
     void set_reverser(int n) { sim.reverser = ((n % 3) + 3) % 3; }
     int get_reverser() const { return sim.reverser; }
-    void set_s_front(double s) { sim.s_front = (float)s; }
+    void set_s_front(double s) {
+        float ns = (float)s;
+        int n = sim.car_count();
+        if (n > 0) {
+            float delta = ns - sim.s_front;
+            for (int i = 0; i < n; i++) sim.car_s_m[i] += delta;
+        }
+        sim.s_front = ns;
+    }
     double get_s_front() const { return sim.s_front; }
-    void set_speed_mps(double v) { sim.speed_mps = (float)v; }
+    void set_speed_mps(double v) {
+        float nv = (float)v;
+        for (int i = 0; i < sim.car_count(); i++) sim.car_v[i] = nv;
+        sim.speed_mps = nv;
+    }
     double get_speed_mps() const { return sim.speed_mps; }
     double speed_kmh() const { return sim.speed_kmh(); }
     double speed_mph() const { return sim.speed_mph(); }
     double consist_length() const { return sim.consist_length; }
     double loco_center_offset() const { return sim.loco_center_offset; }
+    int car_count() const { return sim.car_count(); }
+    int coupler_count() const { return sim.coupler_count(); }
     double car_s(int car) const { return sim.car_s(car); }
+    double car_com_s(int car) const { return sim.car_com_s(car); }
+    double car_mass_kg(int car) const { return sim.car_mass(car); }
+    double car_length_m(int car) const { return sim.car_length(car); }
+    double car_speed_mps(int car) const { return sim.car_speed_mps(car); }
+    double car_brake_ratio(int car) const { return sim.car_brake_ratio_at(car); }
+    double car_brake_pipe_psi(int car) const { return sim.car_brake_pipe_psi(car); }
+    double car_brake_cyl_psi(int car) const { return sim.car_brake_cyl_psi(car); }
+    double car_traction_kn(int car) const { return sim.car_traction_force_n(car) / 1000.0; }
+    double car_resistance_kn(int car) const { return sim.car_resistance_force_n(car) / 1000.0; }
+    double car_brake_force_kn(int car) const { return sim.car_brake_force_n(car) / 1000.0; }
+    double car_gravity_kn(int car) const { return sim.car_gravity_force_n(car) / 1000.0; }
+    double car_tilt_rad(int car) const { return sim.car_tilt(car); }
+    double coupler_slack_m(int i) const { return sim.coupler_slack(i); }
+    double coupler_force_kn(int i) const { return sim.coupler_force(i) / 1000.0; }
+    double coupler_force_limit_kn() const { return tcore::Sim::COUPLER_FORCE_LIMIT_N / 1000.0; }
+    double max_coupler_force_kn() const { return sim.max_coupler_force_n / 1000.0; }
+    double air_command() const { return sim.air_brake_command(); }
+    void set_car_s(int car, double s) { sim.set_car_s(car, (float)s); }
+    void set_car_speed_mps(int car, double v) { sim.set_car_speed_mps(car, (float)v); }
+    void set_coupler_slack_m(int i, double slack) { sim.set_coupler_slack(i, (float)slack); }
+    void set_car_brake_pipe_psi(int car, double psi) { sim.set_car_brake_pipe_psi(car, (float)psi); }
+    void set_car_brake_cyl_psi(int car, double psi) { sim.set_car_brake_cyl_psi(car, (float)psi); }
+    void set_car_tilt_rad(int car, double rad) { sim.set_car_tilt(car, (float)rad); }
+    void set_air_command(double frac) { sim.set_air_command((float)frac); }
     double max_speed_kmh() const { return sim.max_speed_kmh(); }
     double brake_pipe_psi() const { return sim.brake_pipe_psi; }
     double brake_cyl_psi() const { return sim.brake_cyl_psi; }
@@ -525,6 +566,7 @@ protected:
     static void _bind_methods() {
         ClassDB::bind_method(D_METHOD("setup", "index"), &TrainSim::setup);
         ClassDB::bind_method(D_METHOD("step", "dt", "grade_pct", "limit_kmh"), &TrainSim::step);
+        ClassDB::bind_method(D_METHOD("step_cars", "dt", "grades", "limit_kmh"), &TrainSim::step_cars);
         ClassDB::bind_method(D_METHOD("set_throttle", "n"), &TrainSim::set_throttle);
         ClassDB::bind_method(D_METHOD("get_throttle"), &TrainSim::get_throttle);
         ClassDB::bind_method(D_METHOD("set_brake", "n"), &TrainSim::set_brake);
@@ -539,7 +581,33 @@ protected:
         ClassDB::bind_method(D_METHOD("speed_mph"), &TrainSim::speed_mph);
         ClassDB::bind_method(D_METHOD("consist_length"), &TrainSim::consist_length);
         ClassDB::bind_method(D_METHOD("loco_center_offset"), &TrainSim::loco_center_offset);
+        ClassDB::bind_method(D_METHOD("car_count"), &TrainSim::car_count);
+        ClassDB::bind_method(D_METHOD("coupler_count"), &TrainSim::coupler_count);
         ClassDB::bind_method(D_METHOD("car_s", "car"), &TrainSim::car_s);
+        ClassDB::bind_method(D_METHOD("car_com_s", "car"), &TrainSim::car_com_s);
+        ClassDB::bind_method(D_METHOD("car_mass_kg", "car"), &TrainSim::car_mass_kg);
+        ClassDB::bind_method(D_METHOD("car_length_m", "car"), &TrainSim::car_length_m);
+        ClassDB::bind_method(D_METHOD("car_speed_mps", "car"), &TrainSim::car_speed_mps);
+        ClassDB::bind_method(D_METHOD("car_brake_ratio", "car"), &TrainSim::car_brake_ratio);
+        ClassDB::bind_method(D_METHOD("car_brake_pipe_psi", "car"), &TrainSim::car_brake_pipe_psi);
+        ClassDB::bind_method(D_METHOD("car_brake_cyl_psi", "car"), &TrainSim::car_brake_cyl_psi);
+        ClassDB::bind_method(D_METHOD("car_traction_kn", "car"), &TrainSim::car_traction_kn);
+        ClassDB::bind_method(D_METHOD("car_resistance_kn", "car"), &TrainSim::car_resistance_kn);
+        ClassDB::bind_method(D_METHOD("car_brake_force_kn", "car"), &TrainSim::car_brake_force_kn);
+        ClassDB::bind_method(D_METHOD("car_gravity_kn", "car"), &TrainSim::car_gravity_kn);
+        ClassDB::bind_method(D_METHOD("car_tilt_rad", "car"), &TrainSim::car_tilt_rad);
+        ClassDB::bind_method(D_METHOD("coupler_slack_m", "i"), &TrainSim::coupler_slack_m);
+        ClassDB::bind_method(D_METHOD("coupler_force_kn", "i"), &TrainSim::coupler_force_kn);
+        ClassDB::bind_method(D_METHOD("coupler_force_limit_kn"), &TrainSim::coupler_force_limit_kn);
+        ClassDB::bind_method(D_METHOD("max_coupler_force_kn"), &TrainSim::max_coupler_force_kn);
+        ClassDB::bind_method(D_METHOD("air_command"), &TrainSim::air_command);
+        ClassDB::bind_method(D_METHOD("set_car_s", "car", "s"), &TrainSim::set_car_s);
+        ClassDB::bind_method(D_METHOD("set_car_speed_mps", "car", "v"), &TrainSim::set_car_speed_mps);
+        ClassDB::bind_method(D_METHOD("set_coupler_slack_m", "i", "slack"), &TrainSim::set_coupler_slack_m);
+        ClassDB::bind_method(D_METHOD("set_car_brake_pipe_psi", "car", "psi"), &TrainSim::set_car_brake_pipe_psi);
+        ClassDB::bind_method(D_METHOD("set_car_brake_cyl_psi", "car", "psi"), &TrainSim::set_car_brake_cyl_psi);
+        ClassDB::bind_method(D_METHOD("set_car_tilt_rad", "car", "rad"), &TrainSim::set_car_tilt_rad);
+        ClassDB::bind_method(D_METHOD("set_air_command", "frac"), &TrainSim::set_air_command);
         ClassDB::bind_method(D_METHOD("max_speed_kmh"), &TrainSim::max_speed_kmh);
         ClassDB::bind_method(D_METHOD("brake_pipe_psi"), &TrainSim::brake_pipe_psi);
         ClassDB::bind_method(D_METHOD("brake_cyl_psi"), &TrainSim::brake_cyl_psi);
@@ -599,7 +667,17 @@ public:
             v["label"] = String::utf8(d.vehicles[i].label.c_str());
             v["cab"] = String::utf8(d.vehicles[i].cab.c_str());
             v["length_m"] = d.coupler_face_length_m(i);
+            v["body_length_m"] = d.vehicles[i].length_m;
             v["kind"] = d.vehicles[i].kind;
+            v["mass_kg"] = d.vehicles[i].mass_t * 1000.0f;
+            v["power_kw"] = d.vehicles[i].power_kw;
+            v["max_tractive_kn"] = d.vehicles[i].max_tractive_kn;
+            v["max_brake_kn"] = d.vehicles[i].max_brake_kn;
+            v["bogie_centre_length_m"] = d.vehicles[i].bogie_centre_length_m;
+            v["rigid_wheelbase_m"] = d.vehicles[i].rigid_wheelbase_m;
+            v["wheel_radius_m"] = d.vehicles[i].wheel_radius_m;
+            v["bogie_count"] = d.vehicles[i].bogie_count;
+            v["powered_axles"] = d.vehicles[i].powered_axles;
             vehicles.append(v);
             offsets.append(d.vehicle_center_offset(i));
             lengths.append(d.coupler_face_length_m(i));

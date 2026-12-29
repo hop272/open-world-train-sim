@@ -186,22 +186,31 @@ int cab_index_for(const std::string& cab_id);  // index into catalog, or -1
 const char* reverser_label(int rev);
 
 // ------------------------------------------------------------- simulation --
-// Driving model per train, ported from the Rust core physics: tractive effort
-// limited by maximum force, power and Curtius-Kniffler wheel/rail adhesion;
-// Davis rolling and air resistance with starting friction; gravity on the
-// grade; brake-shoe friction; speed-limit warning and optional assist; plus
-// air-brake gauge pressures for the cab dials.
+// Per-car driving model following OpenRails behaviour: each vehicle has its
+// own mass, length, centre of mass and speed along the line, its own traction,
+// Davis resistance, gravity and brake cylinder. Couplers carry draft (pull)
+// and buff (push) forces across a free slack zone, using OpenRails'
+// acceleration-matching coupler force equations. The air brake pipe pressure
+// travels from the front car to the rear, so the rear brakes later than the
+// front. All formulas are written here independently from the OpenRails
+// description and the Rust core's physics notes.
 struct Sim {
+    static constexpr float COUPLER_SLACK_FREE_M = 0.03f;   // free play per coupler
+    static constexpr float COUPLER_SLACK_MAX_M = 0.035f;   // full travel stop
+    static constexpr float COUPLER_FORCE_LIMIT_N = 1200000.0f;  // draft gear limit
+    static constexpr float MAX_CYL_PSI = 64.0f;            // full service cylinder
+    static constexpr float PIPE_RELEASE_PSI = 90.0f;       // brake pipe release
+
     int train_index = 0;
     float s_front = 0.0f;    // metres from the start of the line to the train front
-    float speed_mps = 0.0f;  // signed, positive in the direction of increasing s
+    float speed_mps = 0.0f;  // lead car signed speed, positive towards increasing s
     int throttle = 0;        // 0..8
     int brake = 0;           // 0..5
     int reverser = 0;        // 0 = forward, 1 = neutral, 2 = reverse
     float consist_length = 0.0f;
     float loco_center_offset = 0.0f;
 
-    // Live state for the cab gauges and HUD.
+    // Live state for the cab gauges and HUD (lead car values and train totals).
     float brake_pipe_psi = 90.0f;
     float brake_cyl_psi = 0.0f;
     float main_res_psi = 100.0f;
@@ -217,8 +226,41 @@ struct Sim {
     int auto_brake_notch = 0;
     float limit_grade_pct = 0.0f;
 
+    // Per-car state. Index 0 is the front of the train; following cars sit
+    // behind it at lower track distance. Couplers are indexed 0..n-2, between
+    // car i and car i+1.
+    std::vector<float> car_s_m;            // centre of mass track distance, m
+    std::vector<float> car_v;              // signed speed along the line, m/s
+    std::vector<float> car_wheel_distance; // signed distance run, m
+    std::vector<float> car_mass_kg;
+    std::vector<float> car_length_m;       // coupler-face length, m
+    std::vector<float> car_brake_ratio;    // brake force / vehicle weight
+    std::vector<float> car_tilt_rad;       // body pitch from bogie rail heights
+    std::vector<float> car_pipe_psi;
+    std::vector<float> car_cyl_psi;
+    std::vector<float> car_pipe_at_command;
+    std::vector<float> car_traction_n;     // signed traction at the rail
+    std::vector<float> car_resistance_n;   // Davis plus starting resistance, N
+    std::vector<float> car_brake_n;        // brake shoe force at the wheel, N
+    std::vector<float> car_gravity_n;      // signed gravity along +s, N
+    std::vector<float> coupler_slack_m;    // positive stretched, negative bunched
+    std::vector<float> coupler_force_n;    // tension (draft) positive, compression negative
+
+    // Air brake pipe timing, per command change.
+    float air_command = 1.0f;              // 0 release .. 1 full service
+    float air_time_s = 0.0f;
+    float air_command_time_s = 0.0f;
+    float propagation_delay_s = 0.10f;     // each car starts later than the one ahead
+    float pipe_ramp_s = 0.15f;
+    float cyl_apply_tau_s = 0.35f;
+    float cyl_release_tau_s = 0.70f;
+    float max_coupler_force_n = 0.0f;      // largest magnitude seen in this run
+
     void reset(int index);
+    // Uniform grade step (front grade for all cars) used by simple callers.
     void step(float dt, float grade_pct, float limit_kmh, bool enforce_limit);
+    // Per-car grade step: grades[i] is the grade at car i in percent.
+    void step_cars(float dt, const float* grades_pct, int grade_count, float limit_kmh, bool enforce_limit);
     float speed_kmh() const;
     float speed_mph() const;
     float max_speed_kmh() const;
@@ -228,7 +270,6 @@ struct Sim {
     float traction_power_kw() const;
     float amps() const;     // cab ammeter reading, x100 A
     float load_pct() const; // fraction of available power in use, 0..100
-    float car_s(int car) const;
     float distance_to_stop_m() const;
     void notch_up();
     void notch_down();
@@ -237,11 +278,31 @@ struct Sim {
     void cycle_reverser();
     void emergency_brake();
 
-private:
-    float m_drive_force(float v) const;
-    float m_resistance(float v) const;
-    float m_brake_force(float v) const;
-    float m_adhesion_limit(float v) const;
+    int car_count() const;
+    int coupler_count() const;
+    float car_s(int car) const;
+    float car_speed_mps(int car) const;
+    float car_com_s(int car) const;
+    float car_mass(int car) const;
+    float car_length(int car) const;
+    float car_brake_ratio_at(int car) const;
+    float car_brake_pipe_psi(int car) const;
+    float car_brake_cyl_psi(int car) const;
+    float car_traction_force_n(int car) const;
+    float car_resistance_force_n(int car) const;
+    float car_brake_force_n(int car) const;
+    float car_gravity_force_n(int car) const;
+    float car_tilt(int car) const;
+    float coupler_slack(int i) const;
+    float coupler_force(int i) const;
+    void set_car_s(int car, float s);
+    void set_car_speed_mps(int car, float v);
+    void set_coupler_slack(int i, float slack);
+    void set_car_brake_pipe_psi(int car, float psi);
+    void set_car_brake_cyl_psi(int car, float psi);
+    void set_car_tilt(int car, float rad);
+    void set_air_command(float frac);
+    float air_brake_command() const;
 };
 
 // -------------------------------------------------------- train geometry ---

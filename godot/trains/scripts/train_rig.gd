@@ -10,6 +10,7 @@ var lead_vehicle: Node3D
 var cab_info := {}
 var cab_vehicle_index := 0
 var _lead_body: Array = []
+var _bogie_half: Array = []
 
 
 func setup(core_obj, train_index: int) -> void:
@@ -19,6 +20,12 @@ func setup(core_obj, train_index: int) -> void:
 	add_child(model)
 	var info: Dictionary = core.train_info(index)
 	lead_vehicle = model.vehicle(0)
+	_bogie_half.clear()
+	for vd in info.get("vehicles", []):
+		var bcl: float = float((vd as Dictionary).get("bogie_centre_length_m", 0.0))
+		var rwb: float = float((vd as Dictionary).get("rigid_wheelbase_m", 2.4384))
+		var half: float = 0.5 * bcl if bcl > 0.0 else 0.5 * rwb
+		_bogie_half.append(maxf(half, 0.5))
 	var cab_id: String = str(info["cab"])
 	cab_info = core.cab_info(cab_id)
 	cab = core.build_cab(cab_id)
@@ -32,12 +39,18 @@ func setup(core_obj, train_index: int) -> void:
 			_lead_body.append(c)
 
 
-# Put every vehicle on the line at its own position along the path.
+# Put every vehicle on the line at its own position along the path. Each
+# body is fitted through its front and rear bogie rail heights, so it pitches
+# on gradients and follows the chord of a curve without floating or sinking.
 func place(sim, path) -> void:
 	var n: int = model.vehicle_count()
 	for i in range(n):
 		var v: Node3D = model.vehicle(i)
-		v.global_transform = path.transform_at(sim.car_s(i))
+		var cs: float = sim.car_s(i)
+		var half: float = float(_bogie_half[i]) if i < _bogie_half.size() else 0.0
+		v.global_transform = path.transform_vehicle(cs, half)
+		if sim.has_method("set_car_tilt_rad"):
+			sim.set_car_tilt_rad(i, path.bogie_tilt(cs, half))
 	model.set_wheel_distance(sim.wheel_distance_m())
 
 

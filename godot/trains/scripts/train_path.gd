@@ -187,6 +187,43 @@ func heading_at(s: float) -> float:
 	return float(smp["heading"])
 
 
+# World transform of a vehicle whose centre is at distance s along the line,
+# fitted through the rail heights at its front and rear bogies. Vehicle local
+# +Z is forward, +Y up. The body centre sits at the mean of the two bogie rail
+# heights and its pitch comes from the difference between them.
+func transform_vehicle(center_s: float, half_bogie_m: float) -> Transform3D:
+	var half: float = maxf(0.0, half_bogie_m)
+	var s_f: float = clampf(center_s + half, 0.0, length)
+	var s_r: float = clampf(center_s - half, 0.0, length)
+	var pf: Vector3 = sample(s_f)["pos"]
+	var pr: Vector3 = sample(s_r)["pos"]
+	var dir: Vector3 = pf - pr
+	if dir.length() < 0.0001:
+		return transform_at(center_s)
+	var fwd: Vector3 = dir.normalized()
+	var mid: Vector3 = (pf + pr) * 0.5
+	var side: Vector3 = Vector3.UP.cross(fwd)
+	if side.length() < 0.0001:
+		side = Vector3.RIGHT
+	side = side.normalized()
+	var up: Vector3 = fwd.cross(side).normalized()
+	return Transform3D(Basis(side, up, fwd), mid)
+
+
+# Body pitch (radians, positive nose up) from the two bogie rail heights.
+func bogie_tilt(center_s: float, half_bogie_m: float) -> float:
+	var half: float = maxf(0.0, half_bogie_m)
+	var s_f: float = clampf(center_s + half, 0.0, length)
+	var s_r: float = clampf(center_s - half, 0.0, length)
+	var pf: Vector3 = sample(s_f)["pos"]
+	var pr: Vector3 = sample(s_r)["pos"]
+	var dir: Vector3 = pf - pr
+	if dir.length() < 0.0001:
+		var g: float = float(sample(center_s)["grade"]) / 100.0
+		return atan(g)
+	return asin(clampf(dir.normalized().y, -1.0, 1.0))
+
+
 # World transform of a vehicle whose centre is at distance s along the line.
 # Vehicle local +Z is forward, +Y up.
 func transform_at(s: float) -> Transform3D:
