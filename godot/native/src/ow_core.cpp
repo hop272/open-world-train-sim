@@ -93,6 +93,7 @@ struct RawEdge {
     std::vector<V2> pts;
     std::string usage, service;
     bool main_line = false;
+    bool tunnel = false;  // bore: part of the route graph, not drawn as an open-air track
 };
 
 struct Track {
@@ -349,7 +350,10 @@ bool World::load_data() {
         std::string service = tags->s("service");
         if (service == "derail" || service == "runaway") continue;
         std::string tunnel = tags->s("tunnel");
-        if (!tunnel.empty() && tunnel != "no") continue; // bores are under the hill, not drawn on it
+        // Tunnel ways stay in the route graph: the route drives into the bore, the ground
+        // is raised over it and the scenery builder draws the bore rails and the portals.
+        // They are not drawn as open-air tracks (see prepare_tracks).
+        bool is_tunnel = !tunnel.empty() && tunnel != "no";
         if (is_dead(*tags)) continue;
         const JValue *nodes = e.get("nodes");
         const JValue *geom = e.get("geometry");
@@ -359,6 +363,7 @@ bool World::load_data() {
         re.usage = tags->s("usage");
         re.service = service;
         re.main_line = (re.usage == "main" || re.usage == "branch" || re.usage.empty()) && service.empty();
+        re.tunnel = is_tunnel;
         for (size_t i = 0; i < nodes->arr.size(); ++i) {
             const JValue &g = geom->arr[i];
             re.pts.push_back(I.to_local(g.n("lat"), g.n("lon")));
@@ -379,6 +384,7 @@ bool World::load_data() {
                 piece.usage = re.usage;
                 piece.service = re.service;
                 piece.main_line = re.main_line;
+                piece.tunnel = re.tunnel;
                 piece.start_node = tmp_nodes[start].first;
                 piece.end_node = tmp_nodes[i].first;
                 for (size_t k = start; k <= i; ++k) piece.pts.push_back(tmp_nodes[k].second);
@@ -704,6 +710,7 @@ static void prepare_tracks(World::Impl &I, const WorldConfig &cfg) {
     double s_lo = -cfg.back - 20.0, s_hi = cfg.ahead + 20.0;
     for (int ei = 0; ei < (int)I.raw.size(); ++ei) {
         const RawEdge &re = I.raw[ei];
+        if (re.tunnel) continue;  // bores are under the hill: the scenery bore carries the track
         std::vector<Piece> pieces = clip_edge(I, re, s_lo, s_hi, cfg.track_half);
         for (Piece &pc : pieces) {
             if (pc.pts.size() < 2) continue;
@@ -1081,7 +1088,21 @@ void World::build_ground() {
                 double nat = I.dem_at_xy(x, z);
                 I.gn[id] = nat;
                 drow[j] = 0; frow[j] = 0; flat[j] = 1;
-                row[j] = tun ? std::max(nat, cover) : std::min(nat, cap);
+                if (tun) {
+                    // Rust tunnel rule: raise the ground to the bore apex plus roof cover
+                    // over the bore width, then blend back to the natural hillside.
+                    double capc = std::max(nat, cover);
+                    double d = std::fabs(t);
+                    if (d <= scenery_const::kTunnelCoverHalfW) {
+                        row[j] = capc;
+                    } else {
+                        double u = std::min(1.0, (d - scenery_const::kTunnelCoverHalfW) / scenery_const::kTunnelCoverBlend);
+                        double sm = u * u * (3.0 - 2.0 * u);
+                        row[j] = capc + (nat - capc) * sm;
+                    }
+                } else {
+                    row[j] = std::min(nat, cap);
+                }
             }
             for (int j = 0; j < I.nt; ++j) {
                 size_t id = (size_t)i * I.nt + j;

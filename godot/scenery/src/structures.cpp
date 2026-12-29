@@ -28,65 +28,59 @@ Vec3 bpt(const Frame& f, double lat_right, double above_rail) {
   return W(f.p + f.r * lat_right, f.y + above_rail);
 }
 
-// Bore cross-section profile (lateral right, above rail top).
-const int kBoreN = 14;
-void bore_profile(double* lat, double* up) {
-  const double hw = scenery_const::kTunnelBoreHalfW;  // 3.2
-  const double c = 3.7;                               // arch springing above rail top
-  const double fl = -scenery_const::kTunnelFloorDrop;
+// Cross-section outline (Rust bore_outline): foot on the left, arch points from the left
+// springing over the apex to the right springing, foot on the right.
+const int kBoreN = 11;  // 1 foot + 9 arch points (steps 8) + 1 foot
+int bore_outline(double half, double floor_drop, double arch_c, double radius, int steps, double* lat, double* up) {
   int k = 0;
-  lat[k] = -hw; up[k] = fl; ++k;
-  lat[k] = -hw; up[k] = c; ++k;
-  for (int i = 0; i <= 10; ++i) {
-    double a = 3.14159265358979 * (1.0 - i / 10.0);
-    lat[k] = hw * std::cos(a);
-    up[k] = c + hw * std::sin(a);
+  lat[k] = -half; up[k] = -floor_drop; ++k;
+  for (int i = 0; i <= steps; ++i) {
+    double a = 3.14159265358979 * (1.0 - (double)i / steps);
+    lat[k] = radius * std::cos(a);
+    up[k] = arch_c + radius * std::sin(a);
     ++k;
   }
-  lat[k] = hw; up[k] = fl; ++k;
-  (void)k;
+  lat[k] = half; up[k] = -floor_drop; ++k;
+  return k;
 }
-
-// Portal outline helpers: outer and inner profiles at angle parameter.
-// Inner opening: bore walls at +-3.2 up to 3.7, semicircle radius 3.2 to apex 6.9,
-// down to the foot at -2.0. Outer: walls at +-5.0 up to 3.7, semicircle radius 5.0.
-const double kFoot = -2.0;
 
 void tunnel_bore(Ctx& c, const RailSpan& sp) {
   Mesh& m = c.sc->structure_mesh;
   SceneryCounts& cnt = c.sc->counts;
   if (sp.s1 - sp.s0 < 1.0) return;
-  int n = std::max(1, (int)std::ceil((sp.s1 - sp.s0) / 4.0));
+  int n = std::max(1, (int)std::ceil((sp.s1 - sp.s0) / 3.0));
   std::vector<Frame> rings;
   rings.reserve(n + 1);
   for (int i = 0; i <= n; ++i) rings.push_back(frame_at(c, sp.s0 + (sp.s1 - sp.s0) * i / n));
   double lat[kBoreN], up[kBoreN];
-  bore_profile(lat, up);
+  int nn = bore_outline(scenery_const::kTunnelBoreHalfW, scenery_const::kTunnelFloorDrop, scenery_const::kTunnelArchC,
+                        scenery_const::kTunnelArchR, 8, lat, up);
+  (void)nn;
 
   auto strip = [&](const Frame& a, const Frame& b, double l0, double u0, double l1, double u1, Col col) {
     quad2(m, bpt(a, l0, u0), bpt(a, l1, u1), bpt(b, l1, u1), bpt(b, l0, u0), col);
   };
-  const Col dark{0.13f, 0.13f, 0.14f};
-  const Col lining{0.42f, 0.41f, 0.39f};
-  const Col floor_c{0.10f, 0.10f, 0.11f};
+  const Col dark{0.16f, 0.16f, 0.17f};
+  const Col lining{0.60f, 0.58f, 0.56f};
+  const Col floor_c{0.12f, 0.12f, 0.125f};
   const Col ballast_c{0.34f, 0.32f, 0.30f};
   const Col rail_c{0.44f, 0.44f, 0.46f};
   for (size_t i = 0; i + 1 < rings.size(); ++i) {
     const Frame& a = rings[i];
     const Frame& b = rings[i + 1];
     double s_mid = 0.5 * (a.s + b.s);
-    double near_end = std::min(s_mid - sp.s0, sp.s1 - s_mid);
-    Col wall = near_end < 4.0 ? lining : dark;
-    // Walls and arch (inward faces of the tube).
+    bool near_end = (s_mid - sp.s0) <= 4.0 || (sp.s1 - s_mid) <= 4.0;
+    Col wall = near_end ? lining : dark;
+    // Walls and arch (the inside of the tube).
     for (int k = 0; k + 1 < kBoreN; ++k) strip(a, b, lat[k], up[k], lat[k + 1], up[k + 1], wall);
-    // Floor of the bore.
-    strip(a, b, -3.2, -1.25, 3.2, -1.25, floor_c);
-    // Ballast prism inside the bore.
+    // Floor across the feet, under the ballast.
+    strip(a, b, -scenery_const::kTunnelBoreHalfW, -scenery_const::kTunnelFloorDrop, scenery_const::kTunnelBoreHalfW,
+          -scenery_const::kTunnelFloorDrop, floor_c);
+    // Track inside the bore: ballast prism and two rails (the open-air track stops at the portal).
     const double rh = 0.7175;  // half standard gauge (1.435 m)
     strip(a, b, -2.45, -0.67, -1.70, -0.24, ballast_c);
     strip(a, b, -1.70, -0.24, 1.70, -0.24, ballast_c);
     strip(a, b, 1.70, -0.24, 2.45, -0.67, ballast_c);
-    // Two rails.
     for (int sgn = -1; sgn <= 1; sgn += 2) {
       double rl = sgn * rh;
       strip(a, b, rl - 0.037, 0.0, rl + 0.037, 0.0, rail_c);
@@ -97,64 +91,56 @@ void tunnel_bore(Ctx& c, const RailSpan& sp) {
   cnt.tunnels_placed++;
 }
 
+// Portal face at a tunnel end (Rust build_portal): a stone headwall ring between the bore
+// outline and an outer outline that reaches the hill around the portal, an outer shell
+// band and reveal into the hill, and a stone sill. The face stands 0.25 m outside the
+// tunnel start so the cut terrain ends behind it and the opening is always clear.
 void tunnel_portal(Ctx& c, const RailSpan& sp, bool at_start) {
   Mesh& m = c.sc->structure_mesh;
   SceneryCounts& cnt = c.sc->counts;
-  const double inward = at_start ? 1.0 : -1.0;  // direction into the tunnel
+  const double inward = at_start ? 1.0 : -1.0;
   const double s_edge = at_start ? sp.s0 : sp.s1;
-  const double s_face = s_edge - inward * 0.25;  // face 0.25 m outside the tunnel start
-  const double s_back = s_face + inward * 0.8;   // 0.8 m thick headwall
+  const double s_face = s_edge - inward * 0.25;
+  const double thick = 0.8;
   Frame ff = frame_at(c, s_face);
-  Frame fb = frame_at(c, s_back);
-  // Stone colours.
-  Col face_c{0.74f, 0.72f, 0.68f};
-  Col dark_face{0.64f, 0.62f, 0.58f};
-  Col shell_c{0.58f, 0.56f, 0.53f};
-  Col soffit{0.24f, 0.23f, 0.22f};
-  // Random stone variation per block side.
-  double var = 0.94 + 0.12 * hash01((long long)std::floor(s_face * 0.7), at_start ? 3 : 4, 271);
-  Col fc = mul(face_c, var);
-  Col fcd = mul(dark_face, var);
-
-  // Front ring between two lateral/vertical profiles (outer minus inner via quads).
-  // 1. Side piers: |u| from 3.2 to 5.0, from -2.0 to 3.7.
-  for (int sgn = -1; sgn <= 1; sgn += 2) {
-    double u0 = sgn * 3.2, u1 = sgn * 5.0;
-    quad2(m, bpt(ff, u0, kFoot), bpt(ff, u1, kFoot), bpt(ff, u1, 3.7), bpt(ff, u0, 3.7), fc);
-    // Outer side wall of the headwall block.
-    quad2(m, bpt(ff, u1, kFoot), bpt(fb, u1, kFoot), bpt(fb, u1, 3.7), bpt(ff, u1, 3.7), shell_c);
-    // Reveal (the jamb facing into the mouth).
-    quad2(m, bpt(ff, u0, kFoot), bpt(fb, u0, kFoot), bpt(fb, u0, 3.7), bpt(ff, u0, 3.7), soffit);
-    // Top of the pier block is covered by the arch ring; no cap needed.
+  // The outer headwall must reach the hill face around the portal: take the highest
+  // ground near the face and keep the arch above it.
+  const double outer_half = 5.0, outer_r = 5.0, outer_foot = 2.0;
+  double hill_top = ff.y + scenery_const::kTunnelArchApex + 0.25;
+  for (double ds : {0.0, 1.5, 3.5}) {
+    Frame fs = frame_at(c, s_face + inward * ds);
+    for (double lt : {-12.0, -8.0, -5.5, 0.0, 5.5, 8.0, 12.0}) {
+      V2 q = fs.p + fs.r * lt;
+      hill_top = std::max(hill_top, c.ground(q) + 0.25);
+    }
   }
-  // 2. Arch ring and extrados/intrados.
-  const int N = 10;
-  const double spr = 3.7;
-  for (int i = 0; i < N; ++i) {
-    double a0 = 3.14159265358979 * (1.0 - (double)i / N), a1 = 3.14159265358979 * (1.0 - (double)(i + 1) / N);
-    double in0x = 3.2 * std::cos(a0), in0y = spr + 3.2 * std::sin(a0);
-    double in1x = 3.2 * std::cos(a1), in1y = spr + 3.2 * std::sin(a1);
-    double out0x = 5.0 * std::cos(a0), out0y = spr + 5.0 * std::sin(a0);
-    double out1x = 5.0 * std::cos(a1), out1y = spr + 5.0 * std::sin(a1);
-    Col stone = (i % 2 == 0) ? fc : fcd;
-    // Face voussoirs (between inner and outer arch).
-    quad2(m, bpt(ff, out0x, out0y), bpt(ff, in0x, in0y), bpt(ff, in1x, in1y), bpt(ff, out1x, out1y), stone);
-    // Intrados (soffit) of the arch.
-    quad2(m, bpt(ff, in0x, in0y), bpt(fb, in0x, in0y), bpt(fb, in1x, in1y), bpt(ff, in1x, in1y), soffit);
-    // Extrados (outer shell of the headwall above the arch).
-    quad2(m, bpt(ff, out0x, out0y), bpt(fb, out0x, out0y), bpt(fb, out1x, out1y), bpt(ff, out1x, out1y), shell_c);
+  const double min_outer_c = scenery_const::kTunnelArchC - (outer_r - scenery_const::kTunnelArchR - 0.3);
+  const double outer_c = std::max((hill_top - ff.y) - outer_r, min_outer_c);
+  double ilat[kBoreN], iup[kBoreN], olat[kBoreN], oup[kBoreN];
+  bore_outline(scenery_const::kTunnelBoreHalfW, scenery_const::kTunnelFloorDrop, scenery_const::kTunnelArchC,
+               scenery_const::kTunnelArchR, 8, ilat, iup);
+  bore_outline(outer_half, outer_foot, outer_c, outer_r, 8, olat, oup);
+  auto wp = [&](double lat_r, double above, double off) {
+    return W(ff.p + ff.r * lat_r + ff.t * off, ff.y + above);
+  };
+  double var = 0.94 + 0.10 * hash01((long long)std::floor(s_face * 0.7), at_start ? 3 : 4, 271);
+  const Col face_c = mul(Col{0.98f, 0.96f, 0.92f}, var);
+  const Col shell_c = mul(Col{0.86f, 0.84f, 0.80f}, var);
+  const Col soffit{0.32f, 0.31f, 0.30f};
+  for (int j = 0; j + 1 < kBoreN; ++j) {
+    double ix0 = ilat[j], iy0 = iup[j], ix1 = ilat[j + 1], iy1 = iup[j + 1];
+    double ox0 = olat[j], oy0 = oup[j], ox1 = olat[j + 1], oy1 = oup[j + 1];
+    // Headwall face around the opening.
+    quad2(m, wp(ix0, iy0, 0.0), wp(ix1, iy1, 0.0), wp(ox1, oy1, 0.0), wp(ox0, oy0, 0.0), face_c);
+    // Outer shell band into the hill.
+    quad2(m, wp(ox0, oy0, 0.0), wp(ox1, oy1, 0.0), wp(ox1, oy1, inward * thick), wp(ox0, oy0, inward * thick), shell_c);
+    // Reveal of the opening (the dark edge inside the portal).
+    quad2(m, wp(ix0, iy0, 0.0), wp(ix1, iy1, 0.0), wp(ix1, iy1, inward * thick), wp(ix0, iy0, inward * thick), soffit);
   }
-  // 3. Back ring face (visible from inside the mouth only as the bore lining).
-  //    Not needed: the bore lining walls start at s_edge behind the portal back.
-  // 4. Plinth course along the foot (darker stone strip at the base of the face).
-  for (int sgn = -1; sgn <= 1; sgn += 2) {
-    double u0 = sgn * 3.2, u1 = sgn * 5.06;
-    quad2(m, bpt(ff, u0, kFoot - 0.35), bpt(ff, u1, kFoot - 0.35), bpt(ff, u1, kFoot + 0.15), bpt(ff, u0, kFoot + 0.15), fcd);
-  }
-  // 5. Coping slab on top of the headwall (a slight cap that reads as stone coping).
-  //    The extrados apex is at rail + 8.7; a small cap box along it.
-  Vec3 cap_c = W(ff.p + ff.r * 0.0, ff.y + 3.7 + 5.0 + 0.08);
-  box(m, cap_c, Wdir(ff.r), UP, Wdir(ff.t), 5.1, 0.12, 0.46, mul(fc, 1.05));
+  // Sill under the opening: a stone threshold from the face into the bore.
+  const double fd = -scenery_const::kTunnelFloorDrop;
+  quad2(m, wp(-scenery_const::kTunnelBoreHalfW, fd, 0.0), wp(scenery_const::kTunnelBoreHalfW, fd, 0.0),
+        wp(scenery_const::kTunnelBoreHalfW, fd, inward * thick), wp(-scenery_const::kTunnelBoreHalfW, fd, inward * thick), soffit);
   cnt.tunnel_portals++;
 }
 

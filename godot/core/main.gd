@@ -569,6 +569,7 @@ func _run_proof(dir: String) -> void:
 			print("[proof] 21-23 tunnel at world s=%.1f..%.1f" % [t0, t1])
 			break
 
+
 	# ---- Junctions and yard: hidden debug point (OW_DEBUG_POINT=tuebingen) ----
 	var dbg_pts := TrackSource.debug_points()
 	print("[proof] hidden debug points active: %s" % str(dbg_pts.map(func(p): return p["id"])))
