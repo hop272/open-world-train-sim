@@ -1068,8 +1068,32 @@ func _scan_water() -> Dictionary:
 				var ab: AABB = mi.get_aabb()
 				var area: float = ab.size.x * ab.size.z
 				if best.is_empty() or area > float(best["area"]):
-					best = {"area": area, "center": ab.get_center(), "size": ab.size}
+					best = {"area": area, "center": ab.get_center(), "size": ab.size, "node": mi}
 	return best
+
+
+# A visible water vertex near the middle of the water mesh (not hidden under land).
+func _water_view_point(mi: MeshInstance3D, centre: Vector3) -> Dictionary:
+	var arrs: Array = mi.mesh.surface_get_arrays(0)
+	if arrs.size() == 0:
+		return {"pos": centre, "ok": false}
+	var verts: PackedVector3Array = arrs[Mesh.ARRAY_VERTEX]
+	var gt: Transform3D = mi.global_transform
+	var best := Vector3.ZERO
+	var best_d := 1e20
+	var found := false
+	var step: int = maxi(1, verts.size() / 3000)
+	for i in range(0, verts.size(), step):
+		var v: Vector3 = gt * verts[i]
+		var gh: float = float(world.ground_height(v.x, v.z))
+		if v.y < gh - 0.12:
+			continue
+		var d: float = Vector2(v.x - centre.x, v.z - centre.z).length()
+		if d < best_d:
+			best_d = d
+			best = v
+			found = true
+	return {"pos": best, "ok": found}
 
 
 func _run_look(dir: String) -> void:
@@ -1078,13 +1102,15 @@ func _run_look(dir: String) -> void:
 	var pfx: String = (tag + "_") if tag != "" else ""
 	var perf_all: bool = OS.get_environment("OW_LOOK_PERF_ALL") == "1"
 	var perf_n: int = maxi(1, int(OS.get_environment("OW_LOOK_PERF_N")) if OS.get_environment("OW_LOOK_PERF_N") != "" else 3)
+	var only: String = OS.get_environment("OW_LOOK_ONLY").strip_edges()
 	_ensure_env()
 	_open_menu()
 	await _frames(2)
 	menu.select_train(1)
 	menu.select_point(0)
 	await _frames(2)
-	await _look_shot(dir, pfx + "01_menu.png", "menu", perf_n, false)
+	if only == "" or only == "menu":
+		await _look_shot(dir, pfx + "01_menu.png", "menu", perf_n, false)
 	menu.start_requested.emit(1, "scenario_stirling")
 	await _frames(2)
 	if session == null or world == null or path == null:
@@ -1108,100 +1134,106 @@ func _run_look(dir: String) -> void:
 		st_path_s = _path_s_near(stw.x, stw.z)
 	var plat_s_w: float = st_path_s + first_s
 	print("[look] half=%.1f station_s=%.1f" % [float(world.ground_height(stw.x, stw.z)) if not st.is_empty() else 0.0, st_path_s])
+	if only == "":
+		# 1. Outside side view at the station (train stopped at the platform).
+		session.set_camera_mode("side")
+		session.sim.set_s_front(st_path_s + 14.0)
+		session.sim.set_speed_mps(0.0)
+		session.sim.set_throttle(0)
+		session.sim.set_brake(0)
+		session.refresh_view()
+		await _look_shot(dir, pfx + "02_side_station.png", "side_station", perf_n, perf_all)
 
-	# 1. Outside side view at the station (train stopped at the platform).
-	session.set_camera_mode("side")
-	session.sim.set_s_front(st_path_s + 14.0)
-	session.sim.set_speed_mps(0.0)
-	session.sim.set_throttle(0)
-	session.sim.set_brake(0)
-	session.refresh_view()
-	await _look_shot(dir, pfx + "02_side_station.png", "side_station", perf_n, perf_all)
+		# 2. Station wide: all platforms, name board and footbridge.
+		_cam(world.rail_point(plat_s_w - 48.0, -30.0, 12.0), world.rail_point(plat_s_w + 12.0, 0.0, 1.0), 62.0)
+		await _look_shot(dir, pfx + "03_station.png", "station", perf_n, perf_all)
 
-	# 2. Station wide: all platforms, name board and footbridge.
-	_cam(world.rail_point(plat_s_w - 48.0, -30.0, 12.0), world.rail_point(plat_s_w + 12.0, 0.0, 1.0), 62.0)
-	await _look_shot(dir, pfx + "03_station.png", "station", perf_n, perf_all)
+		# 3. Pass-by at the platform at about 96 km/h.
+		session.set_camera_mode("chase")
+		session.sim.set_reverser(0)
+		session.sim.set_throttle(6)
+		session.sim.set_brake(0)
+		session.sim.set_s_front(st_path_s + 18.0)
+		session.sim.set_speed_mps(26.7)
+		session.refresh_view()
+		_cam(world.rail_point(plat_s_w - 5.0, 19.0, 3.4), world.rail_point(plat_s_w + 8.0, 0.0, 2.2), 58.0)
+		await _look_shot(dir, pfx + "04_pass_by.png", "pass_by", perf_n, perf_all)
 
-	# 3. Pass-by at the platform at about 96 km/h.
-	session.set_camera_mode("chase")
-	session.sim.set_reverser(0)
-	session.sim.set_throttle(6)
-	session.sim.set_brake(0)
-	session.sim.set_s_front(st_path_s + 18.0)
-	session.sim.set_speed_mps(26.7)
-	session.refresh_view()
-	_cam(world.rail_point(plat_s_w - 5.0, 19.0, 3.4), world.rail_point(plat_s_w + 8.0, 0.0, 2.2), 58.0)
-	await _look_shot(dir, pfx + "04_pass_by.png", "pass_by", perf_n, perf_all)
+		# 4. HST at about 96 km/h: cab with HUD, chase, outside side.
+		session.set_camera_mode("cab")
+		session.sim.set_s_front(st_path_s + 40.0)
+		session.sim.set_speed_mps(0.0)
+		session.sim.set_throttle(0)
+		session.sim.set_brake(0)
+		session.sim.set_reverser(0)
+		session.reset_look()
+		session.simulate(2.0)
+		session.sim.set_throttle(6)
+		var t_acc := 0.0
+		while session.sim.speed_kmh() < 95.0 and t_acc < 120.0:
+			session.simulate(1.0)
+			t_acc += 1.0
+		session.refresh_view()
+		print("[look] 96 km/h: speed=%.1f km/h s=%.1f m" % [session.sim.speed_kmh(), session.sim.get_s_front()])
+		await _look_shot(dir, pfx + "05_cab_96kmh.png", "cab_96", perf_n, perf_all)
+		session.set_camera_mode("chase")
+		session.refresh_view()
+		await _look_shot(dir, pfx + "06_chase_96kmh.png", "chase_96", perf_n, perf_all)
+		session.set_camera_mode("side")
+		session.refresh_view()
+		await _look_shot(dir, pfx + "07_side_96kmh.png", "side_96", perf_n, perf_all)
+		session.sim.set_speed_mps(0.0)
+		session.sim.set_throttle(0)
+		session.set_camera_mode("chase")
 
-	# 4. HST at about 96 km/h: cab with HUD, chase, outside side.
-	session.set_camera_mode("cab")
-	session.sim.set_s_front(st_path_s + 40.0)
-	session.sim.set_speed_mps(0.0)
-	session.sim.set_throttle(0)
-	session.sim.set_brake(0)
-	session.sim.set_reverser(0)
-	session.reset_look()
-	session.simulate(2.0)
-	session.sim.set_throttle(6)
-	var t_acc := 0.0
-	while session.sim.speed_kmh() < 95.0 and t_acc < 120.0:
-		session.simulate(1.0)
-		t_acc += 1.0
-	session.refresh_view()
-	print("[look] 96 km/h: speed=%.1f km/h s=%.1f m" % [session.sim.speed_kmh(), session.sim.get_s_front()])
-	await _look_shot(dir, pfx + "05_cab_96kmh.png", "cab_96", perf_n, perf_all)
-	session.set_camera_mode("chase")
-	session.refresh_view()
-	await _look_shot(dir, pfx + "06_chase_96kmh.png", "chase_96", perf_n, perf_all)
-	session.set_camera_mode("side")
-	session.refresh_view()
-	await _look_shot(dir, pfx + "07_side_96kmh.png", "side_96", perf_n, perf_all)
-	session.sim.set_speed_mps(0.0)
-	session.sim.set_throttle(0)
-	session.set_camera_mode("chase")
-
-	# 5. Cutting: chase view, then the cut bank from outside the line.
-	var cut_s: float = 2440.0 - first_s
-	session.sim.set_s_front(cut_s + 75.0)
-	session.refresh_view()
-	await _look_shot(dir, pfx + "08_cutting.png", "cutting", perf_n, perf_all)
-	session.rig.visible = false
-	session.hud.visible = false
-	session.minimap.visible = false
-	_cam(world.rail_point(cut_s + 155.0, -46.0, 8.0), world.rail_point(cut_s + 115.0, 55.0, 15.0), 62.0)
-	await _look_shot(dir, pfx + "09_cutting_outside.png", "cutting_outside", perf_n, perf_all)
+		# 5. Cutting: chase view, then the cut bank from outside the line.
+		var cut_s: float = 2440.0 - first_s
+		session.sim.set_s_front(cut_s + 75.0)
+		session.refresh_view()
+		await _look_shot(dir, pfx + "08_cutting.png", "cutting", perf_n, perf_all)
+		session.rig.visible = false
+		session.hud.visible = false
+		session.minimap.visible = false
+		_cam(world.rail_point(cut_s + 155.0, -46.0, 8.0), world.rail_point(cut_s + 115.0, 55.0, 15.0), 62.0)
+		await _look_shot(dir, pfx + "09_cutting_outside.png", "cutting_outside", perf_n, perf_all)
 
 	# 6. Water: stream along the line until a tile with a water area is loaded.
-	var wbest := {}
-	var ws := 250.0
-	while ws < path.length - 250.0:
-		session.sim.set_s_front(ws)
-		session.sim.set_speed_mps(0.0)
-		session.refresh_view()
-		await _frames(3)
-		var w: Dictionary = _scan_water()
-		if not w.is_empty() and float(w["area"]) > 60.0 and (wbest.is_empty() or float(w["area"]) > float(wbest["area"])):
-			wbest = w.duplicate()
-			wbest["s"] = ws
-			if float(w["area"]) > 400.0:
-				break
-		ws += 120.0
-	if not wbest.is_empty():
-		session.sim.set_s_front(float(wbest["s"]))
-		session.sim.set_speed_mps(0.0)
-		session.refresh_view()
-		await _frames(3)
-		var wc: Vector3 = wbest["center"]
-		var wsize: Vector3 = wbest["size"]
-		var reach: float = clampf(maxf(wsize.x, wsize.z) * 0.28, 9.0, 30.0)
-		_cam(wc + Vector3(reach, 3.2 + reach * 0.10, reach), wc + Vector3(0.0, 0.0, 0.0), 58.0)
-		print("[look] water centre=(%.1f,%.2f,%.1f) size=(%.1f,%.1f,%.1f) area=%.0f" % [wc.x, wc.y, wc.z, wsize.x, wsize.y, wsize.z, float(wbest["area"])])
-		await _look_shot(dir, pfx + "10_water.png", "water", perf_n, perf_all)
-	else:
-		print("[look] no water area found in the loaded corridor")
-	session.rig.visible = true
-	session.hud.visible = true
-	session.minimap.visible = true
+	if only == "" or only == "water":
+		var wbest := {}
+		var ws := 250.0
+		while ws < path.length - 250.0:
+			session.sim.set_s_front(ws)
+			session.sim.set_speed_mps(0.0)
+			session.refresh_view()
+			await _frames(3)
+			var w: Dictionary = _scan_water()
+			if not w.is_empty() and float(w["area"]) > 60.0 and (wbest.is_empty() or float(w["area"]) > float(wbest["area"])):
+				wbest = w.duplicate()
+				wbest["s"] = ws
+				if float(w["area"]) > 400.0:
+					break
+			ws += 120.0
+		if not wbest.is_empty():
+			session.sim.set_s_front(float(wbest["s"]))
+			session.sim.set_speed_mps(0.0)
+			session.refresh_view()
+			await _frames(3)
+			var wc: Vector3 = wbest["center"]
+			var wsize: Vector3 = wbest["size"]
+			var wnode: MeshInstance3D = wbest["node"]
+			var vp: Dictionary = _water_view_point(wnode, wc)
+			var wp: Vector3 = vp["pos"]
+			var reach: float = clampf(maxf(wsize.x, wsize.z) * 0.05, 10.0, 20.0)
+			var eye: Vector3 = wp + Vector3(reach, 0.0, reach)
+			eye.y = maxf(float(world.ground_height(eye.x, eye.z)), wp.y) + 2.4
+			_cam(eye, wp, 58.0)
+			print("[look] water centre=(%.1f,%.2f,%.1f) size=(%.1f,%.1f,%.1f) area=%.0f visible=%s point=(%.1f,%.2f,%.1f)" % [wc.x, wc.y, wc.z, wsize.x, wsize.y, wsize.z, float(wbest["area"]), str(vp["ok"]), wp.x, wp.y, wp.z])
+			await _look_shot(dir, pfx + "10_water.png", "water", perf_n, perf_all)
+		else:
+			print("[look] no water area found in the loaded corridor")
+		session.rig.visible = true
+		session.hud.visible = true
+		session.minimap.visible = true
 
 	print("[look] done")
 	get_tree().quit(0)
