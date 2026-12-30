@@ -106,6 +106,10 @@ func _ready() -> void:
 	if air_dir != "":
 		await load("res://core/air_proof.gd").new().run(self, air_dir)
 		return
+	var nwr_dir := OS.get_environment("OW_NWR_PROOF").strip_edges()
+	if nwr_dir != "":
+		await load("res://core/nwr_proof.gd").new().run(self, nwr_dir)
+		return
 	var map_dir := OS.get_environment("OW_MAP_SHOTS")
 	if map_dir != "":
 		await _run_map_proof(map_dir)
@@ -328,6 +332,11 @@ func _options_summary() -> String:
 		str(s.get("enforce_speed_limit", true)), str(s.get("aws_enabled", false)), str(s.get("time_of_day", 12.0)), str(s.get("weather", "Clear")), str(s.get("use_osm_openworld", true)),
 		str(s.get("ow_time_mode", "Live")), float(s.get("ow_fixed_hour", 14.0)), float(s.get("ow_start_hour", 8.0)), OwConditions.format_clock_speed(float(s.get("ow_time_speed", 1.0))),
 		str(s.get("ow_weather_mode", "Live")), str(s.get("ow_weather_preset", "clear")), float(s.get("ow_wind_ms", 2.0)), float(s.get("ow_visibility_m", 24000.0))]
+
+
+func _options_summary_source() -> String:
+	var s: Dictionary = store.settings
+	return "map_source=%s nwr_zip=%s" % [str(s.get("map_source", "All")), str(s.get("nwr_zip", ""))]
 
 
 func _on_options_changed() -> void:
@@ -662,8 +671,10 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 	var route_title := str(point.get("name", "Open World route"))
 	var proof_on := OS.get_environment("OW_MAP_FIRST_PROOF").strip_edges() != ""
 	var note := ""
+	var map_source := str(store.settings.get("map_source", "All")) if store != null else "All"
 	# Missing area data: download on the loading screen, with real file counts.
-	if map_screen != null and map_screen.has_method("cached_area_for_point"):
+	# NWR only uses NWR links plus DEM; no OpenStreetMap area is downloaded.
+	if map_source != "NWR only" and map_screen != null and map_screen.has_method("cached_area_for_point"):
 		var cached: Dictionary = map_screen.cached_area_for_point(point)
 		if not cached.is_empty():
 			point["area"] = str(cached.get("area", ""))
@@ -721,6 +732,11 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 				_load_note = note
 				print("[game] could not download %s: %s" % [route_title, note])
 				return {"ok": false, "note": note}
+	if not point.has("opts") or not (point["opts"] is Dictionary):
+		point["opts"] = {}
+	point["opts"]["nwr_zip"] = str(store.settings.get("nwr_zip", "")) if store != null else ""
+	point["opts"]["map_source"] = map_source
+	print("[game] map source: %s (nwr_zip=%s)" % [map_source, str(point["opts"]["nwr_zip"])])
 	var res: Dictionary = TrackSource.start_build_async(self, point)
 	var world_async = res.get("world", null)
 	note = str(res.get("note", ""))
@@ -791,6 +807,9 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 		var ln := str(world.lineside_note())
 		if ln != "":
 			print("[game] lineside:\n", ln)
+		var sr := str(world.source_report())
+		if sr != "":
+			print("[game] source report:\n", sr)
 	session = load("res://trains/scripts/train_session.gd").new()
 	add_child(session)
 	session.world = world
@@ -1025,6 +1044,10 @@ func _content_report_lines() -> Array:
 			lines.append("Station: %s (%d platforms)" % [str(s.get("name", "")), int(s.get("platforms", 0))])
 		var sc: Dictionary = world.scenery_info()
 		lines.append("Scenery: buildings=%d signals=%d masts=%d trees=%d bushes=%d walls=%d roads=%d water=%d bridges=%d violations=%d tris=%d" % [int(sc.get("buildings_placed", 0)), int(sc.get("signals_placed", 0)), int(sc.get("masts_placed", 0)), int(sc.get("trees_placed", 0)), int(sc.get("bushes_placed", 0)), int(sc.get("wall_panels", 0)), int(sc.get("roads_placed", 0)), int(sc.get("water_areas_placed", 0)), int(sc.get("bridges_placed", 0)), int(sc.get("clearances_violations", 0)), int(sc.get("scenery_tris", 0))])
+		var sr2 := str(world.source_report())
+		if sr2 != "":
+			for sl in sr2.split("\n"):
+				lines.append(str(sl))
 		var ss: Dictionary = world.stream_stats()
 		lines.append("Stream: window [%d..%d] behind=%.0f ahead=%.0f loaded=%d queued=%d building=%d loaded_mb=%.1f workers=%d built_total=%d" % [int(ss.get("window_first", 0)), int(ss.get("window_last", 0)), float(ss.get("behind", 0.0)), float(ss.get("ahead", 0.0)), int(ss.get("loaded_count", 0)), int(ss.get("queued_count", 0)), int(ss.get("building_count", 0)), float(ss.get("loaded_mb", 0.0)), int(ss.get("worker_threads", 0)), int(ss.get("tiles_built_total", 0))])
 	if session != null:

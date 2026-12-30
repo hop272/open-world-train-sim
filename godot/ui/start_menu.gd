@@ -71,6 +71,7 @@ var _route_points := {}
 var _train_idx := 1
 var _point_idx := 0
 const OwConditions = preload("res://core/ow_conditions.gd")
+const TrackSource = preload("res://trains/scripts/track_source.gd")
 var _time_h := 12.0
 var _weather_i := 0
 var _open_field := ""
@@ -95,7 +96,10 @@ var _browser_scroll := 0
 var _browser_message := ""
 var _folder_status := ""
 var _os_status := "OS maps data: not downloaded (download hook comes in a later job)."
-var _nwr_status := "Hook for a later job: NWR Track Model zip import is not in this build yet."
+var _nwr_status := "NWR Track Model: not set."
+var _nwr_lines: Array = []
+var _nwr = null
+var _browser_mode := "folder"
 # layout cache
 var _fields := {}
 var _buttons: Array = []
@@ -180,8 +184,45 @@ func setup(core_obj, points: Array, route_points: Dictionary = {}, store_obj = n
 	_status = ""
 	_options_open = false
 	_scan_openrails_folder()
+	_nwr_sync()
 	sync_from_store()
 	queue_redraw()
+
+
+# NWR Track Model: open the remembered zip (or clear) and build the status lines.
+func _nwr_sync() -> void:
+	if not ClassDB.class_exists("OWNwr"):
+		_nwr = null
+		_nwr_status = "NWR Track Model: the OWNwr reader is not loaded in this build."
+		_nwr_lines = [_nwr_status, "File: (none)"]
+		return
+	if _nwr == null:
+		_nwr = ClassDB.instantiate("OWNwr")
+	var z := ""
+	if _store != null:
+		z = str(_store.settings.get("nwr_zip", "")).strip_edges()
+	if z == "":
+		_nwr.close()
+		_nwr_status = "NWR Track Model: no zip chosen. Choose the Track Model zip to make NWR the top rail source. Without it Britain uses OpenStreetMap rail. Network Rail Track Model data (c) Network Rail, Open Government Licence v3.0."
+		_nwr_lines = ["NWR Track Model: not set (OpenStreetMap rail is used). Choose a Track Model .zip.", "File: (none chosen)  Credit: Network Rail Track Model (c) Network Rail, Open Government Licence v3.0."]
+		return
+	var info: Dictionary = _nwr.open(z, TrackSource.cache_dir())
+	if bool(info.get("ok", false)):
+		var nlinks := int(info.get("links", 0))
+		var nnodes := int(info.get("nodes", 0))
+		var nsw := int(info.get("switches", 0))
+		var ndi := int(info.get("diamonds", 0))
+		_nwr_status = "NWR Track Model: %d links, %d nodes (%d switch, %d diamond)%s; %s; index %s at %s; %s" % [nlinks, nnodes, nsw, ndi, ", links carry heights" if bool(info.get("has_z", false)) else ", no link heights (DEM profile)", z, "reused" if bool(info.get("index_hit", false)) else "built", str(info.get("index_path", "")), ownwr_credit()]
+		_nwr_lines = ["NWR Track Model: %d links, %d nodes (%d switch, %d diamond) - %s" % [nlinks, nnodes, nsw, ndi, "links carry heights" if bool(info.get("has_z", false)) else "DEM profile (no link heights)"], "File: %s  |  index %s (%d ms)" % [z, "reused" if bool(info.get("index_hit", false)) else "built", int(round(float(info.get("open_ms", 0.0))))]]
+		print("[options] %s" % _nwr_status)
+	else:
+		_nwr_status = str(info.get("error", "NWR: could not read the zip"))
+		_nwr_lines = ["NWR Track Model error: %s" % _nwr_status, "File: %s" % z]
+		print("[options] NWR import failed: %s" % _nwr_status)
+
+
+func ownwr_credit() -> String:
+	return "Network Rail Track Model (c) Network Rail, Open Government Licence v3.0."
 
 
 # Keep the last train, route and start point in settings.ron.
@@ -520,6 +561,7 @@ const OPT_ROWS := [
 	{"key": "time_of_day", "caption": "Time of day"},
 	{"key": "weather", "caption": "Weather"},
 	{"key": "use_osm_openworld", "caption": "Use OSM in Open World"},
+	{"key": "map_source", "caption": "Map source"},
 	{"key": "ow_time_mode", "caption": "Time (Live / Fixed / Running)", "right": true},
 	{"key": "ow_fixed_hour", "caption": "Fixed hour (24 hour clock)", "right": true},
 	{"key": "ow_start_hour", "caption": "Running start hour", "right": true},
@@ -528,12 +570,13 @@ const OPT_ROWS := [
 	{"key": "ow_wind_ms", "caption": "Wind", "right": true},
 	{"key": "ow_visibility_m", "caption": "Visibility", "right": true},
 ]
-const OPT_LEFT_COUNT := 16
+const OPT_LEFT_COUNT := 17
 const OPT_OW_PRESETS := ["Live", "clear", "partly cloudy", "overcast", "rain", "heavy rain", "snow", "fog", "thunder"]
 
 
 func open_options() -> void:
 	_options_open = true
+	_nwr_sync()
 	_opt_row = 0
 	_opt_hover = ""
 	_open_field = ""
@@ -586,6 +629,8 @@ func _opt_value(key: String) -> String:
 			return str({"Clear": "Clear", "Rain": "Overcast, rain", "Fog": "Fog", "Snow": "Snow"}.get(wl, wl))
 		"use_osm_openworld":
 			return "On" if bool(s.get("use_osm_openworld", true)) else "Off (NWR + OS + DEM only)"
+		"map_source":
+			return str(s.get("map_source", "All"))
 		"ow_time_mode":
 			return OwConditions.time_choice_label(s)
 		"ow_fixed_hour":
@@ -678,6 +723,11 @@ func _opt_step(row: int, delta: int) -> void:
 			_weather_i = posmod(_weather_i + delta, 4)
 		"use_osm_openworld":
 			s["use_osm_openworld"] = not bool(s.get("use_osm_openworld", true))
+		"map_source":
+			var msrc := ["All", "NWR only", "OSM only"]
+			var mi2: int = msrc.find(str(s.get("map_source", "All")))
+			s["map_source"] = msrc[posmod((mi2 if mi2 >= 0 else 0) + delta, 3)]
+			print("[options] map source: %s" % str(s["map_source"]))
 		"ow_time_mode":
 			var modes := ["Live", "Fixed", "Running"]
 			var mi: int = modes.find(str(s.get("ow_time_mode", "Live")))
@@ -749,12 +799,12 @@ func _opt_geom() -> Dictionary:
 	var rows: Array = []
 	rows.resize(OPT_ROWS.size())
 	for i in range(OPT_LEFT_COUNT):
-		var y: float = top + float(i) * 26.0
-		var plus := Rect2(lx + lw - 24.0, y + 2.0, 22.0, 22.0)
-		var val := Rect2(plus.position.x - 4.0 - 150.0, y + 0.0, 150.0, 26.0)
-		var minus := Rect2(val.position.x - 4.0 - 22.0, y + 2.0, 22.0, 22.0)
-		rows[i] = {"minus": minus, "value": val, "plus": plus, "row": Rect2(lx, y, lw, 26.0), "y": y, "caption_x": lx + 6.0}
-	var lb: float = top + float(OPT_LEFT_COUNT) * 26.0 + 4.0
+		var y: float = top + float(i) * 25.0
+		var plus := Rect2(lx + lw - 24.0, y + 2.0, 22.0, 21.0)
+		var val := Rect2(plus.position.x - 4.0 - 150.0, y + 0.0, 150.0, 25.0)
+		var minus := Rect2(val.position.x - 4.0 - 22.0, y + 2.0, 22.0, 21.0)
+		rows[i] = {"minus": minus, "value": val, "plus": plus, "row": Rect2(lx, y, lw, 25.0), "y": y, "caption_x": lx + 6.0}
+	var lb: float = top + float(OPT_LEFT_COUNT) * 25.0 + 3.0
 	var btns := {}
 	btns["folder_browse"] = Rect2(lx + lw - 70.0 - 4.0 - 70.0, lb + 4.0, 70.0, 22.0)
 	btns["folder_reload"] = Rect2(lx + lw - 70.0, lb + 4.0, 70.0, 22.0)
@@ -851,18 +901,36 @@ func _browser_load(path: String) -> void:
 	dirs.sort()
 	for dd in dirs:
 		_browser_entries.append({"name": "%s/" % str(dd), "path": path.path_join(str(dd)), "dir": true})
-	_browser_message = "Click a folder to open it.  Up/Down: pick.  Enter/Use: use this folder.  Backspace: up.  Esc: cancel."
+	if _browser_mode == "nwr_zip":
+		var zips: Array = []
+		for f in d.get_files():
+			if str(f).to_lower().ends_with(".zip"):
+				zips.append(f)
+		zips.sort()
+		for zf in zips:
+			_browser_entries.append({"name": str(zf), "path": path.path_join(str(zf)), "dir": false})
+		_browser_message = "Click a folder to open it, or a .zip file to import the NWR Track Model.  Up/Down: pick.  Enter/Use: pick.  Backspace: up.  Esc: cancel."
+	else:
+		_browser_message = "Click a folder to open it.  Up/Down: pick.  Enter/Use: use this folder.  Backspace: up.  Esc: cancel."
 
 
-func _browser_open_at() -> void:
+func _browser_open_at(mode: String = "folder") -> void:
 	if _store == null:
 		return
-	var start := str(_store.settings.get("openrails_folder", "")).strip_edges()
+	_browser_mode = mode
+	var start := ""
+	if mode == "nwr_zip":
+		var z := str(_store.settings.get("nwr_zip", "")).strip_edges()
+		if z != "":
+			start = z.get_base_dir()
+	else:
+		start = str(_store.settings.get("openrails_folder", "")).strip_edges()
 	if start == "" or not DirAccess.dir_exists_absolute(start):
 		start = OS.get_environment("HOME")
 	if start == "":
 		start = "res://"
 	_browser_open = true
+	_browser_mode = mode
 	_browser_load(start)
 	queue_redraw()
 
@@ -872,6 +940,12 @@ func _browser_enter(index: int) -> void:
 		return
 	var e: Dictionary = _browser_entries[index]
 	var p := str(e["path"])
+	if not bool(e.get("dir", true)):
+		# A chosen .zip file in the NWR zip picker: import it now.
+		if _browser_mode == "nwr_zip" and p.to_lower().ends_with(".zip"):
+			_browser_path = p
+			_browser_use()
+		return
 	if not DirAccess.dir_exists_absolute(p):
 		return
 	_browser_load(p)
@@ -880,6 +954,19 @@ func _browser_enter(index: int) -> void:
 
 func _browser_use() -> void:
 	if _store != null and _browser_path != "":
+		if _browser_mode == "nwr_zip":
+			var chosen := _browser_path
+			if chosen.to_lower().ends_with(".zip"):
+				_store.settings["nwr_zip"] = chosen
+				_store.save_settings()
+				_nwr_sync()
+				_browser_open = false
+				options_changed.emit()
+				queue_redraw()
+				return
+			_browser_message = "Pick a .zip file (folders open when clicked)."
+			queue_redraw()
+			return
 		_store.settings["openrails_folder"] = _browser_path
 		_store.save_settings()
 		_scan_openrails_folder()
@@ -887,6 +974,22 @@ func _browser_use() -> void:
 		options_changed.emit()
 	_browser_open = false
 	queue_redraw()
+
+
+# Test hook: import a chosen zip directly (also used by the proof script).
+func nwr_import_zip(path: String) -> Dictionary:
+	if _store == null:
+		return {"ok": false, "error": "no settings store"}
+	_store.settings["nwr_zip"] = path
+	_store.save_settings()
+	_nwr_sync()
+	options_changed.emit()
+	queue_redraw()
+	if _nwr == null:
+		return {"ok": false, "error": _nwr_status}
+	var info: Dictionary = _nwr.info()
+	info["status_text"] = _nwr_status
+	return info
 
 
 func _scan_openrails_folder() -> void:
@@ -937,11 +1040,10 @@ func _opt_button(id: String) -> void:
 			_os_status = "OS maps data: download hook for a later job (not downloaded)."
 			print("[options] %s" % _os_status)
 		"nwr_site":
-			_nwr_status = "Rail data site: hook for a later job (no browser opened)."
-			print("[options] %s" % _nwr_status)
+			print("[options] NWR Track Model data site: https://www.networkrail.co.uk/industry-and-commercial/information-for-industry/operational-data/ (open in your browser; no browser opened here)")
+			_nwr_lines[0] = "Data site: networkrail.co.uk -> operational data -> Track Model (open in your browser)."
 		"nwr_zip":
-			_nwr_status = "Hook for a later job: NWR Track Model zip import is not in this build yet."
-			print("[options] %s" % _nwr_status)
+			_browser_open_at("nwr_zip")
 		"time_live":
 			if _store != null:
 				_store.settings["ow_time_mode"] = "Live"
@@ -1416,7 +1518,10 @@ func _draw() -> void:
 			var nb: Rect2 = btns[bid2]
 			_draw_control(nb, BUTTON, BUTTON_BORDER)
 			_text(fr, nb.position.x, nb.position.y + (nb.size.y - fr.get_height(10.5)) * 0.5, "Rail data site" if bid2 == "nwr_site" else "Choose Track Model zip", 10.5, TEXT_MAIN, nb.size.x, HORIZONTAL_ALIGNMENT_CENTER)
-		_text(fr, rx + 6.0, nwr_y + 64.0, _nwr_status, 10.0, TEXT_DIM, rw - 12.0)
+		var nwr_l0: String = str(_nwr_lines[0]) if _nwr_lines.size() > 0 else _nwr_status
+		var nwr_l1: String = str(_nwr_lines[1]) if _nwr_lines.size() > 1 else ""
+		_text(fr, rx + 6.0, nwr_y + 64.0, nwr_l0, 9.5, TEXT_DIM, rw - 12.0)
+		_text(fr, rx + 6.0, nwr_y + 78.0, nwr_l1, 9.5, TEXT_DIM, rw - 12.0)
 		var bk: Rect2 = btns["back"]
 		_draw_control(bk, BUTTON_HOVER if _opt_hover == "button:back" else BUTTON, BUTTON_BORDER)
 		_text(fr, bk.position.x, bk.position.y + (bk.size.y - fr.get_height(13.0)) * 0.5, "Back", 13.0, TEXT_MAIN, bk.size.x, HORIZONTAL_ALIGNMENT_CENTER)
@@ -1426,7 +1531,7 @@ func _draw() -> void:
 			draw_rect(Rect2(0, 0, _w, _h), Color(0, 0, 0, 0.35), true)
 			var bp := Rect2((_w - 760.0) * 0.5, (_h - 460.0) * 0.5, 760.0, 460.0)
 			_draw_control(bp, BG, BORDER)
-			_text(fb, bp.position.x + 16.0, bp.position.y + 12.0, "OpenRails folder", 17.0, TEXT_MAIN)
+			_text(fb, bp.position.x + 16.0, bp.position.y + 12.0, "OpenRails folder" if _browser_mode != "nwr_zip" else "Choose NWR Track Model zip", 17.0, TEXT_MAIN)
 			_text(fr, bp.position.x + 14.0, bp.position.y + 40.0, _browser_path, 11.0, TEXT_MAIN, bp.size.x - 28.0)
 			_text(fr, bp.position.x + 14.0, bp.position.y + 58.0, _browser_message, 10.5, TEXT_DIM, bp.size.x - 28.0)
 			var list := Rect2(bp.position.x + 14.0, bp.position.y + 76.0, bp.size.x - 28.0, 300.0)
@@ -1442,6 +1547,6 @@ func _draw() -> void:
 			var b_up := Rect2(bp.end.x - 14.0 - 110.0 - 130.0 - 130.0 - 24.0, bp.end.y - 14.0 - 28.0, 110.0, 28.0)
 			var b_use := Rect2(bp.end.x - 14.0 - 130.0 - 130.0, bp.end.y - 14.0 - 28.0, 130.0, 28.0)
 			var b_can := Rect2(bp.end.x - 14.0 - 130.0, bp.end.y - 14.0 - 28.0, 130.0, 28.0)
-			for bd in [[b_up, "Up one level", "browser_up"], [b_use, "Use this folder", "browser_use"], [b_can, "Cancel", "browser_cancel"]]:
+			for bd in [[b_up, "Up one level", "browser_up"], [b_use, "Use this zip" if _browser_mode == "nwr_zip" else "Use this folder", "browser_use"], [b_can, "Cancel", "browser_cancel"]]:
 				_draw_control(bd[0], BUTTON, BUTTON_BORDER)
 				_text(fr, (bd[0] as Rect2).position.x, (bd[0] as Rect2).position.y + ((bd[0] as Rect2).size.y - fr.get_height(12.0)) * 0.5, str(bd[1]), 12.0, TEXT_MAIN, (bd[0] as Rect2).size.x, HORIZONTAL_ALIGNMENT_CENTER)

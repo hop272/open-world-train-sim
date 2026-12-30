@@ -220,6 +220,17 @@ public:
                 cfg.route_lon[(size_t)i] = ro[i];
             }
         }
+        if (opts.has("nwr_zip")) {
+            String s = opts["nwr_zip"];
+            CharString cs = s.utf8();
+            cfg.nwr_zip = cs.get_data();
+        }
+        if (opts.has("map_source")) {
+            String s = opts["map_source"];
+            if (s == "NWR only" || s == "nwr") cfg.map_source = "nwr";
+            else if (s == "OSM only" || s == "osm") cfg.map_source = "osm";
+            else cfg.map_source = "all";
+        }
         read_opt(opts, "stream_behind", behind_);
         read_opt(opts, "stream_ahead", ahead_);
         read_opt(opts, "stream_hysteresis", hyst_);
@@ -577,8 +588,23 @@ public:
         d["scenery_tris"] = world_.scenery_tris;
         d["routes_first_s"] = world_.route.empty() ? 0.0 : world_.route.front().s;
         d["routes_last_s"] = world_.route.empty() ? 0.0 : world_.route.back().s;
+        d["nwr_active"] = s.nwr_active;
+        d["nwr_links_loaded"] = s.nwr_links_loaded;
+        d["nwr_links_dropped_osm"] = s.nwr_links_dropped_osm;
+        d["nwr_switches_found"] = s.nwr_switches_found;
+        d["nwr_switches_used"] = s.nwr_switches_used;
+        d["nwr_switches_fallback"] = s.nwr_switches_fallback;
+        d["nwr_profile_source"] = s.nwr_profile_source;
+        d["nwr_profile_links"] = s.nwr_profile_links;
+        d["nwr_profile_joints"] = s.nwr_profile_joints;
+        d["nwr_grad_min_pct"] = s.nwr_grad_min_pct;
+        d["nwr_grad_max_pct"] = s.nwr_grad_max_pct;
+        d["nwr_joint_step_max_pct"] = s.nwr_joint_step_max_pct;
         return d;
     }
+
+    String source_report() const { return String::utf8(world_.source_report.c_str()); }
+    String nwr_note() const { return String::utf8(world_.nwr_note.c_str()); }
 
     Vector3 rail_point(double s, double lateral, double above_rail) const {
         ow::Vec3 p = world_.rail_point(s, lateral, above_rail);
@@ -934,6 +960,8 @@ protected:
         ClassDB::bind_method(D_METHOD("lineside_info"), &OWWorld::lineside_info);
         ClassDB::bind_method(D_METHOD("scenery_info"), &OWWorld::scenery_info);
         ClassDB::bind_method(D_METHOD("stats"), &OWWorld::stats);
+        ClassDB::bind_method(D_METHOD("source_report"), &OWWorld::source_report);
+        ClassDB::bind_method(D_METHOD("nwr_note"), &OWWorld::nwr_note);
         ClassDB::bind_method(D_METHOD("rail_point", "s", "lateral", "above_rail"), &OWWorld::rail_point);
         ClassDB::bind_method(D_METHOD("rail_level", "s"), &OWWorld::rail_level);
         ClassDB::bind_method(D_METHOD("ground_height", "x", "z"), &OWWorld::ground_height);
@@ -1443,11 +1471,13 @@ private:
 };
 
 void register_ow_map_class();
+void register_ow_nwr_class();
 
 void initialize_ow_module(ModuleInitializationLevel p_level) {
     if (p_level != MODULE_INITIALIZATION_LEVEL_SCENE) return;
     ClassDB::register_class<OWWorld>();
     register_ow_map_class();
+    register_ow_nwr_class();
 }
 void uninitialize_ow_module(ModuleInitializationLevel p_level) {}
 

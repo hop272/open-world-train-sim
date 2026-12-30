@@ -1,6 +1,7 @@
 // Open World Train Sim - Godot 4 C++ core: data, ground, track and junctions.
 #include "ow_core.hpp"
 #include "ow_lineside.hpp"
+#include "ow_nwr.hpp"
 #include "ow/scenery_consts.hpp"
 
 #include <fstream>
@@ -216,6 +217,16 @@ struct World::Impl {
     std::vector<RawEdge> raw;
     std::map<long long, std::string> node_tags;
     std::map<long long, std::vector<std::pair<int, bool>>> node_adj; // node -> (raw edge, at start)
+
+    // Network Rail Track Model: on-disk index plus only the links of the
+    // corridor window. The whole national graph is never held here.
+    std::shared_ptr<ownwr::Store> nwr;
+    bool nwr_used = false;
+    std::vector<ownwr::Link> nwr_links;
+    std::unordered_map<long long, std::pair<double, double>> nwr_node_pos; // negative key -> lat/lon
+    std::unordered_map<long long, int> nwr_node_valency;
+    std::vector<int> nwr_profile_link; // per route sample: index into nwr_links or -1
+    std::string nwr_note;
 
     std::vector<Track> tracks;
     std::vector<V2> route_pts; // uniform spacing kRouteStep, s = s0 + i*step
@@ -1172,6 +1183,8 @@ static void load_ground_features(World::Impl &I, const WorldConfig &cfg, const J
     stats.road_beds = I.road_ways;
 }
 
+static void load_nwr_window(World::Impl &I, const WorldConfig &cfg, WorldStats &stats);
+
 bool World::load_data() {
     Impl &I = *impl_;
     const WorldConfig &cfg = this->cfg;
@@ -1181,13 +1194,32 @@ bool World::load_data() {
     I.mlon = 111412.84 * std::cos(phi) - 93.5 * std::cos(3 * phi) + 0.118 * std::cos(5 * phi);
 
     if (!load_dems(I, cfg)) { error = "no .owdem tile in cache folder covers the start point"; return false; }
+    const bool map_nwr_only = (cfg.map_source == "nwr");
+    const bool want_nwr = !cfg.nwr_zip.empty() && cfg.map_source != "osm";
+    bool nwr_ok = false;
+    if (want_nwr) {
+        I.nwr = std::make_shared<ownwr::Store>();
+        if (!I.nwr->open(cfg.nwr_zip, cfg.cache_dir)) {
+            std::string ne = I.nwr->error();
+            I.nwr.reset();
+            if (map_nwr_only) { error = "Map source NWR only: " + ne; return false; }
+            I.nwr_note = "NWR not used: " + ne + ". ";
+        } else {
+            nwr_ok = true;
+        }
+    }
+    JValue root;
+    const JValue *els = nullptr;
+    if (map_nwr_only) {
+        // Map source NWR only: OpenStreetMap is off for terrain and rail.
+        I.node_tags.clear();
+    } else {
     std::string osm_path = cfg.cache_dir + "/osm_" + cfg.area + ".json";
     std::string text;
     if (!read_text_file(osm_path, text)) { error = "missing OSM cache file " + osm_path; return false; }
-    JValue root;
     JParser parser(text);
     if (!parser.parse(root)) { error = "bad OSM JSON in " + osm_path; return false; }
-    const JValue *els = root.get("elements");
+    els = root.get("elements");
     if (!els || els->type != JValue::Arr) { error = "OSM JSON has no elements"; return false; }
 
     static const std::set<std::string> dead_keys = {"abandoned", "disused", "dismantled", "razed", "removed", "lifted", "proposed", "construction"};
@@ -1273,8 +1305,186 @@ bool World::load_data() {
     stats.osm_buffer_stop_nodes = 0;
     for (const auto &kv : I.node_tags)
         if (kv.second == "buffer_stop") stats.osm_buffer_stop_nodes++;
-    if (!I.raw.empty()) load_ground_features(I, cfg, *els, stats);
+    }
+    // Network Rail Track Model first: read only the links and nodes in the
+    // corridor window from the on-disk index, add them as rail edges and drop
+    // OSM rail edges that duplicate a NWR line (within 30 m).
+    if (nwr_ok) load_nwr_window(I, cfg, stats);
+    if (!I.raw.empty() && els) load_ground_features(I, cfg, *els, stats);
+    if (I.raw.empty()) {
+        if (cfg.map_source == "nwr") error = "map source NWR only: no NWR links near this route";
+    }
     return !I.raw.empty();
+}
+
+// Read the NWR window around the route into I.raw (negative way ids, negative
+// node keys), drop OSM rail edges that lie within 30 m of a NWR link, and
+// rebuild node_adj. Called from load_data().
+static void load_nwr_window(World::Impl &I, const WorldConfig &cfg, WorldStats &stats) {
+    if (!I.nwr || !I.nwr->ready()) return;
+    double minlat = 90, maxlat = -90, minlon = 180, maxlon = -180;
+    if (cfg.route_lat.size() >= 2) {
+        for (size_t i = 0; i < cfg.route_lat.size() && i < cfg.route_lon.size(); ++i) {
+            minlat = std::min(minlat, cfg.route_lat[i]); maxlat = std::max(maxlat, cfg.route_lat[i]);
+            minlon = std::min(minlon, cfg.route_lon[i]); maxlon = std::max(maxlon, cfg.route_lon[i]);
+        }
+    } else {
+        double reach = std::max(cfg.back, cfg.ahead) + cfg.track_half + 200.0;
+        minlat = cfg.start_lat - reach / I.mlat; maxlat = cfg.start_lat + reach / I.mlat;
+        minlon = cfg.start_lon - reach / I.mlon; maxlon = cfg.start_lon + reach / I.mlon;
+    }
+    double padm = cfg.track_half + 120.0;
+    minlat -= padm / I.mlat; maxlat += padm / I.mlat;
+    minlon -= padm / I.mlon; maxlon += padm / I.mlon;
+    ownwr::Bbox wb{minlat, minlon, maxlat, maxlon};
+    I.nwr_links = I.nwr->links_in(wb);
+    std::vector<ownwr::Node> nodes = I.nwr->nodes_in(wb);
+    if (I.nwr_links.empty()) {
+        I.nwr_note += "NWR index has no links in the corridor window. ";
+        return;
+    }
+    const size_t os_raw = I.raw.size();
+    // Node keys: existing NWR nodes first (negative), then endpoint clusters.
+    const double ncell = 0.0002;
+    auto cell_key = [](double lat, double lon, double c) -> long long {
+        long long cy = (long long)std::floor(lat / c), cx = (long long)std::floor(lon / c);
+        return (cy << 32) ^ (cx & 0xffffffffLL);
+    };
+    std::unordered_map<long long, std::vector<int>> nhash;
+    for (size_t i = 0; i < nodes.size(); ++i) nhash[cell_key(nodes[i].pos.lat, nodes[i].pos.lon, ncell)].push_back((int)i);
+    auto find_node = [&](ownwr::LatLon p) -> int {
+        long long cy = (long long)std::floor(p.lat / ncell), cx = (long long)std::floor(p.lon / ncell);
+        int best = -1; double bd = 5.0;
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx) {
+                auto it = nhash.find(cell_key((double)(cy + dy) * ncell + ncell * 0.5, (double)(cx + dx) * ncell + ncell * 0.5, ncell));
+                if (it == nhash.end()) continue;
+                for (int ni : it->second) {
+                    double d = ownwr::Store::haversine_m(p, nodes[(size_t)ni].pos);
+                    if (d <= bd) { bd = d; best = ni; }
+                }
+            }
+        return best;
+    };
+    std::unordered_map<long long, std::vector<int>> chash;
+    std::vector<ownwr::LatLon> clusters;
+    auto cluster_v = [&](ownwr::LatLon p) -> int {
+        long long cy = (long long)std::floor(p.lat / ncell), cx = (long long)std::floor(p.lon / ncell);
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx) {
+                auto it = chash.find(cell_key((double)(cy + dy) * ncell + ncell * 0.5, (double)(cx + dx) * ncell + ncell * 0.5, ncell));
+                if (it == chash.end()) continue;
+                for (int ci : it->second)
+                    if (ownwr::Store::haversine_m(p, clusters[(size_t)ci]) <= 6.0) return ci;
+            }
+        int ci = (int)clusters.size();
+        clusters.push_back(p);
+        chash[cell_key(p.lat, p.lon, ncell)].push_back(ci);
+        return ci;
+    };
+    auto node_key = [&](ownwr::LatLon p) -> long long {
+        int ni = find_node(p);
+        if (ni >= 0) {
+            long long key = -(long long)(ni + 1);
+            I.nwr_node_pos[key] = {nodes[(size_t)ni].pos.lat, nodes[(size_t)ni].pos.lon};
+            if (nodes[(size_t)ni].valency > 0) I.nwr_node_valency[key] = nodes[(size_t)ni].valency;
+            return key;
+        }
+        int ci = cluster_v(p);
+        long long key = -(long long)(nodes.size() + ci + 1);
+        I.nwr_node_pos[key] = {clusters[(size_t)ci].lat, clusters[(size_t)ci].lon};
+        return key;
+    };
+    int added = 0;
+    for (size_t k = 0; k < I.nwr_links.size(); ++k) {
+        const ownwr::Link &L = I.nwr_links[k];
+        if (L.pts.size() < 2) continue;
+        RawEdge re;
+        re.way_id = -(2000000LL + (long long)k);
+        re.usage = "main";
+        re.service = "";
+        re.main_line = true;
+        re.tunnel = false;
+        re.start_node = node_key(L.pts.front());
+        re.end_node = node_key(L.pts.back());
+        for (const ownwr::LatLon &p : L.pts) re.pts.push_back(I.to_local(p.lat, p.lon));
+        if (re.pts.size() < 2) continue;
+        I.raw.push_back(std::move(re));
+        ++added;
+    }
+    stats.nwr_links_loaded = (int)I.nwr_links.size();
+    stats.nwr_active = 1;
+    I.nwr_used = true;
+    // Drop OSM rail edges that lie within 30 m of a NWR link (one line drawn once).
+    std::unordered_map<long long, std::vector<int>> sgrid;
+    const double scell = 0.0004; // ~44 m
+    auto add_seg = [&](int li, V2 a, V2 b) {
+        double len = dist2(a, b);
+        if (len < 1e-6) return;
+        int n = std::max(1, (int)std::ceil(len / 15.0));
+        for (int i = 0; i <= n; ++i) {
+            V2 p = a + (b - a) * ((double)i / (double)n);
+            double lat = 0, lon = 0;
+            I.to_geo(p.x, p.z, lat, lon);
+            sgrid[cell_key(lat, lon, scell)].push_back(li);
+        }
+    };
+    std::vector<std::vector<V2>> npts(I.nwr_links.size());
+    for (size_t k = 0; k < I.nwr_links.size(); ++k) {
+        for (const ownwr::LatLon &p : I.nwr_links[k].pts) npts[k].push_back(I.to_local(p.lat, p.lon));
+        for (size_t i = 0; i + 1 < npts[k].size(); ++i) add_seg((int)k, npts[k][i], npts[k][i + 1]);
+    }
+    std::vector<char> drop(os_raw, 0);
+    if (!sgrid.empty() && os_raw > 0) {
+        for (size_t ei = 0; ei < os_raw; ++ei) {
+            const RawEdge &re = I.raw[ei];
+            bool near = false;
+            for (size_t i = 0; i + 1 < re.pts.size() && !near; ++i) {
+                V2 a = re.pts[i], b = re.pts[i + 1];
+                double len = dist2(a, b);
+                int n = std::max(1, (int)std::ceil(len / 6.0));
+                for (int j = 0; j <= n && !near; ++j) {
+                    V2 p = a + (b - a) * ((double)j / (double)n);
+                    double lat = 0, lon = 0;
+                    I.to_geo(p.x, p.z, lat, lon);
+                    long long cy = (long long)std::floor(lat / scell), cx = (long long)std::floor(lon / scell);
+                    for (int dy = -1; dy <= 1 && !near; ++dy)
+                        for (int dx = -1; dx <= 1 && !near; ++dx) {
+                            auto it = sgrid.find(cell_key((double)(cy + dy) * scell + scell * 0.5, (double)(cx + dx) * scell + scell * 0.5, scell));
+                            if (it == sgrid.end()) continue;
+                            for (int li : it->second) {
+                                const auto &lp = npts[(size_t)li];
+                                for (size_t s = 0; s + 1 < lp.size(); ++s) {
+                                    V2 ab = lp[s + 1] - lp[s];
+                                    double L2 = dot2(ab, ab);
+                                    double u = L2 > 1e-12 ? clampd(dot2(p - lp[s], ab) / L2, 0.0, 1.0) : 0.0;
+                                    if (dist2(p, lp[s] + ab * u) <= 30.0) { near = true; break; }
+                                }
+                                if (near) break;
+                            }
+                        }
+                }
+            }
+            if (near) { drop[ei] = 1; stats.nwr_links_dropped_osm++; }
+        }
+    }
+    if (stats.nwr_links_dropped_osm > 0) {
+        std::vector<RawEdge> kept;
+        kept.reserve(I.raw.size() - (size_t)stats.nwr_links_dropped_osm);
+        for (size_t i = 0; i < I.raw.size(); ++i)
+            if (i >= os_raw || !drop[i]) kept.push_back(std::move(I.raw[i]));
+        I.raw = std::move(kept);
+        I.node_adj.clear();
+        for (int i = 0; i < (int)I.raw.size(); ++i) {
+            I.node_adj[I.raw[i].start_node].emplace_back(i, true);
+            I.node_adj[I.raw[i].end_node].emplace_back(i, false);
+        }
+    }
+    // Compute node degree (links ending at each node) for switch detection.
+    I.nwr_note = "NWR corridor window: " + std::to_string(added) + " links read (index table " +
+                 std::to_string(I.nwr->info().links) + " links; index " + (I.nwr->info().index_hit ? "reused" : "built") +
+                 ", " + std::to_string(I.nwr->info().window_reads) + " window read(s), " +
+                 std::to_string(I.nwr->info().window_links) + " links decoded). ";
 }
 
 
@@ -1568,6 +1778,54 @@ void World::build_route() {
             dmin = std::min(dmin, raw[i]); dmax = std::max(dmax, raw[i]);
         }
         stats.dem_min = dmin; stats.dem_max = dmax;
+        // NWR vertical profile. Use link heights when the NWR links carry them;
+        // otherwise sample the DEM along each NWR link. The 90 m smoothing and
+        // the 2.5% grade limit below make the grade continuous across link joints.
+        const bool nwr_prof = I.nwr_used && !I.nwr_links.empty() && cfg.map_source != "osm";
+        I.nwr_profile_link.assign((size_t)n, -1);
+        if (nwr_prof) {
+            std::vector<double> nh((size_t)n, 0.0);
+            std::vector<char> nset((size_t)n, 0), nz((size_t)n, 0);
+            for (size_t li = 0; li < I.nwr_links.size(); ++li) {
+                const ownwr::Link &L = I.nwr_links[li];
+                for (size_t k = 0; k < L.pts.size(); ++k) {
+                    V2 p = I.to_local(L.pts[k].lat, L.pts[k].lon);
+                    double s = I.s_of_point(p);
+                    int idx = (int)std::llround((s - I.r_s0) / I.r_step);
+                    if (idx < 0 || idx >= n) continue;
+                    if (dist2(I.route_pts[(size_t)idx], p) > 25.0) continue;
+                    bool hz = L.has_z && k < L.z.size();
+                    double h = hz ? (double)L.z[k] : raw[(size_t)idx];
+                    if (!nset[(size_t)idx] || (hz && !nz[(size_t)idx])) {
+                        nh[(size_t)idx] = h;
+                        nset[(size_t)idx] = 1;
+                        nz[(size_t)idx] = hz ? 1 : 0;
+                        I.nwr_profile_link[(size_t)idx] = (int)li;
+                    }
+                }
+            }
+            // Interpolate between NWR sample points along the same stretch (links
+            // can be sparse) so a whole link length is covered, not only its vertices.
+            int prev = -1;
+            for (int i = 0; i < n; ++i) {
+                if (!nset[(size_t)i]) continue;
+                if (prev >= 0 && i - prev > 1 && (i - prev) * I.r_step <= 80.0) {
+                    for (int j = prev + 1; j < i; ++j) {
+                        double u = (double)(j - prev) / (double)(i - prev);
+                        nh[(size_t)j] = nh[(size_t)prev] * (1.0 - u) + nh[(size_t)i] * u;
+                        nset[(size_t)j] = 1;
+                        nz[(size_t)j] = (nz[(size_t)prev] && nz[(size_t)i]) ? 1 : 0;
+                        I.nwr_profile_link[(size_t)j] = I.nwr_profile_link[(size_t)prev];
+                    }
+                }
+                prev = i;
+            }
+            int nzcount = 0, ncount = 0;
+            for (int i = 0; i < n; ++i)
+                if (nset[(size_t)i]) { raw[(size_t)i] = nh[(size_t)i]; ++ncount; if (nz[(size_t)i]) ++nzcount; }
+            stats.nwr_profile_links = ncount;
+            stats.nwr_profile_source = ncount == 0 ? 0 : (nzcount == ncount ? 1 : (nzcount > 0 ? 3 : 2));
+        }
         const int win = std::max(6, (int)std::llround(90.0 / I.r_step));
         for (int i = 0; i < n; ++i) {
             double sum = 0, wsum = 0;
@@ -1591,6 +1849,31 @@ void World::build_route() {
         double rmin = 1e30, rmax = -1e30;
         for (double v : I.R) { rmin = std::min(rmin, v); rmax = std::max(rmax, v); }
         stats.rails_min = rmin; stats.rails_max = rmax;
+        if (nwr_prof) {
+            // Gradient range over the route and the worst grade step at a NWR link joint.
+            std::vector<double> grade((size_t)n, 0.0);
+            double gmin = 1e30, gmax = -1e30;
+            for (int i = 1; i < n; ++i) {
+                double g = (I.R[(size_t)i] - I.R[(size_t)i - 1]) / std::max(1e-6, I.r_step) * 100.0;
+                grade[(size_t)i] = g;
+                gmin = std::min(gmin, g); gmax = std::max(gmax, g);
+            }
+            int joints = 0;
+            double stepmax = 0.0;
+            const int w = std::max(1, (int)std::llround(20.0 / I.r_step));
+            for (int i = 1; i < n; ++i) {
+                int a = I.nwr_profile_link[(size_t)i - 1], b = I.nwr_profile_link[(size_t)i];
+                if (a < 0 || b < 0 || a == b) continue;
+                double gb = 0, ga = 0; int cb = 0, ca = 0;
+                for (int k = std::max(1, i - w); k < i; ++k) { gb += grade[(size_t)k]; ++cb; }
+                for (int k = i; k < std::min(n, i + w); ++k) { ga += grade[(size_t)k]; ++ca; }
+                if (cb > 0 && ca > 0) { stepmax = std::max(stepmax, std::fabs(ga / ca - gb / cb)); ++joints; }
+            }
+            stats.nwr_profile_joints = joints;
+            stats.nwr_grad_min_pct = gmin < 1e29 ? gmin : 0.0;
+            stats.nwr_grad_max_pct = gmax > -1e29 ? gmax : 0.0;
+            stats.nwr_joint_step_max_pct = stepmax;
+        }
         return;
     }
     // Heading vector in (east, south).
@@ -2305,6 +2588,126 @@ static void build_junctions(World &W, World::Impl &I, const WorldConfig &cfg) {
         }
         I.tracks.push_back(std::move(ct));
         (void)ct_idx;
+    }
+
+    // NWR switch nodes: build the switch assembly from the NWR link geometry
+    // (the three links that meet at the node). The data has no separate
+    // switch-blade records, so the link curves drive the switch; the frog and
+    // check rails sit where the branch link reaches gauge offset from the
+    // through link. Anything that does not fit falls back to the Hermite
+    // turnout above.
+    if (I.nwr_used) {
+        std::map<long long, std::vector<std::pair<int, int>>> ends; // node key -> (track, side 0=start 1=end)
+        for (int ti = 0; ti < (int)I.tracks.size(); ++ti) {
+            const Track &tr = I.tracks[ti];
+            if (tr.connector || tr.raw_edge < 0 || tr.raw_edge >= (int)I.raw.size()) continue;
+            if (I.raw[tr.raw_edge].way_id > 0) continue; // NWR edges have negative way ids
+            if (tr.start_node < 0) ends[tr.start_node].push_back({ti, 0});
+            if (tr.end_node < 0) ends[tr.end_node].push_back({ti, 1});
+        }
+        for (auto &kv : ends) {
+            const long long node = kv.first;
+            auto pit = I.nwr_node_pos.find(node);
+            if (pit == I.nwr_node_pos.end()) continue;
+            auto vit = I.nwr_node_valency.find(node);
+            const int val = vit == I.nwr_node_valency.end() ? 0 : vit->second;
+            auto &lst = kv.second;
+            if (val == 3 || lst.size() == 3) W.stats.nwr_switches_found++;
+            if (val == 3 && lst.size() != 3) { W.stats.nwr_switches_fallback++; continue; }
+            if (lst.size() != 3) continue;
+            struct Arm { int ti; bool at_start; V2 dir; };
+            std::vector<Arm> arms;
+            for (auto &e : lst) {
+                const Track &tr = I.tracks[e.first];
+                bool at_start = e.second == 0;
+                V2 farp = I.track_point(tr, at_start ? std::min(tr.length, 20.0) : std::max(0.0, tr.length - 20.0));
+                V2 q = at_start ? tr.pts.front() : tr.pts.back();
+                V2 dir = norm2(farp - q);
+                if (dir.x == 0 && dir.z == 0) dir = {1, 0};
+                arms.push_back({e.first, at_start, dir});
+            }
+            int bi = -1;
+            double bestdot = 1e9;
+            for (int a = 0; a < 3; ++a)
+                for (int b = a + 1; b < 3; ++b) {
+                    double d = dot2(arms[a].dir, arms[b].dir);
+                    if (d < bestdot) { bestdot = d; bi = 3 - a - b; }
+                }
+            if (bi < 0 || bestdot > -0.85) { W.stats.nwr_switches_fallback++; continue; }
+            const int ia = bi == 0 ? 1 : 0;
+            const Track &tb = I.tracks[arms[bi].ti];
+            const Track &tt = I.tracks[arms[ia].ti];
+            const double g = cfg.gauge;
+            double cross_arc = -1, best_lat = 1e9;
+            int through_seg = -1;
+            double through_u = 0;
+            for (size_t k = 1; k < tb.pts.size(); ++k) {
+                double a = tb.arc[k];
+                if (a > 90.0) break;
+                V2 p = tb.pts[k];
+                double bd = 1e30;
+                int bs = -1;
+                double bu = 0;
+                for (size_t j = 0; j + 1 < tt.pts.size(); ++j) {
+                    V2 ab = tt.pts[j + 1] - tt.pts[j];
+                    double L2 = dot2(ab, ab);
+                    double u = L2 > 1e-12 ? clampd(dot2(p - tt.pts[j], ab) / L2, 0.0, 1.0) : 0.0;
+                    double d = dist2(p, tt.pts[j] + ab * u);
+                    if (d < bd) { bd = d; bs = (int)j; bu = u; }
+                }
+                double dd = std::sqrt(bd);
+                if (std::fabs(dd - g) < best_lat) { best_lat = std::fabs(dd - g); cross_arc = a; through_seg = bs; through_u = bu; }
+                if (dd > g + 0.5) break;
+            }
+            if (cross_arc < 0 || best_lat > 0.6 || through_seg < 0) { W.stats.nwr_switches_fallback++; continue; }
+            double by = 0;
+            V2 btan;
+            V2 bp = I.track_point(tb, cross_arc, &by, &btan);
+            double tarc = tt.arc[through_seg] + (tt.arc[through_seg + 1] - tt.arc[through_seg]) * through_u;
+            V2 tp = I.track_point(tt, tarc);
+            V2 T = norm2(tt.pts[through_seg + 1] - tt.pts[through_seg]);
+            V2 perp = perp2(T);
+            double lat = dot2(bp - tp, perp);
+            double sgn = lat >= 0 ? 1.0 : -1.0;
+            V2 n = perp * sgn;
+            Vec3 frog{tp.x, I.rail_level(I.s_of_point(tp)) - 0.035, tp.z};
+            I.steel_boxes.push_back(BoxItem{frog, Vec3{T.x, 0, T.z}, Vec3{0, 1, 0}, Vec3{n.x, 0, n.z}, 0.85f, 0.085f, 0.17f, I.s_of_point(tp)});
+            const double lat_off = -sgn * (g * 0.5 - 0.07);
+            {
+                double lo2 = std::max(0.0, tarc - 3.2), hi2 = std::min(tt.length, tarc + 3.2);
+                if (hi2 - lo2 > 0.5) {
+                    int nseg = std::max(1, (int)std::ceil((hi2 - lo2) / 2.0));
+                    for (int k = 0; k < nseg; ++k) {
+                        double a0 = lo2 + (hi2 - lo2) * k / nseg, a1 = lo2 + (hi2 - lo2) * (k + 1) / nseg, am = (a0 + a1) * 0.5;
+                        double yy = 0;
+                        V2 tan;
+                        V2 mid = I.track_point(tt, am, &yy, &tan);
+                        V2 l2 = perp2(tan);
+                        V2 c2 = mid + l2 * lat_off;
+                        I.steel_boxes.push_back(BoxItem{Vec3{c2.x, yy - 0.035, c2.z}, Vec3{tan.x, 0, tan.z}, Vec3{0, 1, 0}, Vec3{l2.x, 0, l2.z}, (float)((a1 - a0) * 0.5), 0.045f, 0.035f, I.s_of_point(c2)});
+                    }
+                    W.stats.check_rails++;
+                }
+            }
+            {
+                double lo3 = std::max(0.0, cross_arc - 0.5), hi3 = std::min(tb.length, cross_arc + 4.5);
+                if (hi3 - lo3 > 0.5) {
+                    int nseg = std::max(1, (int)std::ceil((hi3 - lo3) / 2.0));
+                    for (int k = 0; k < nseg; ++k) {
+                        double a0 = lo3 + (hi3 - lo3) * k / nseg, a1 = lo3 + (hi3 - lo3) * (k + 1) / nseg, am = (a0 + a1) * 0.5;
+                        double yy = 0;
+                        V2 tan;
+                        V2 mid = I.track_point(tb, am, &yy, &tan);
+                        V2 l2 = perp2(tan);
+                        V2 c2 = mid + l2 * lat_off;
+                        I.steel_boxes.push_back(BoxItem{Vec3{c2.x, yy - 0.035, c2.z}, Vec3{tan.x, 0, tan.z}, Vec3{0, 1, 0}, Vec3{l2.x, 0, l2.z}, (float)((a1 - a0) * 0.5), 0.045f, 0.035f, I.s_of_point(c2)});
+                    }
+                    W.stats.check_rails++;
+                }
+            }
+            W.stats.frogs++;
+            W.stats.nwr_switches_used++;
+        }
     }
 }
 
@@ -3412,6 +3815,61 @@ static void load_rail_spans(World &W, World::Impl &I, const WorldConfig &c) {
     W.spans = I.spans;
 }
 
+// Plain words for the log and the Content report: which source supplied the
+// route, the other rails and the terrain.
+static std::string make_source_report(const WorldStats &st, const WorldConfig &cfg, bool nwr_used, std::string &nwr_note) {
+    std::string mode = cfg.map_source == "nwr" ? "NWR only" : (cfg.map_source == "osm" ? "OSM only" : "All sources");
+    std::string route_src, other_src, terrain_src, lineside_src;
+    if (cfg.map_source == "osm") {
+        route_src = "OpenStreetMap rail";
+        other_src = "OpenStreetMap rail";
+        terrain_src = "Copernicus DEM ground + OpenStreetMap buildings, roads, lineside";
+        lineside_src = "OpenStreetMap";
+    } else if (nwr_used) {
+        route_src = "NWR Track Model link geometry" + std::string(st.nwr_profile_links > 0 ? " (vertical profile from NWR/DEM along the links)" : "");
+        if (cfg.map_source == "nwr") {
+            other_src = "NWR links only (" + std::to_string(st.nwr_links_loaded) + " in the corridor window); OpenStreetMap rail is off";
+            terrain_src = "Copernicus DEM only (OpenStreetMap off for terrain and rail)";
+            lineside_src = "off (NWR only: no OpenStreetMap platforms, roads or buildings)";
+        } else {
+            other_src = "NWR links first (" + std::to_string(st.nwr_links_loaded) + " in the corridor window); OpenStreetMap rail only for gaps outside 30 m of NWR (" + std::to_string(st.nwr_links_dropped_osm) + " OSM edges dropped as duplicates); OS Open Zoomstack has no rail layer in this build";
+            terrain_src = "Copernicus DEM ground + OpenStreetMap buildings, roads and lineside";
+            lineside_src = "OpenStreetMap";
+        }
+    } else if (cfg.map_source == "nwr") {
+        route_src = "none (NWR only, no links loaded)";
+        other_src = "none";
+        terrain_src = "Copernicus DEM only (OpenStreetMap off)";
+        lineside_src = "off";
+    } else {
+        route_src = "OpenStreetMap rail (NWR not used: " + std::string(cfg.nwr_zip.empty() ? "no zip chosen" : "index open failed") + ")";
+        other_src = "OpenStreetMap rail";
+        terrain_src = "Copernicus DEM ground + OpenStreetMap buildings, roads, lineside";
+        lineside_src = "OpenStreetMap";
+    }
+    std::string prof;
+    if (st.nwr_profile_source == 1) prof = "NWR link heights";
+    else if (st.nwr_profile_source == 2) prof = "DEM sampled along each NWR link + 90 m smoothing";
+    else if (st.nwr_profile_source == 3) prof = "NWR link heights where present, DEM elsewhere";
+    char buf[1400];
+    std::snprintf(buf, sizeof(buf),
+                  "Map source: %s. Route: %s. Other rails: %s. Terrain: %s. Lineside: %s. NWR profile: %s; links on route=%d, gradient range %.2f%%..%.2f%%, joints=%d, worst step at a joint=%.3f%%; NWR switch nodes found=%d used=%d fallback=%d",
+                  mode.c_str(), route_src.c_str(), other_src.c_str(), terrain_src.c_str(), lineside_src.c_str(),
+                  prof.empty() ? "none (OpenStreetMap/DEM)" : prof.c_str(), st.nwr_profile_links, st.nwr_grad_min_pct, st.nwr_grad_max_pct,
+                  st.nwr_profile_joints, st.nwr_joint_step_max_pct, st.nwr_switches_found, st.nwr_switches_used, st.nwr_switches_fallback);
+    std::string rep = buf;
+    if (!nwr_note.empty()) {
+        rep += " ";
+        rep += nwr_note;
+    }
+    if (st.nwr_switches_found > 0) {
+        rep += " Turnouts: NWR nodes with switch geometry (3 links) drive the switch assemblies; the Track Model has no separate switch-blade records, so the link curves are the switch geometry and the Hermite turnout remains the fallback.";
+    } else if (nwr_used) {
+        rep += " Turnouts: no NWR switch nodes in this corridor window; turnouts stay as the Hermite fallback.";
+    }
+    return rep;
+}
+
 bool World::load_and_build(const WorldConfig &c) {
     cfg = c;
     delete impl_;
@@ -3443,6 +3901,8 @@ bool World::load_and_build(const WorldConfig &c) {
     stats.rail_tris = (double)rails.tri_count();
     stats.steel_tris = (double)steel.tri_count();
     stats.buffer_tris = (double)buffers.tri_count();
+    source_report = make_source_report(stats, cfg, impl_->nwr_used, impl_->nwr_note);
+    nwr_note = impl_->nwr_note;
     return true;
 }
 
@@ -3966,6 +4426,8 @@ bool World::prepare_stream(const WorldConfig &c) {
     tm_mark("partition", tm_part);
     tm_mark("totals", tm_totals);
     report("Loading tiles", 1.0, "0 / 0");
+    source_report = make_source_report(stats, cfg, impl_->nwr_used, impl_->nwr_note);
+    nwr_note = impl_->nwr_note;
     if (std::getenv("OW_TIMING"))
         std::fprintf(stderr, "[ow_timing] prepare total=%.0f ms: load=%.0f tracks=%.0f spans=%.0f ground=%.0f tile_grid=%.0f lineside=%.0f partition=%.0f totals=%.0f\n",
                      ow_now_ms() - tm0, tm_load, tm_tracks, tm_spans, tm_ground, tm_tiles, tm_lineside, tm_part, tm_totals);

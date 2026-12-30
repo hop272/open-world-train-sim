@@ -73,6 +73,8 @@ static func default_settings() -> Dictionary:
 		"selected_train": 1,
 		"selected_activity": 0,
 		"openrails_folder": "",
+		"nwr_zip": "",
+		"map_source": "All",
 		"use_osm_openworld": true,
 		"drive_mode": "Explore",
 		"explore_start": 0.0,
@@ -290,6 +292,9 @@ func _sanitize() -> void:
 		settings["particles"] = "Full"
 	settings["drive_mode"] = "Timetable" if str(settings.get("drive_mode", "Explore")).to_lower() == "timetable" else "Explore"
 	settings["openrails_folder"] = str(settings.get("openrails_folder", ""))
+	settings["nwr_zip"] = str(settings.get("nwr_zip", ""))
+	if not ["All", "NWR only", "OSM only"].has(str(settings.get("map_source", "All"))):
+		settings["map_source"] = "All"
 	var es: float = float(settings.get("explore_start", 0.0))
 	settings["explore_start"] = clampf(es, 0.0, 1.0) if is_finite(es) else 0.0
 	var bs = settings.get("branch_switches", [])
@@ -341,6 +346,8 @@ func encode_settings() -> String:
 	lines.append("    selected_train: %d," % int(settings["selected_train"]))
 	lines.append("    selected_activity: %d," % int(settings["selected_activity"]))
 	lines.append("    openrails_folder: %s," % _quoted(str(settings["openrails_folder"])))
+	lines.append("    nwr_zip: %s," % _quoted(str(settings["nwr_zip"])))
+	lines.append("    map_source: %s," % str(settings["map_source"]))
 	lines.append("    use_osm_openworld: %s," % ("true" if bool(settings["use_osm_openworld"]) else "false"))
 	lines.append("    drive_mode: %s," % str(settings["drive_mode"]))
 	lines.append("    explore_start: %s," % _fnum(float(settings["explore_start"])))

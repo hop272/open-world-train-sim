@@ -25,6 +25,8 @@ add_library(ow_native SHARED
     src/ow_gdext.cpp
     src/ow_map.cpp
     src/ow_map_gdext.cpp
+    src/ow_nwr.cpp
+    src/ow_nwr_gdext.cpp
     src/ow_lineside_bridge.cpp
     ${OW_DATA_DIR}/third_party/miniz/miniz.c
     ${OW_DATA_DIR}/third_party/miniz/miniz_tdef.c

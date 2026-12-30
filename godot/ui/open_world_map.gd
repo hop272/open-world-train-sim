@@ -142,6 +142,7 @@ var _tile_mirror := 0
 var _fetching_tiles := {}
 
 var _corridor_plan := {}
+var _nwr = null
 var _corridor_point := {}
 var _corridor_bbox := {}
 var _corridor_mirror := 0
@@ -991,6 +992,9 @@ func _start_preview() -> void:
 		_rail_loading = true
 		for t in missing:
 			_enqueue_tile_fetch(t, "preview")
+		# NWR plans from its own links at once; OSM tiles still load for the map view.
+		if _map_source() != "OSM only" and _nwr_ensure():
+			_submit_plan()
 	_request_paint()
 	queue_redraw()
 
@@ -1002,9 +1006,71 @@ func _line_tiles_covered() -> bool:
 	return true
 
 
+# NWR Track Model planner: top rail source for Britain (All sources, NWR only).
+func _nwr_ensure() -> bool:
+	if _store == null:
+		return false
+	var z := str(_store.settings.get("nwr_zip", "")).strip_edges()
+	if z == "":
+		return false
+	if not ClassDB.class_exists("OWNwr"):
+		return false
+	if _nwr == null:
+		_nwr = ClassDB.instantiate("OWNwr")
+	if bool(_nwr.ready()) and str(_nwr.info().get("zip_path", "")) == z:
+		return true
+	_nwr.open(z, _corridor_cache_dir())
+	return bool(_nwr.ready())
+
+
+func _map_source() -> String:
+	return str(_store.settings.get("map_source", "All")) if _store != null else "All"
+
+
+func _nwr_plan_message() -> String:
+	var msrc := _map_source()
+	var nm := str(_start.get("name", "start"))
+	var ne := str(_end.get("name", "end"))
+	var res: Dictionary = _nwr.plan(float(_start["picked_lat"]), float(_start["picked_lon"]), float(_end["picked_lat"]), float(_end["picked_lon"]), nm, ne)
+	return _nwr_plan_handle(res, msrc)
+
+
+func _nwr_plan_handle(res: Dictionary, msrc: String) -> String:
+	if bool(res.get("ok", false)):
+		return ""
+	var msg := str(res.get("message", res.get("error", "NWR plan failed")))
+	if msrc == "NWR only":
+		return msg + " (Map source is NWR only. Switch to All sources or OSM only in Options for OpenStreetMap rail.)"
+	return msg
+
+
 func _submit_plan() -> void:
 	if _start.is_empty() or _end.is_empty() or _ow == null:
 		return
+	var msrc := _map_source()
+	if msrc != "OSM only" and _nwr_ensure():
+		var res: Dictionary = _nwr.plan(float(_start["picked_lat"]), float(_start["picked_lon"]), float(_end["picked_lat"]), float(_end["picked_lon"]), _display_name(_start, "start"), _display_name(_end, "end"))
+		if bool(res.get("ok", false)):
+			var pd: Dictionary = res.get("plan", {})
+			_plan_pending = false
+			print("[map] route planned from NWR Track Model link geometry: %.0f m, %d links, source=NWR" % [float(pd.get("length_m", 0.0)), int(pd.get("links_used", 0))])
+			_on_plan_result(res)
+			return
+		var nmsg := _nwr_plan_handle(res, msrc)
+		print("[map] NWR plan not used: %s" % nmsg)
+		if msrc == "NWR only":
+			_plan_pending = false
+			_on_plan_result({"ok": false, "message": nmsg})
+			return
+		# All sources: fall through to OpenStreetMap rail for the gaps, but only
+		# once the OSM rail tiles along the line are loaded.
+		if not _line_tiles_covered():
+			_plan_pending = false
+			_preview_state = "loading"
+			_preview_stage = NEED_DATA_PREFIX
+			_preview_waiting_data = true
+			_preview_error = ""
+			return
 	_plan_pending = true
 	_preview_state = "loading"
 	_preview_error = ""
@@ -1274,6 +1340,8 @@ func _make_drive_point() -> Dictionary:
 			"stream_behind": 1150.0,
 			"stream_ahead": 2000.0,
 			"stream_workers": 2,
+			"nwr_zip": str(_store.settings.get("nwr_zip", "")) if _store != null else "",
+			"map_source": _map_source(),
 		},
 		"real": true,
 	}

@@ -75,6 +75,10 @@ struct WorldConfig {
     // the world route follows this polyline instead of walking the rails from
     // the start point in the heading direction.
     std::vector<double> route_lat, route_lon;
+    // Network Rail Track Model zip and map source: "all" (NWR > OS > OSM),
+    // "nwr" (NWR + DEM only, no OpenStreetMap), "osm" (OSM only).
+    std::string nwr_zip;
+    std::string map_source = "all";
 };
 
 struct WorldStats {
@@ -97,6 +101,15 @@ struct WorldStats {
     double worst_flush = 0, worst_ramp_grade = 0, lineside_tris = 0;
     // Whole-corridor mesh totals (same totals the streaming tiles add up to).
     double ground_verts = 0, ballast_tris = 0, sleeper_tris = 0, rail_tris = 0, steel_tris = 0, buffer_tris = 0;
+    // Network Rail Track Model (NWR) use.
+    int nwr_active = 0;                  // 1 when NWR supplied rail for this world
+    int nwr_links_loaded = 0;            // links read in the corridor window
+    int nwr_links_dropped_osm = 0;       // OSM rail edges dropped as duplicates of NWR
+    int nwr_switches_found = 0, nwr_switches_used = 0, nwr_switches_fallback = 0;
+    int nwr_profile_source = 0;          // 0 = DEM smooth, 1 = NWR link heights, 2 = DEM along NWR links, 3 = mix
+    int nwr_profile_links = 0;           // NWR links matched on the route
+    int nwr_profile_joints = 0;
+    double nwr_grad_min_pct = 0, nwr_grad_max_pct = 0, nwr_joint_step_max_pct = 0;
 };
 
 // Geometry for one streamed tile: all meshes in world metres for the tile's
@@ -143,6 +156,8 @@ public:
     std::vector<std::array<double, 3>> s_signal_marks, s_building_marks, s_lamp_marks;  // world (x, y, z)
     std::vector<owx::RailSpanInfo> spans;                    // rail bridges and tunnels on the route
     std::string scenery_note;
+    std::string source_report;   // plain words: which source supplied route, other rails, terrain
+    std::string nwr_note;        // NWR window reads, switch nodes, profile method
     double scenery_tris = 0.0;
     int rail_bridges = 0, rail_tunnels = 0, tunnel_portals = 0;
     std::vector<owx::Board> boards;
