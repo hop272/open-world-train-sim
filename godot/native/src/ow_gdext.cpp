@@ -12,14 +12,18 @@
 #include <godot_cpp/classes/material.hpp>
 #include <godot_cpp/classes/mesh.hpp>
 #include <godot_cpp/classes/mesh_instance3d.hpp>
+#include <godot_cpp/classes/multi_mesh.hpp>
+#include <godot_cpp/classes/multi_mesh_instance3d.hpp>
 #include <godot_cpp/classes/node3d.hpp>
 #include <godot_cpp/classes/standard_material3d.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/core/defs.hpp>
 #include <godot_cpp/godot.hpp>
 #include <godot_cpp/variant/array.hpp>
+#include <godot_cpp/variant/basis.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/packed_color_array.hpp>
+#include <godot_cpp/variant/transform3d.hpp>
 #include <godot_cpp/variant/packed_int32_array.hpp>
 #include <godot_cpp/variant/packed_vector3_array.hpp>
 #include <godot_cpp/variant/string_name.hpp>
@@ -344,6 +348,44 @@ class OWWorld : public Node3D {
 public:
     OWWorld() = default;
     ~OWWorld() override { shutdown(false); }
+
+    // Shared tree prototype meshes: [0] broadleaf, [1] conifer. Built once in
+    // godot/core/tree_mesh.gd; every tile draws its trees as MultiMesh instances
+    // of these two meshes (two draw calls per tile, two surfaces each).
+    void set_tree_meshes(const Array &meshes) {
+        for (int i = 0; i < 2; ++i) tree_meshes_[i] = Ref<Mesh>();
+        for (int i = 0; i < meshes.size() && i < 2; ++i) {
+            Ref<Mesh> m = meshes[i];
+            tree_meshes_[i] = m;
+        }
+    }
+
+    // Live tree draw cost: MultiMesh nodes and instances under the loaded tiles.
+    Dictionary tree_info() const {
+        Dictionary d;
+        int mm = 0, inst = 0, broad = 0, conifer = 0;
+        for (int i = 0; i < get_child_count(); ++i) {
+            Node *tile = get_child(i);
+            if (!tile) continue;
+            for (int j = 0; j < tile->get_child_count(); ++j) {
+                MultiMeshInstance3D *mi = Object::cast_to<MultiMeshInstance3D>(tile->get_child(j));
+                if (!mi) continue;
+                Ref<MultiMesh> m = mi->get_multimesh();
+                if (!m.is_valid()) continue;
+                int n = m->get_instance_count();
+                mm += 1;
+                inst += n;
+                String nm = String(mi->get_name());
+                if (nm.begins_with("SceneryTreesBroadleaf")) broad += n;
+                else conifer += n;
+            }
+        }
+        d["multimeshes"] = mm;
+        d["instances"] = inst;
+        d["broadleaf"] = broad;
+        d["conifer"] = conifer;
+        return d;
+    }
 
     void set_material(const String &name, const Ref<Material> &mat) {
         std::string key(name.utf8().get_data());
@@ -1155,6 +1197,8 @@ public:
 protected:
     static void _bind_methods() {
         ClassDB::bind_method(D_METHOD("set_material", "name", "mat"), &OWWorld::set_material);
+        ClassDB::bind_method(D_METHOD("set_tree_meshes", "meshes"), &OWWorld::set_tree_meshes);
+        ClassDB::bind_method(D_METHOD("tree_info"), &OWWorld::tree_info);
         ClassDB::bind_method(D_METHOD("build", "cache_dir", "area", "lat", "lon", "heading_deg", "opts"), &OWWorld::build);
         ClassDB::bind_method(D_METHOD("build_async", "cache_dir", "area", "lat", "lon", "heading_deg", "opts"), &OWWorld::build_async);
         ClassDB::bind_method(D_METHOD("build_progress"), &OWWorld::build_progress);
@@ -1316,6 +1360,43 @@ private:
         mat_nodes_[key].push_back(mi);
     }
 
+    // Trees of one tile: one MultiMesh per prototype (broadleaf, conifer). The
+    // instance transform carries position, turn and size; the custom data carries
+    // the foliage tint (rgb) and the shape seed (a). Materials live on the shared
+    // prototype surfaces, so no per-instance material override is needed.
+    void add_tree_instances(Node3D *root, const std::vector<owx::TreeInstance> &trees) {
+        if (trees.empty()) return;
+        for (int proto = 0; proto < 2; ++proto) {
+            if (!tree_meshes_[proto].is_valid()) continue;
+            int n = 0;
+            for (const owx::TreeInstance &t : trees)
+                if (t.proto == proto) ++n;
+            if (n <= 0) continue;
+            Ref<MultiMesh> mm;
+            mm.instantiate();
+            mm->set_transform_format(MultiMesh::TRANSFORM_3D);
+            mm->set_use_colors(false);
+            mm->set_use_custom_data(true);
+            mm->set_mesh(tree_meshes_[proto]);
+            mm->set_instance_count(n);
+            int i = 0;
+            for (const owx::TreeInstance &t : trees) {
+                if (t.proto != proto) continue;
+                const float c = std::cos(t.yaw), s = std::sin(t.yaw);
+                // Columns: X = turned width, Y = height, Z = turned depth.
+                Basis b(Vector3(c * t.width, 0.0f, -s * t.width), Vector3(0.0f, t.height, 0.0f),
+                        Vector3(s * t.width, 0.0f, c * t.width));
+                mm->set_instance_transform(i, Transform3D(b, Vector3(t.x, t.y, t.z)));
+                mm->set_instance_custom_data(i, Color(t.r, t.g, t.b, t.seed));
+                ++i;
+            }
+            MultiMeshInstance3D *mi = memnew(MultiMeshInstance3D);
+            mi->set_name(String("SceneryTrees") + (proto == 0 ? "Broadleaf" : "Conifer"));
+            mi->set_multimesh(mm);
+            root->add_child(mi);
+        }
+    }
+
     void add_col_mesh(Node3D *root, TileSlot &sl, const char *node_name, const owx::MeshData &buf, const char *mat_key, int chunk = 0, int chunks = 1) {
         if (buf.idx.empty()) return;
         std::string key(mat_key);
@@ -1468,7 +1549,8 @@ private:
             sl.bytes = g->size_bytes();
         }
         Node3D *root = sl.node;
-        const int chunks = (int)chunk_count_for_indices(stage_index_count(stage, *g));
+        // Trees are one MultiMesh per prototype, never split into chunks.
+        const int chunks = stage == 17 ? 1 : (int)chunk_count_for_indices(stage_index_count(stage, *g));
         double stage_t0 = now_ms();
         switch (stage) {
             case 0: add_buf_mesh(root, sl, "Ground", g->ground, "ground", sub, chunks); break;
@@ -1490,7 +1572,10 @@ private:
             // roads and rail structures, all vertex coloured, per tile.
             case 15: add_col_mesh(root, sl, "SceneryBuildings", g->s_building, "sc_building", sub, chunks); break;
             case 16: add_col_mesh(root, sl, "ScenerySignals", g->s_signal, "sc_signal", sub, chunks); break;
-            case 17: add_col_mesh(root, sl, "SceneryTrees", g->s_tree, "sc_tree", sub, chunks); break;
+            case 17:
+                if (!g->s_trees.empty()) add_tree_instances(root, g->s_trees);
+                else add_col_mesh(root, sl, "SceneryTrees", g->s_tree, "sc_tree", sub, chunks);
+                break;
             case 18: add_col_mesh(root, sl, "SceneryBushes", g->s_bush, "sc_bush", sub, chunks); break;
             case 19: add_col_mesh(root, sl, "SceneryBarriers", g->s_barrier, "sc_barrier", sub, chunks); break;
             case 20: add_col_mesh(root, sl, "SceneryWater", g->s_water, "sc_water", sub, chunks); break;
@@ -1684,6 +1769,7 @@ private:
 
     std::map<std::string, Ref<Material>> materials_;
     std::map<std::string, Ref<StandardMaterial3D>> defaults_;
+    Ref<Mesh> tree_meshes_[2];  // shared tree prototypes: [0] broadleaf, [1] conifer
     std::map<std::string, std::vector<MeshInstance3D *>> mat_nodes_;
 
     // Streaming window (metres along the route, relative to the train front).

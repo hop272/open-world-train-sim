@@ -16,6 +16,7 @@ const GROUND_SHADER := "res://core/shaders/ground.gdshader"
 const BALLAST_SHADER := "res://core/shaders/ballast.gdshader"
 const RAIL_SHADER := "res://core/shaders/rail.gdshader"
 const FOLIAGE_SHADER := "res://core/shaders/foliage.gdshader"
+const TREE_MESH := "res://core/tree_mesh.gd"
 const WATER_SHADER := "res://core/shaders/water.gdshader"
 const SLEEPER_SHADER := "res://core/shaders/sleeper.gdshader"
 const TRAIN_SHADER := "res://core/shaders/train_surface.gdshader"
@@ -410,6 +411,10 @@ static func _surf(mp: Dictionary, opts: Dictionary = {}) -> ShaderMaterial:
 static func dress_world(w) -> Dictionary:
 	if w == null or not w.has_method("set_material"):
 		return {}
+	# Instanced trees: procedural broadleaf and conifer prototypes (meshes, leaf
+	# and bark textures, tree shader) handed to the world once. Built first so
+	# the trees keep their own materials even when OW_LOOK_NOMATS skips the rest.
+	var tree_mats: Array = _build_trees(w)
 	if OS.get_environment("OW_LOOK_NOMATS") == "1":
 		return {}
 	_mats_registry.clear()
@@ -518,9 +523,12 @@ static func dress_world(w) -> Dictionary:
 	fm.set_shader_parameter("refl_matrix", Projection.IDENTITY)
 	fm.set_shader_parameter("backlight_strength", 0.45)
 	fm.set_shader_parameter("tex_scale", 0.55)
-	w.set_material("sc_tree", fm)
+	# sc_bush keeps the opaque leaf-clump shader (hedges, scrub, bushes). Trees are
+	# instanced prototypes with their own alpha-tested tree shader (see _build_trees).
 	w.set_material("sc_bush", fm)
 	out["foliage"].append(fm)
+	for tm in tree_mats:
+		out["foliage"].append(tm)
 
 	var wm := ShaderMaterial.new()
 	wm.shader = load(WATER_SHADER)
@@ -536,6 +544,21 @@ static func dress_world(w) -> Dictionary:
 	out["sss"].append({"mat": wm, "med": 0.38, "high": 0.50})
 	out["refl"].append({"mat": wm, "kind": "water"})
 	return out
+
+
+# Build the shared tree prototypes and hand them to the world. Returns the tree
+# leaf materials so the quality presets can tune their backlight.
+static func _build_trees(w) -> Array:
+	if not w.has_method("set_tree_meshes"):
+		return []
+	var tb = load(TREE_MESH)
+	if tb == null:
+		return []
+	var res: Dictionary = tb.build()
+	if res.is_empty():
+		return []
+	w.set_tree_meshes([res["broadleaf"], res["conifer"]])
+	return res["mats"]
 
 
 # --------------------------------------------------------------- sky + time --
