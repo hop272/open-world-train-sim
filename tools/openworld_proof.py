@@ -184,6 +184,7 @@ def polyline_shp(lines):
         content.extend(struct.pack("<i", 3))
         content.extend(struct.pack("<4d", *_bbox(line)))
         content.extend(struct.pack("<ii", 1, len(line)))
+        content.extend(struct.pack("<i", 0))
         for x, y in line:
             content.extend(struct.pack("<2d", x, y))
         shp.extend(struct.pack(">2i", ri + 1, len(content) // 2))
