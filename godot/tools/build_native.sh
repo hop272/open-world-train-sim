@@ -42,7 +42,25 @@ if [[ -z "$CMAKE_BIN" ]]; then
     exit 1
 fi
 
+NATIVE_DIR="$HERE/../native"
+BUILD_DIR="$NATIVE_DIR/build"
+DEBUG_BUILD_DIR="$NATIVE_DIR/build-debug"
+
 "$HERE/get_godot_cpp.sh"
-"$CMAKE_BIN" -S "$HERE/../native" -B "$HERE/../native/build" -DCMAKE_BUILD_TYPE=Release
-"$CMAKE_BIN" --build "$HERE/../native/build" -j"$(nproc)"
+"$CMAKE_BIN" -S "$NATIVE_DIR" -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release
+"$CMAKE_BIN" --build "$BUILD_DIR" -j"$(nproc)"
+
+# The train core links both godot-cpp libraries. Build the debug one in a
+# second folder and copy it beside the release library.
+"$CMAKE_BIN" -S "$NATIVE_DIR" -B "$DEBUG_BUILD_DIR" -DCMAKE_BUILD_TYPE=Release -DGODOTCPP_TARGET=template_debug
+"$CMAKE_BIN" --build "$DEBUG_BUILD_DIR" --target godot-cpp -j"$(nproc)"
+DEBUG_LIB="$DEBUG_BUILD_DIR/bin/libgodot-cpp.linux.template_debug.x86_64.a"
+if [[ ! -f "$DEBUG_LIB" ]]; then
+    echo "build_native.sh: debug godot-cpp library was not built: $DEBUG_LIB" >&2
+    exit 1
+fi
+DEST_LIB="$BUILD_DIR/bin/$(basename "$DEBUG_LIB")"
+if [[ ! -f "$DEST_LIB" ]] || ! cmp -s "$DEBUG_LIB" "$DEST_LIB"; then
+    cp -f "$DEBUG_LIB" "$BUILD_DIR/bin/"
+fi
 echo "built: $(ls -l "$HERE/../bin/libow_native.so")"
