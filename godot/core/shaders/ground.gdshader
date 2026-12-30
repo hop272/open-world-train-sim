@@ -44,12 +44,50 @@ void vertex() {
 	lcov = COLOR;
 }
 
-// Sample one layer at two world scales and return albedo, normal, roughness, ao.
-void sample_layer(sampler2D a_tex, sampler2D n_tex, sampler2D r_tex, vec2 uv, vec2 uv2,
+vec2 rot2(vec2 p, float a) {
+	float c = cos(a), s = sin(a);
+	return vec2(c * p.x - s * p.y, s * p.x + c * p.y);
+}
+
+// One ground layer: a broad scale (about 21 m) mixed with a close scale
+// (about 6 m and 2.4 m) by a slowly changing noise weight. One scale dominates
+// in each place, so the two patterns do not beat against each other into rings
+// or fans, and no single tile size repeats on its own.
+void sample_layer(sampler2D a_tex, sampler2D n_tex, sampler2D r_tex, vec2 uvw, vec2 off, float farf,
 		out vec3 alb, out vec3 nrm, out vec3 rgh) {
-	alb = mix(texture(a_tex, uv).rgb, texture(a_tex, uv2).rgb, 0.35);
-	rgh = mix(texture(r_tex, uv).rgb, texture(r_tex, uv2).rgb, 0.35);
-	nrm = mix(texture(n_tex, uv).xyz, texture(n_tex, uv2).xyz, 0.35) * 2.0 - 1.0;
+	float w = texture(r_tex, rot2(uvw, 2.3 + off.x * 3.0) * 0.087 + off * 1.7).b;
+	float k = smoothstep(0.30, 0.70, w) * (1.0 - farf);
+	vec2 u1 = rot2(uvw, off.x * 5.0) * 0.047 + off;
+	vec2 u2 = rot2(uvw, 1.13 + off.y * 4.0) * 0.163 - off.yx * 1.3 + vec2(0.37, 0.11);
+	vec2 u3 = rot2(uvw, 2.41 + off.x * 7.0) * 0.421 + off * 0.7;
+	vec3 a1 = texture(a_tex, u1).rgb, a2 = texture(a_tex, u2).rgb, a3 = texture(a_tex, u3).rgb;
+	vec3 r1 = texture(r_tex, u1).rgb, r2 = texture(r_tex, u2).rgb, r3 = texture(r_tex, u3).rgb;
+	vec3 n1 = texture(n_tex, u1).xyz, n2 = texture(n_tex, u2).xyz, n3 = texture(n_tex, u3).xyz;
+	// Two bands: coarse (u1) and fine (u2 where k < 0.5, u3 where k > 0.5).
+	float kf = abs(k - 0.5) * 2.0;                 // 0 at the switch, 1 away from it
+	vec3 af = mix(a2, a3, k);
+	vec3 rf = mix(r2, r3, k);
+	vec3 nf = mix(n2, n3, k);
+	float wc = mix(0.30 + 0.62 * kf, 1.0, farf * 0.85);
+	alb = mix(a1, af, wc);
+	rgh = mix(r1, rf, wc);
+	nrm = (mix(n1, nf, wc)) * 2.0 - 1.0;
+}
+
+// Cheaper two-scale version for the layers that cover less ground.
+void sample_layer2(sampler2D a_tex, sampler2D n_tex, sampler2D r_tex, vec2 uvw, vec2 off, float farf,
+		out vec3 alb, out vec3 nrm, out vec3 rgh) {
+	float w = texture(r_tex, rot2(uvw, 2.3 + off.x * 3.0) * 0.087 + off * 1.7).b;
+	float k = smoothstep(0.35, 0.65, w) * (1.0 - farf);
+	vec2 u1 = rot2(uvw, off.x * 5.0) * 0.047 + off;
+	vec2 u2 = rot2(uvw, 1.13 + off.y * 4.0) * 0.163 - off.yx * 1.3 + vec2(0.37, 0.11);
+	vec3 a1 = texture(a_tex, u1).rgb, a2 = texture(a_tex, u2).rgb;
+	vec3 r1 = texture(r_tex, u1).rgb, r2 = texture(r_tex, u2).rgb;
+	vec3 n1 = texture(n_tex, u1).xyz, n2 = texture(n_tex, u2).xyz;
+	float m = mix(0.25 + 0.5 * abs(k - 0.5) * 2.0, 1.0, farf * 0.85);
+	alb = mix(a1, a2, m);
+	rgh = mix(r1, r2, m);
+	nrm = mix(n1, n2, m) * 2.0 - 1.0;
 }
 
 void fragment() {
@@ -61,22 +99,30 @@ void fragment() {
 		float h0 = texture(soil_rgh, uvw * 0.210).b;
 		uvw -= vw.xz / max(abs(vw.y) + 0.45, 0.45) * ((h0 - 0.5) * parallax_depth * 4.0);
 	}
+	// Broad light/dark and warm/cool drift over ~150 m (macro), plus a fine
+	// detail grain at two rotated scales so no band of one tone is visible.
+	float macro = dot(texture(grass_alb, rot2(uvw, 0.6) * 0.0029).rgb, vec3(0.3, 0.6, 0.1));
+	float macro2 = dot(texture(soil_alb, rot2(uvw, 2.2) * 0.0067 + vec2(0.23, 0.41)).rgb, vec3(0.4, 0.4, 0.2));
+	float fine = texture(grass_rgh, rot2(uvw, 0.37) * 0.37).b * 0.5 + texture(soil_rgh, rot2(uvw, 1.7) * 0.71).b * 0.5;
+	// Fade the close-up scales out with distance: beyond about 100 m only the
+	// broad scale shows, so fine texels cannot alias into moire bands.
+	float farf = clamp((length(CAMERA_POSITION_WORLD - wpos) - 20.0) / 80.0, 0.0, 1.0);
 	vec3 gA, gN, gR;
-	sample_layer(grass_alb, grass_nrm, grass_rgh, uvw * 0.125, uvw * 0.047, gA, gN, gR);
+	sample_layer(grass_alb, grass_nrm, grass_rgh, uvw, vec2(0.0, 0.0), farf, gA, gN, gR);
 	vec3 mA, mN, mR;
-	sample_layer(meadow_alb, meadow_nrm, meadow_rgh, uvw * 0.110 + vec2(0.13, 0.71), uvw * 0.053 + vec2(0.19, 0.43), mA, mN, mR);
+	sample_layer(meadow_alb, meadow_nrm, meadow_rgh, uvw, vec2(0.13, 0.71), farf, mA, mN, mR);
+	// Grade the photo greens to a muted temperate grass: less saturation, lower
+	// value, so pasture reads natural in low winter sun and not like a lawn.
+	gA = mix(vec3(dot(gA, vec3(0.30, 0.55, 0.15))), gA, 0.72) * 0.62 + vec3(0.008, 0.012, 0.004);
+	mA = mix(vec3(dot(mA, vec3(0.30, 0.55, 0.15))), mA, 0.62) * 0.42 + vec3(0.014, 0.016, 0.006);
 	vec3 sA, sN, sR;
-	sample_layer(soil_alb, soil_nrm, soil_rgh, uvw * 0.210, uvw * 0.083, sA, sN, sR);
+	sample_layer2(soil_alb, soil_nrm, soil_rgh, uvw, vec2(0.41, 0.27), farf, sA, sN, sR);
 	vec3 rA, rN, rR;
-	sample_layer(rock_alb, rock_nrm, rock_rgh, uvw * 0.130, uvw * 0.061, rA, rN, rR);
+	sample_layer2(rock_alb, rock_nrm, rock_rgh, uvw, vec2(0.73, 0.19), farf, rA, rN, rR);
 	vec3 vA, vN, vR;
-	sample_layer(gravel_alb, gravel_nrm, gravel_rgh, uvw * 0.300, uvw * 0.117, vA, vN, vR);
+	sample_layer2(gravel_alb, gravel_nrm, gravel_rgh, uvw, vec2(0.55, 0.83), farf, vA, vN, vR);
 
 	vec3 n = normalize(wnrm);
-	vec3 macro_t = texture(grass_alb, uvw * 0.0041).rgb;
-	float macro = dot(macro_t, vec3(0.3, 0.6, 0.1));
-	float fine = texture(grass_rgh, uvw * 0.031).b;
-
 	// Land-cover weights from the C++ build. Gravel is the remainder.
 	vec4 c = clamp(lcov, vec4(0.0), vec4(1.0));
 	float w_grass = c.r;
@@ -112,7 +158,8 @@ void fragment() {
 		+ sA * vec3(1.00, 0.94, 0.84) * w_soil
 		+ rA * vec3(1.00, 1.00, 0.98) * w_rock
 		+ vA * vec3(0.98, 0.96, 0.92) * w_gravel;
-	col *= (0.84 + 0.30 * fine) * tint;
+	vec3 mcol = mix(vec3(0.86, 0.94, 0.80), vec3(1.10, 1.04, 0.86), clamp(macro2 * 1.4 - 0.2, 0.0, 1.0));
+	col *= mcol * (0.86 + 0.26 * fine) * (0.88 + 0.24 * macro) * tint;
 
 	vec3 topN = normalize(vec3(
 		gN.x * w_grass + mN.x * w_meadow + sN.x * w_soil + rN.x * w_rock + vN.x * w_gravel,

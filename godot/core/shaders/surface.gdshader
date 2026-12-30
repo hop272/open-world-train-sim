@@ -11,10 +11,25 @@ uniform sampler2D rough_tex : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D roof_albedo_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D roof_normal_tex : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D roof_rough_tex : filter_linear_mipmap_anisotropic, repeat_enable;
+// Second and third wall sets (stone, render) and second roof set (clay tile);
+// the vertex alpha picks the set: wall 0 brick / 0.5 stone / 1 render,
+// roof 0 slate / 1 tile.
+uniform sampler2D wall_b_alb : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D wall_b_nrm : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D wall_b_rgh : filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D wall_c_alb : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D wall_c_nrm : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D wall_c_rgh : filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D roof2_albedo_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D roof2_normal_tex : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D roof2_rough_tex : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D refl_tex : filter_linear_mipmap, repeat_disable;
 
 uniform float tex_scale = 0.5;
+uniform float tex_scale_b = 0.5556;
+uniform float tex_scale_c = 0.5263;
 uniform float roof_scale = 0.42;
+uniform float roof_scale_b = 0.3333;
 uniform float normal_strength = 1.0;
 uniform float rough_scale = 1.0;
 uniform float rough_min = 0.04;
@@ -32,11 +47,13 @@ uniform float emissive_lights = 0.0;
 uniform vec3 tint : source_color = vec3(1.0, 1.0, 1.0);
 uniform bool use_vertex_color = true;
 uniform bool roof_mode = false;
+uniform bool wall_sets = false;
 uniform mat4 refl_matrix;
 
 varying vec3 wpos;
 varying vec3 wnrm;
 varying vec3 vcol;
+varying float valpha;
 
 // Mesh vertex colours are authored in sRGB (as the old StandardMaterial3D
 // with vertex_color_is_srgb did); the albedo maps and lights work in linear.
@@ -48,6 +65,7 @@ void vertex() {
 	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	wnrm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
 	vcol = use_vertex_color ? srgb_to_linear(COLOR.rgb) : vec3(1.0);
+	valpha = COLOR.a;
 }
 
 vec2 tri_uv(vec3 p, int axis, float sc) {
@@ -110,14 +128,32 @@ void fragment() {
 	vec3 tX;
 	vec3 tY;
 	vec3 tZ;
+	vec3 wn;
 	if (roof) {
-		sample_tri(roof_albedo_tex, roof_normal_tex, roof_rough_tex, p, bw, roof_scale, normal_strength, alb, rgh, tX, tY, tZ);
+		// Slate (alpha 0) or clay tile (alpha 1).
+		vec3 a1, r1, x1, y1, z1, a2, r2, x2, y2, z2;
+		sample_tri(roof_albedo_tex, roof_normal_tex, roof_rough_tex, p, bw, roof_scale, normal_strength, a1, r1, x1, y1, z1);
+		sample_tri(roof2_albedo_tex, roof2_normal_tex, roof2_rough_tex, p, bw, roof_scale_b, normal_strength, a2, r2, x2, y2, z2);
+		float wt = smoothstep(0.3, 0.7, valpha);
+		alb = mix(a1, a2, wt);
+		rgh = mix(r1, r2, wt);
+		wn = normalize(mix(tri_world_normal(n, x1, y1, z1, bw), tri_world_normal(n, x2, y2, z2, bw), wt));
+	} else if (wall_sets) {
+		// Brick (alpha 0), stone (alpha 0.5) or render (alpha 1).
+		vec3 a1, r1, x1, y1, z1, a2, r2, x2, y2, z2, a3, r3, x3, y3, z3;
+		sample_tri(albedo_tex, normal_tex, rough_tex, p, bw, tex_scale, normal_strength, a1, r1, x1, y1, z1);
+		sample_tri(wall_b_alb, wall_b_nrm, wall_b_rgh, p, bw, tex_scale_b, normal_strength, a2, r2, x2, y2, z2);
+		sample_tri(wall_c_alb, wall_c_nrm, wall_c_rgh, p, bw, tex_scale_c, normal_strength, a3, r3, x3, y3, z3);
+		float ws = smoothstep(0.28, 0.42, valpha);   // 0 brick, 1 else
+		float wr = smoothstep(0.62, 0.78, valpha);   // 1 render
+		float w0 = 1.0 - ws, w1 = ws * (1.0 - wr), w2 = wr;
+		alb = a1 * w0 + a2 * w1 + a3 * w2;
+		rgh = r1 * w0 + r2 * w1 + r3 * w2;
+		wn = normalize(tri_world_normal(n, x1, y1, z1, bw) * w0 + tri_world_normal(n, x2, y2, z2, bw) * w1 + tri_world_normal(n, x3, y3, z3, bw) * w2);
 	} else {
 		sample_tri(albedo_tex, normal_tex, rough_tex, p, bw, tex_scale, normal_strength, alb, rgh, tX, tY, tZ);
+		wn = tri_world_normal(n, tX, tY, tZ, bw);
 	}
-	vec3 wn = tri_world_normal(n, tX, tY, tZ, bw);
-	NORMAL = normalize((VIEW_MATRIX * vec4(wn, 0.0)).xyz);
-
 	vec3 base = alb * tint * vcol;
 	float rough = clamp(rgh.r * rough_scale, rough_min, 1.0);
 	float ao = mix(1.0, clamp(rgh.g * 1.15, 0.0, 1.0), ao_strength);

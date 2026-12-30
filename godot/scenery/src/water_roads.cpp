@@ -26,6 +26,7 @@ struct Sample {
   V2 p;
   double y = 0.0;
   double s = 0.0;  // driven-line s of the sample (tile ownership)
+  double acc = 0.0;  // arc length along the way
   bool valid = false;
 };
 
@@ -286,9 +287,64 @@ void build_water_roads(Ctx& c) {
   }
 
   // ================================================================ roads
-  for (const LineFeature& lf : c.data->roads) {
+  // Junction points: every road end and vertex in this tile, with its half
+  // width, so a road that meets another one stops at the other carriageway
+  // edge instead of laying an overlapping strip across it.
+  struct JPoint {
+    V2 p;
+    double hw = 0.0;
+    bool kerbed = false;
+    int way = -1;
+  };
+  std::vector<JPoint> jpts;
+  {
+    auto add_pts = [&](const LineFeature& lf, int way, double hw, bool kerbed) {
+      if (lf.bridge || lf.tunnel || lf.covered || lf.layer != 0 || lf.points.size() < 2) return;
+      for (const LatLon& ll : lf.points) {
+        LocalPoint lp = c.proj->to_local(ll);
+        V2 p{lp.x, lp.north};
+        if (c.has_win && (p.x < c.win_lo.x || p.x > c.win_hi.x || p.y < c.win_lo.y || p.y > c.win_hi.y)) continue;
+        if (c.tile_partition) {
+          double s = 0, off = 0;
+          if (!c.reach(p, 0.0, &s, &off)) continue;
+        }
+        jpts.push_back(JPoint{p, hw, kerbed, way});
+      }
+    };
+    for (size_t wi = 0; wi < c.data->roads.size(); ++wi) {
+      const LineFeature& lf = c.data->roads[wi];
+      int jsur = 0;
+      bool jpath = false;
+      double jw = road_width_m_for(lf.tags, lf.sub, &jsur, &jpath);
+      add_pts(lf, (int)wi, 0.5 * jw, !jpath && jsur != 2);
+    }
+  }
+  // Nearest OTHER way's fit at a point: max half width (plus kerb) of a road
+  // that passes within 0.8 m of p, and its arc. Used for junction trims and to
+  // drop kerbs and centre dashes across a junction mouth.
+  auto junction_at = [&](V2 p, int own_way, double* out_hw) -> bool {
+    double best = 0.0;
+    for (const JPoint& j : jpts) {
+      if (j.way == own_way) continue;
+      double dx = j.p.x - p.x, dy = j.p.y - p.y;
+      if (std::fabs(dx) > 0.8 || std::fabs(dy) > 0.8) continue;
+      if (dx * dx + dy * dy > 0.8 * 0.8) continue;
+      double w = j.hw + (j.kerbed ? 0.16 : 0.0);
+      if (w > best) best = w;
+    }
+    if (best > 0.0) {
+      if (out_hw) *out_hw = best;
+      return true;
+    }
+    return false;
+  };
+
+  for (size_t wi = 0; wi < c.data->roads.size(); ++wi) {
+    const LineFeature& lf = c.data->roads[wi];
+    const int own_way = (int)wi;
     if (lf.bridge || lf.tunnel || lf.covered || lf.layer != 0) continue;
     if (lf.points.size() < 2) continue;
+    const std::string hw_class = lower_str(lf.sub);
     int sur = 0;
     bool path = false;
     double w = road_width_m_for(lf.tags, lf.sub, &sur, &path);
@@ -327,22 +383,78 @@ void build_water_roads(Ctx& c) {
     // Skip the deck part of a road that carries a bridge/tunnel way nearby? (ways are split in OSM)
     if (count_way) cnt.roads_osm++;
 
-    // Resample every <= 3 m (keep bends; positions are global, the same in every tile).
+    // Arc length along the way.
+    std::vector<double> cum(pts.size(), 0.0);
+    for (size_t i = 1; i < pts.size(); ++i) cum[i] = cum[i - 1] + len(pts[i] - pts[i - 1]);
+    double total = cum.back();
+    if (total < 0.5) continue;
+    auto point_at = [&](double d, V2& out) {
+      d = clampd(d, 0.0, total);
+      size_t k = (size_t)(std::upper_bound(cum.begin(), cum.end(), d) - cum.begin());
+      k = std::min(k, cum.size() - 1);
+      if (k == 0) { out = pts[0]; return; }
+      double seg = cum[k] - cum[k - 1];
+      double f = seg > 1e-9 ? (d - cum[k - 1]) / seg : 0.0;
+      out = pts[k - 1] + (pts[k] - pts[k - 1]) * f;
+    };
+    // Junction trims: a way end that touches another road stops at the other
+    // carriageway edge, so two ribbons meet instead of overlapping.
+    double trim0 = 0.0, trim1 = 0.0;
+    double other0 = 0.0, other1 = 0.0;
+    bool j0 = junction_at(pts.front(), own_way, &other0);
+    bool j1 = junction_at(pts.back(), own_way, &other1);
+    if (j0) trim0 = std::min(other0, 14.0);
+    if (j1) trim1 = std::min(other1, 14.0);
+    if (trim0 + trim1 > total - 1.0) continue;
+
+    // Resampled points: every polyline vertex kept (bends), gaps filled at <= 1.5 m,
+    // from arc trim0 to arc total - trim1.
     std::vector<Sample> samples;
-    samples.push_back(Sample{pts[0], 0, 0, false});
-    double carry = 0.0;
-    for (size_t i = 0; i + 1 < pts.size(); ++i) {
-      V2 a = pts[i], b = pts[i + 1];
-      double L = len(b - a);
-      if (L < 1e-6) continue;
-      int n = std::max(1, (int)std::ceil(L / 1.5));
-      for (int k = 1; k <= n; ++k) samples.push_back(Sample{a + (b - a) * ((double)k / n), 0, 0, false});
+    {
+      std::vector<double> arcs;
+      arcs.push_back(clampd(trim0, 0.0, total));
+      for (size_t i = 1; i + 1 < pts.size(); ++i)
+        if (cum[i] > trim0 + 0.05 && cum[i] < total - trim1 - 0.05) arcs.push_back(cum[i]);
+      arcs.push_back(clampd(total - trim1, 0.0, total));
+      std::vector<double> dense;
+      dense.push_back(arcs[0]);
+      for (size_t i = 0; i + 1 < arcs.size(); ++i) {
+        double a = arcs[i], b = arcs[i + 1];
+        int n = std::max(1, (int)std::ceil((b - a) / 1.5));
+        for (int k = 1; k <= n; ++k) dense.push_back(a + (b - a) * ((double)k / n));
+      }
+      samples.reserve(dense.size());
+      for (double d : dense) {
+        V2 p;
+        point_at(d, p);
+        Sample sm;
+        sm.p = p;
+        sm.acc = d;
+        samples.push_back(sm);
+      }
     }
-    double lift = path ? 0.10 : 0.12;
+    // Arc positions on this way where another road joins (junction mouths).
+    std::vector<double> jarc;
+    {
+      double d = 0.0;
+      for (size_t i = 0; i < pts.size(); ++i) {
+        if (i > 0) d += len(pts[i] - pts[i - 1]);
+        if (junction_at(pts[i], own_way, nullptr)) jarc.push_back(d);
+      }
+    }
+    auto near_junction = [&](double a, double b) {
+      for (double j : jarc)
+        if (b >= j - hw - 0.4 && a <= j + hw + 0.4) return true;
+      return false;
+    };
+    // Which classes have a raised pavement each side of the kerb.
+    bool has_pavement = !path && sur != 2 && in_list(hw_class, {"residential", "living_street", "unclassified", "tertiary", "tertiary_link",
+                                                                "secondary", "secondary_link", "primary", "primary_link"});
+    const double pav_w = 1.35;
+
+    double lift = path ? 0.10 : 0.10;
     bool clipped = false;
-    double acc = 0.0;
     for (size_t i = 0; i < samples.size(); ++i) {
-      if (i > 0) acc += len(samples[i].p - samples[i - 1].p);
       Sample& sp = samples[i];
       if (!c.in_win(sp.p)) { sp.valid = false; continue; }
       double s = 0, off = 0;
@@ -382,14 +494,15 @@ void build_water_roads(Ctx& c) {
     if (clipped && count_way) cnt.roads_clipped_track++;
 
     Col base;
-    if (sur == 1) base = Col{0.55f, 0.51f, 0.45f};       // gravel
-    else if (sur == 2) base = Col{0.50f, 0.44f, 0.37f};  // dirt
-    else if (sur == 3) base = Col{0.47f, 0.46f, 0.44f};  // footway / path surface
-    else base = Col{0.34f, 0.34f, 0.36f};                // asphalt
+    if (sur == 1) base = Col{0.90f, 0.86f, 0.78f};       // gravel
+    else if (sur == 2) base = Col{0.80f, 0.72f, 0.62f};  // dirt
+    else if (sur == 3) base = Col{0.86f, 0.86f, 0.84f};  // footway / path surface
+    else base = Col{0.86f, 0.86f, 0.88f};                // asphalt (tinted photo texture)
     Col rc = mul(base, 0.94 + 0.12 * hash01(lf.id, 5, 99));
-    Col kerb{0.60f, 0.60f, 0.58f};
-    Col skirt{0.38f, 0.37f, 0.35f};
-    Col dash{0.82f, 0.82f, 0.80f};
+    Col kerb{0.74f, 0.73f, 0.70f};
+    Col pavement{0.80f, 0.79f, 0.75f};
+    Col skirt{0.62f, 0.60f, 0.56f};
+    Col dash{0.93f, 0.93f, 0.90f};
     // Mitered normals at every sample (from valid neighbours inside the run).
     std::vector<V2> nrm(samples.size());
     std::vector<char> has_n(samples.size(), 0);
@@ -409,34 +522,54 @@ void build_water_roads(Ctx& c) {
       has_n[i] = 1;
     }
     bool any = false;
-    double run = 0.0;
+    double run = trim0;
     for (size_t i = 0; i + 1 < samples.size(); ++i) {
       Sample& a = samples[i];
       Sample& b = samples[i + 1];
-      if (!a.valid || !b.valid || !has_n[i] || !has_n[i + 1]) { run = 0.0; continue; }
+      if (!a.valid || !b.valid || !has_n[i] || !has_n[i + 1]) { run = b.acc; continue; }
       // Streamed tiles: the road piece belongs to the tile that owns its midpoint;
       // the run distance keeps counting so the centre dashes stay the same.
-      if (!c.owned(0.5 * (a.s + b.s))) { run += len(b.p - a.p); continue; }
+      if (!c.owned(0.5 * (a.s + b.s))) { run = b.acc; continue; }
       V2 na = nrm[i], nb = nrm[i + 1];
-      V2 am = a.p + na * hw, bm = b.p + nb * hw;
       double seg = len(b.p - a.p);
+      if (seg < 1e-4) { run = b.acc; continue; }
       // Road surface
       Vec3 aL = W(a.p + na * hw, a.y), aR = W(a.p - na * hw, a.y);
       Vec3 bL = W(b.p + nb * hw, b.y), bR = W(b.p - nb * hw, b.y);
       quad_y(rm, aR, aL, bL, bR, rc);
+      bool mouth = near_junction(a.acc, b.acc);
       // Kerb lips (roads with kerbs: not dirt tracks/paths).
       if (!path && sur != 2) {
         V2 aLo = a.p + na * (hw + 0.16), bLo = b.p + nb * (hw + 0.16);
         V2 aRo = a.p - na * (hw + 0.16), bRo = b.p - nb * (hw + 0.16);
-        quad_y(rm, W(a.p - na * hw, a.y + 0.02), W(a.p - na * (hw + 0.16), a.y + 0.10), W(b.p - nb * (hw + 0.16), b.y + 0.10),
-               W(b.p - nb * hw, b.y + 0.02), kerb);
-        quad_y(rm, W(a.p + na * hw, a.y + 0.02), W(a.p + na * (hw + 0.16), a.y + 0.10), W(b.p + nb * (hw + 0.16), b.y + 0.10),
-               W(b.p + nb * hw, b.y + 0.02), kerb);
-        // Side skirt down into the ground so the road edge never floats.
-        Vec3 aLg = W(aLo, c.ground(aLo) - 0.25), bLg = W(bLo, c.ground(bLo) - 0.25);
-        quad2(rm, W(aLo, a.y + 0.10), aLg, bLg, W(bLo, b.y + 0.10), skirt);
-        Vec3 aRg = W(aRo, c.ground(aRo) - 0.25), bRg = W(bRo, c.ground(bRo) - 0.25);
-        quad2(rm, W(aRo, a.y + 0.10), aRg, bRg, W(bRo, b.y + 0.10), skirt);
+        if (!mouth) {
+          quad_y(rm, W(a.p - na * hw, a.y + 0.02), W(a.p - na * (hw + 0.16), a.y + 0.11), W(b.p - nb * (hw + 0.16), b.y + 0.11),
+                 W(b.p - nb * hw, b.y + 0.02), kerb);
+          quad_y(rm, W(a.p + na * hw, a.y + 0.02), W(a.p + na * (hw + 0.16), a.y + 0.11), W(b.p + nb * (hw + 0.16), b.y + 0.11),
+                 W(b.p + nb * hw, b.y + 0.02), kerb);
+        }
+        if (has_pavement && !mouth) {
+          // Raised pavement strip beyond the kerb, outer edge dropped to the ground.
+          V2 aLi = a.p + na * (hw + 0.16), bLi = b.p + nb * (hw + 0.16);
+          V2 aL2 = a.p + na * (hw + 0.16 + pav_w), bL2 = b.p + nb * (hw + 0.16 + pav_w);
+          V2 aRi = a.p - na * (hw + 0.16), bRi = b.p - nb * (hw + 0.16);
+          V2 aR2 = a.p - na * (hw + 0.16 + pav_w), bR2 = b.p - nb * (hw + 0.16 + pav_w);
+          double aLy = std::max(c.ground(aL2) + 0.05, a.y + 0.11), bLy = std::max(c.ground(bL2) + 0.05, b.y + 0.11);
+          double aRy = std::max(c.ground(aR2) + 0.05, a.y + 0.11), bRy = std::max(c.ground(bR2) + 0.05, b.y + 0.11);
+          quad_y(rm, W(aLi, a.y + 0.11), W(aL2, aLy), W(bL2, bLy), W(bLi, b.y + 0.11), pavement);
+          quad_y(rm, W(aRi, a.y + 0.11), W(aR2, aRy), W(bR2, bRy), W(bRi, b.y + 0.11), pavement);
+          // Outer skirt down into the ground so the pavement edge never floats.
+          Vec3 aLg = W(aL2, c.ground(aL2) - 0.25), bLg = W(bL2, c.ground(bL2) - 0.25);
+          quad2(rm, W(aL2, aLy), aLg, bLg, W(bL2, bLy), skirt);
+          Vec3 aRg = W(aR2, c.ground(aR2) - 0.25), bRg = W(bR2, c.ground(bR2) - 0.25);
+          quad2(rm, W(aR2, aRy), aRg, bRg, W(bR2, bRy), skirt);
+        } else if (!has_pavement) {
+          // Side skirt down into the ground so the road edge never floats.
+          Vec3 aLg = W(aLo, c.ground(aLo) - 0.25), bLg = W(bLo, c.ground(bLo) - 0.25);
+          quad2(rm, W(aLo, a.y + 0.11), aLg, bLg, W(bLo, b.y + 0.11), skirt);
+          Vec3 aRg = W(aRo, c.ground(aRo) - 0.25), bRg = W(bRo, c.ground(bRo) - 0.25);
+          quad2(rm, W(aRo, a.y + 0.11), aRg, bRg, W(bRo, b.y + 0.11), skirt);
+        }
       } else {
         // Soft shoulder for tracks and paths.
         Vec3 aLg = W(a.p + na * (hw + 0.35), c.ground(a.p + na * (hw + 0.35)) - 0.2);
@@ -447,7 +580,7 @@ void build_water_roads(Ctx& c) {
         quad2(rm, aR, aRg, bRg, bR, skirt);
       }
       // Centre line dashes on carriageways (not on paths, tracks, service lanes).
-      if (!path && sur == 0 && hw >= 2.4 && lf.sub != "service") {
+      if (!path && sur == 0 && hw >= 2.4 && lf.sub != "service" && !mouth) {
         double period = 6.0, on = 1.5;
         double d0 = run, d1 = run + seg;
         // Position dashes by distance along the run.
@@ -467,12 +600,12 @@ void build_water_roads(Ctx& c) {
           pos += period;
         }
       }
-      run += seg;
+      run = b.acc;
       any = true;
-      (void)am; (void)bm;
     }
     if (any && count_way) cnt.roads_placed++;
   }
+
 }
 
 }  // namespace sc

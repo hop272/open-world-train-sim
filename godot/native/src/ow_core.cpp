@@ -3393,7 +3393,7 @@ static void build_ground_field_impl(World::Impl &I, const WorldConfig &cfg, Worl
             if (next > cfg.ground_half) next = cfg.ground_half;
             half.push_back(next);
             t = next;
-            if (t >= fine_half - 1e-9) step = std::min(step * 1.3, 6.25);
+            if (t >= fine_half - 1e-9) step = std::min(step * 1.3, 4.0);
         }
         I.tcols.clear();
         for (int k = (int)half.size() - 1; k >= 1; --k) I.tcols.push_back(-half[k]);
@@ -4730,7 +4730,10 @@ static void append_tri(owx::MeshData &dst, const owx::MeshData &src, uint32_t a,
         for (int d = 0; d < 3; ++d) {
             dst.pos.push_back(src.pos[(size_t)vi * 3 + d]);
             dst.nrm.push_back((size_t)vi * 3 + d < src.nrm.size() ? src.nrm[(size_t)vi * 3 + d] : (d == 1 ? 1.0f : 0.0f));
-            dst.col.push_back((size_t)vi * 3 + d < src.col.size() ? src.col[(size_t)vi * 3 + d] : 0.6f);
+        }
+        for (int d = 0; d < 4; ++d) {
+            if ((size_t)vi * 4 + 4 <= src.col.size()) dst.col.push_back(src.col[(size_t)vi * 4 + d]);
+            else dst.col.push_back((size_t)vi * 3 + d < src.col.size() && d < 3 ? src.col[(size_t)vi * 3 + d] : (d < 3 ? 0.6f : 1.0f));
         }
     }
     dst.idx.push_back(base);

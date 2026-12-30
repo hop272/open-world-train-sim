@@ -32,15 +32,17 @@ using HeightFn = std::function<double(LatLon)>;
 struct Mesh {
   std::vector<float> positions;  // xyz
   std::vector<float> normals;    // xyz
-  std::vector<float> colors;     // rgb
+  std::vector<float> colors;     // rgba
   std::vector<std::uint32_t> indices;
 
   bool empty() const { return indices.empty(); }
   void clear();
-  std::uint32_t add_vertex(const Vec3& p, const Vec3& n, float r, float g, float b);
+  // Vertex colour is RGBA: rgb albedo tint, a the surface class (0 brick,
+  // 0.5 stone, 1 render on walls; 0 slate, 1 tile on roofs).
+  std::uint32_t add_vertex(const Vec3& p, const Vec3& n, float r, float g, float b, float a = 1.0f);
   void add_tri(std::uint32_t a, std::uint32_t b, std::uint32_t c);
   void add_quad(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& d, float cr, float cg,
-                float cb);
+                float cb, float ca = 1.0f);
   void add_quad_double(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& d, float cr,
                        float cg, float cb);
   // Axis-aligned-in-frame box: centre, unit axes u/v/w, half sizes hu/hv/hw.
