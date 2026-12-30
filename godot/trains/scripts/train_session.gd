@@ -25,6 +25,10 @@ const FREE_BOOST := 4.0
 const BASE_MOUSE_SENSITIVITY := 0.0026
 const CAB_PITCH_DEFAULT := -0.02
 const REVERSER_KEYS := ["Forward", "Neutral", "Reverse"]
+const BRAKE_PIPE_RELEASE_PSI := 90.0
+const SIM_STEP := 0.05
+const SIM_MAX_FRAME_DT := 2.0
+const SIM_MAX_STEPS := 40
 
 var core
 var sim
@@ -71,6 +75,7 @@ var _sound_overlay: CanvasLayer
 var _sound_panel: Control
 var _sound_font: Font
 var _held_keys := {}
+var _sim_accum := 0.0
 var _blocker_marks: Array = []
 var _blocker_age := 99.0
 var _station_s: Array = []
@@ -91,6 +96,15 @@ func setup(core_obj, index: int, track_path, store_obj = null) -> void:
 	sim.set_s_front(minf(path.length - 10.0, sim.consist_length() + 60.0))
 	sim.set_brake(0)
 	sim.set_reverser(0)
+	# A new drive starts ready to depart: brake pipe charged and brake
+	# cylinders empty. The parked state from reset() (brake 5, 64 psi
+	# cylinders) would otherwise take 2-3 s of braking away from full power
+	# and the train would stay near 0 for the first seconds.
+	for i in range(sim.car_count()):
+		sim.set_car_brake_pipe_psi(i, BRAKE_PIPE_RELEASE_PSI)
+		sim.set_car_brake_cyl_psi(i, 0.0)
+	if sim.has_method("set_air_command"):
+		sim.set_air_command(0.0)
 
 	var dir: String = get_script().resource_path.get_base_dir()
 	rig = load(dir + "/train_rig.gd").new()
@@ -161,23 +175,33 @@ func setup(core_obj, index: int, track_path, store_obj = null) -> void:
 func _process(delta: float) -> void:
 	if sim == null:
 		return
-	var dt: float = minf(delta, 0.1)
+	# Fixed 0.05 s simulation steps, driven by real frame time. A slow frame
+	# must not stop the train: each frame catches up (up to SIM_MAX_FRAME_DT)
+	# instead of advancing only min(delta, 0.1) once.
+	var wall: float = clampf(delta, 0.0, SIM_MAX_FRAME_DT)
 	if conditions != null:
 		clock_s = fposmod(float(conditions.time.get("local_time", clock_s / 3600.0)), 24.0) * 3600.0
 	else:
-		clock_s = fposmod(clock_s + dt, 86400.0)
-	elapsed_s += dt
-	_step_sim(dt)
-	if sim.get_s_front() > path.length:
-		sim.set_s_front(path.length)
-		sim.set_speed_mps(0.0)
+		clock_s = fposmod(clock_s + wall, 86400.0)
+	_sim_accum += wall
+	var steps: int = 0
+	while _sim_accum >= SIM_STEP and steps < SIM_MAX_STEPS:
+		_step_sim(SIM_STEP)
+		_sim_accum -= SIM_STEP
+		elapsed_s += SIM_STEP
+		steps += 1
+		if sim.get_s_front() > path.length:
+			sim.set_s_front(path.length)
+			sim.set_speed_mps(0.0)
+			_sim_accum = 0.0
+			break
 	_stream_update(false)
 	_place()
 	if camera_mode == "free" and input_enabled:
-		_update_free_camera(dt)
+		_update_free_camera(minf(wall, 0.1))
 	_update_camera()
 	_push_ui()
-	_update_sound(dt)
+	_update_sound(minf(wall, 0.1))
 
 
 func _stream_s() -> float:

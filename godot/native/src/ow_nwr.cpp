@@ -1062,6 +1062,17 @@ RoutePlan Store::plan(LatLon start, LatLon end) {
             };
             pts.push_back(sa.pos);
             int used = 0;
+            // Start link from the snap to the end the route leaves by. This leg
+            // comes first: the interior loop below starts at the leave vertex.
+            int leave = vpath.size() >= 2 ? vpath[1] : -1;
+            {
+            	std::vector<LatLon> seg;
+            	if (leave == endv[sa.link * 2]) seg = link_sub(Ls, 0, 0.0, sa.seg, sa.segt);
+            	else seg = link_sub(Ls, sa.seg, sa.segt, (int)Ls.pts.size() - 2, 1.0);
+            	if (leave == endv[sa.link * 2]) std::reverse(seg.begin(), seg.end());
+            	append(seg);
+            	++used;
+            }
             for (size_t k = 1; k < vpath.size(); ++k) {
                 int a = vpath[k - 1], b = vpath[k];
                 int li = prev_link[(size_t)b];
@@ -1071,16 +1082,6 @@ RoutePlan Store::plan(LatLon start, LatLon end) {
                 if ((a == Vs || b == Vs) || (a == Vt || b == Vt)) continue;  // snap link handled below
                 if (dir > 0) append(L.pts);
                 else append(std::vector<LatLon>(L.pts.rbegin(), L.pts.rend()));
-                ++used;
-            }
-            // Start link from snap to the end the route leaves by.
-            int leave = vpath.size() >= 2 ? vpath[1] : -1;
-            {
-                std::vector<LatLon> seg;
-                if (leave == endv[sa.link * 2]) seg = link_sub(Ls, 0, 0.0, sa.seg, sa.segt);
-                else seg = link_sub(Ls, sa.seg, sa.segt, (int)Ls.pts.size() - 2, 1.0);
-                if (leave == endv[sa.link * 2]) std::reverse(seg.begin(), seg.end());
-                append(seg);
                 ++used;
             }
             // End link: enter at the vertex the route arrives from, run to the end snap.

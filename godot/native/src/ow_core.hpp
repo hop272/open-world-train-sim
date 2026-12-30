@@ -214,6 +214,15 @@ public:
         double window_max_before = 0.0, window_max_after = 0.0;
         int joints = 0;
         std::vector<double> before, after, tight_before, tight_after;
+        // NWR link geometry fit: worst corner and worst distance to the
+        // measured NWR link points, before (raw chords) and after (final).
+        double nwr_route_dev_after = 0.0;
+        double nwr_plan_angle_before = 0.0;
+        double nwr_track_angle_before = 0.0, nwr_track_angle_after = 0.0;
+        double nwr_track_dev_after = 0.0;
+        double nwr_connector_angle_after = 0.0;
+        int nwr_measured_points = 0, nwr_track_joints_before = 0, nwr_track_joints_after = 0, nwr_connectors = 0;
+        double nwr_joint_angle_before = 0.0, nwr_joint_angle_after = 0.0;
     };
     CurveProofResult curve_proof(double s0, double s1) const;
 

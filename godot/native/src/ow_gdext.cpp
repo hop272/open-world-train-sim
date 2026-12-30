@@ -643,6 +643,18 @@ public:
         d["after"] = aft;
         d["tight_before"] = tbef;
         d["tight_after"] = taft;
+        d["nwr_route_dev_after"] = cp.nwr_route_dev_after;
+        d["nwr_plan_angle_before"] = cp.nwr_plan_angle_before;
+        d["nwr_track_angle_before"] = cp.nwr_track_angle_before;
+        d["nwr_track_angle_after"] = cp.nwr_track_angle_after;
+        d["nwr_track_dev_after"] = cp.nwr_track_dev_after;
+        d["nwr_connector_angle_after"] = cp.nwr_connector_angle_after;
+        d["nwr_measured_points"] = cp.nwr_measured_points;
+        d["nwr_track_joints_before"] = cp.nwr_track_joints_before;
+        d["nwr_track_joints_after"] = cp.nwr_track_joints_after;
+        d["nwr_connectors"] = cp.nwr_connectors;
+        d["nwr_joint_angle_before"] = cp.nwr_joint_angle_before;
+        d["nwr_joint_angle_after"] = cp.nwr_joint_angle_after;
         return d;
     }
     double route_length() const { return world_.stats.route_len; }

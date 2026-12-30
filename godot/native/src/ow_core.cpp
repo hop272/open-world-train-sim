@@ -224,6 +224,8 @@ struct World::Impl {
     bool nwr_used = false;
     std::vector<ownwr::Link> nwr_links;
     std::unordered_map<long long, std::pair<double, double>> nwr_node_pos; // negative key -> lat/lon
+    std::unordered_map<long long, V2> nwr_node_orig;  // NWR node -> measured position (local)
+    std::unordered_map<long long, V2> nwr_node_local; // NWR node -> smoothed joint position (local)
     std::unordered_map<long long, int> nwr_node_valency;
     std::vector<int> nwr_profile_link; // per route sample: index into nwr_links or -1
     std::string nwr_note;
@@ -1491,11 +1493,15 @@ static void load_nwr_window(World::Impl &I, const WorldConfig &cfg, WorldStats &
         for (size_t i = 0; i < I.raw.size(); ++i)
             if (i >= os_raw || !drop[i]) kept.push_back(std::move(I.raw[i]));
         I.raw = std::move(kept);
-        I.node_adj.clear();
-        for (int i = 0; i < (int)I.raw.size(); ++i) {
-            I.node_adj[I.raw[i].start_node].emplace_back(i, true);
-            I.node_adj[I.raw[i].end_node].emplace_back(i, false);
-        }
+    }
+    // Rebuild node adjacency so it always includes the NWR links just added.
+    // OSM-only mode rebuilds it in load_data(); NWR-only mode has no OSM rail
+    // edges, and without this the link joints and switch nodes had no shared
+    // tangents (each link was smoothed on its own, giving a corner per joint).
+    I.node_adj.clear();
+    for (int i = 0; i < (int)I.raw.size(); ++i) {
+        I.node_adj[I.raw[i].start_node].emplace_back(i, true);
+        I.node_adj[I.raw[i].end_node].emplace_back(i, false);
     }
     // Compute node degree (links ending at each node) for switch detection.
     I.nwr_note = "NWR corridor window: " + std::to_string(added) + " links read (index table " +
@@ -1511,9 +1517,13 @@ static void load_nwr_window(World::Impl &I, const WorldConfig &cfg, WorldStats &
 // tangent continues into the straightest neighbouring edge at the same OSM
 // node, so joins stay smooth. The curve passes through every original point.
 static const double kSmoothStep = 1.0;
+// Corner-cut tolerance of the smooth fit: the fitted centreline stays within
+// this distance of the measured link geometry (target 0.15 m; 0.07 m leaves
+// margin for the 1 m resampling at a sharp measured corner).
+static const double kSmoothTol = 0.07;
 
 static std::vector<V2> hermite_sample(const std::vector<V2> &pts, const std::vector<V2> &der,
-                                      double step) {
+                                      double step, bool round_corners = true) {
     std::vector<V2> dense;
     const size_t n = pts.size();
     if (n < 2) return pts;
@@ -1553,9 +1563,9 @@ static std::vector<V2> hermite_sample(const std::vector<V2> &pts, const std::vec
     // Round any remaining local corner within a tolerance: tight bends keep
     // their radius (the points may move at most kSmoothTol), while a small
     // node kink is spread over a few metres. Endpoints stay fixed.
-    if (out.size() >= 5) {
+    if (round_corners && out.size() >= 5) {
         std::vector<V2> orig = out;
-        const double tol = 0.9;
+        const double tol = kSmoothTol;
         for (int pass = 0; pass < 6; ++pass) {
             for (size_t i = 1; i + 1 < out.size(); ++i) {
                 V2 avg = (out[i - 1] + out[i + 1]) * 0.5;
@@ -1589,13 +1599,255 @@ static std::vector<V2> smooth_free_polyline(const std::vector<V2> &p) {
     return hermite_sample(p, free_derivatives(p), kSmoothStep);
 }
 
+// Resample a polyline at a fixed step, keeping its first and last points exact.
+static std::vector<V2> linear_resample(const std::vector<V2> &pts, double step) {
+    std::vector<V2> out;
+    if (pts.size() < 2) return pts;
+    out.push_back(pts.front());
+    double next = step, acc = 0.0;
+    for (size_t i = 0; i + 1 < pts.size(); ++i) {
+        V2 a = pts[i], b = pts[i + 1];
+        double L = dist2(a, b);
+        if (L < 1e-9) continue;
+        while (next <= acc + L) {
+            V2 q = a + (b - a) * ((next - acc) / L);
+            if (dist2(out.back(), q) > 1e-4) out.push_back(q);
+            next += step;
+        }
+        acc += L;
+    }
+    if (dist2(out.back(), pts.back()) > 0.05) out.push_back(pts.back());
+    else out.back() = pts.back();
+    return out;
+}
+
+// Nearest point on a polyline.
+static V2 nearest_on_poly(const std::vector<V2> &poly, const V2 &q) {
+    V2 best = poly[0];
+    double bd = 1e30;
+    for (size_t i = 0; i + 1 < poly.size(); ++i) {
+        V2 a = poly[i], b = poly[i + 1], ab = b - a;
+        double L2 = dot2(ab, ab);
+        double u = L2 > 1e-12 ? clampd(dot2(q - a, ab) / L2, 0.0, 1.0) : 0.0;
+        V2 c = a + ab * u;
+        double d = dist2(q, c);
+        if (d < bd) { bd = d; best = c; }
+    }
+    return best;
+}
+
+// Fit a smooth centreline to a measured polyline. The measured points are
+// resampled at 1 m, then a clamped Laplacian smooths the corners: every point
+// may move at most `tol` from the measured polyline, so the fit stays within
+// tol of the measured geometry (not only of the vertices) and a corner becomes
+// a fillet of at most `tol` depth. Pins (a measured point and its target, for
+// shared link joints) stay fixed.
+static std::vector<V2> fit_clamped(const std::vector<V2> &meas, double tol, int passes,
+                                   const std::vector<std::pair<V2, V2>> &pins,
+                                   const std::vector<V2> *ref2 = nullptr) {
+    std::vector<V2> p = linear_resample(meas, kSmoothStep);
+    if (p.size() < 3) return p;
+    std::vector<char> pinned(p.size(), 0);
+    for (const auto &pn : pins) {
+        size_t bi = 0;
+        double bd = 1e30;
+        for (size_t i = 0; i < p.size(); ++i) {
+            double d = dist2(p[i], pn.first);
+            if (d < bd) { bd = d; bi = i; }
+        }
+        if (bd < 0.75 * 0.75) { p[bi] = pn.second; pinned[bi] = 1; }
+    }
+    for (int pass = 0; pass < passes; ++pass) {
+        std::vector<V2> old = p;
+        for (size_t i = 1; i + 1 < p.size(); ++i) {
+            if (pinned[i]) continue;
+            V2 avg = (old[i - 1] + old[i + 1]) * 0.5;
+            V2 q = old[i] + (avg - old[i]) * 0.5;
+            V2 r = nearest_on_poly(meas, q);
+            if (ref2) {
+                V2 r2 = nearest_on_poly(*ref2, q);
+                if (dist2(q, r2) < dist2(q, r)) r = r2;
+            }
+            double dl = dist2(q, r);
+            if (dl > tol) q = r + (q - r) * (tol / dl);
+            p[i] = q;
+        }
+    }
+    return p;
+}
+
+// NWR link geometry: fit every chain of links with the shared joint treatment.
+// Links are paired at each node by the straightest continuation (a through
+// pair at a switch node) and joined into chains; a chain is fitted as one
+// continuous measured polyline with the joint nodes pinned to one shared
+// position (moved at most kSmoothTol toward the corner bisector). The fit
+// passes through the measured points and stays within kSmoothTol of the
+// measured link polylines, and the curve is C1 across every link joint and
+// switch through-pair. Switch branches leave the through curve at the node.
+static void fit_nwr_edges(World::Impl &I, std::vector<std::vector<V2>> &done) {
+    std::vector<int> nwr;
+    for (size_t ei = 0; ei < I.raw.size(); ++ei)
+        if (I.raw[ei].way_id <= -2000000LL && I.raw[ei].pts.size() >= 2) nwr.push_back((int)ei);
+    if (nwr.empty()) return;
+    auto end_pt = [&](int ei, bool at_start, double dist) -> V2 {
+        const std::vector<V2> &p = I.raw[(size_t)ei].pts;
+        V2 acc = at_start ? p.front() : p.back();
+        double rem = dist;
+        if (at_start) {
+            for (size_t k = 1; k < p.size(); ++k) {
+                double L = dist2(acc, p[k]);
+                if (L >= rem) return acc + (p[k] - acc) * (rem / L);
+                rem -= L; acc = p[k];
+            }
+            return p.back();
+        }
+        for (size_t k = p.size() - 1; k-- > 0;) {
+            double L = dist2(p[k], acc);
+            if (L >= rem) return acc + (p[k] - acc) * (rem / L);
+            rem -= L; acc = p[k];
+        }
+        return p.front();
+    };
+    struct End { int ei; bool at_start; };
+    std::unordered_map<long long, std::vector<End>> ends;
+    for (int ei : nwr) {
+        ends[I.raw[(size_t)ei].start_node].push_back({ei, true});
+        ends[I.raw[(size_t)ei].end_node].push_back({ei, false});
+    }
+    auto ekey = [](int ei, bool s) { return ((long long)ei << 1) | (s ? 0 : 1); };
+    std::unordered_map<long long, V2> node_pos, node_orig;
+    std::unordered_map<long long, std::pair<int, bool>> pair_of;
+    for (auto &kv : ends) {
+        long long node = kv.first;
+        auto &v = kv.second;
+        const RawEdge &e0 = I.raw[(size_t)v[0].ei];
+        V2 np = v[0].at_start ? e0.pts.front() : e0.pts.back();
+        node_pos[node] = np;
+        node_orig[node] = np;
+        if (v.size() == 1) continue;
+        std::vector<V2> q(v.size());
+        for (size_t i = 0; i < v.size(); ++i) q[i] = end_pt(v[i].ei, v[i].at_start, 1.5);
+        int bi = -1, bj = -1;
+        double best = 0.5; // straightest pair: turn under 60 degrees
+        for (size_t i = 0; i < v.size(); ++i)
+            for (size_t j = i + 1; j < v.size(); ++j) {
+                double score = -dot2(norm2(q[i] - np), norm2(q[j] - np));
+                if (score > best) { best = score; bi = (int)i; bj = (int)j; }
+            }
+        if (bi < 0) continue;
+        V2 tgt = (q[(size_t)bi] + q[(size_t)bj]) * 0.5;
+        V2 dv = tgt - np;
+        double dl = len2(dv);
+        if (dl > 1e-9) node_pos[node] = np + dv * (std::min(kSmoothTol, dl) / dl);
+        pair_of[ekey(v[(size_t)bi].ei, v[(size_t)bi].at_start)] = {v[(size_t)bj].ei, v[(size_t)bj].at_start};
+        pair_of[ekey(v[(size_t)bj].ei, v[(size_t)bj].at_start)] = {v[(size_t)bi].ei, v[(size_t)bi].at_start};
+    }
+    I.nwr_node_orig = node_orig;
+    I.nwr_node_local = node_pos;
+    auto node_at = [&](int ei, bool at_start) -> long long {
+        return at_start ? I.raw[(size_t)ei].start_node : I.raw[(size_t)ei].end_node;
+    };
+    std::vector<char> visited(I.raw.size(), 0);
+    for (int ei0 : nwr) {
+        if (visited[(size_t)ei0]) continue;
+        // Walk back to a chain end (an end with no continuation pair).
+        int first = ei0;
+        bool first_start = true;
+        {
+            int cur = ei0;
+            bool at_start = true;
+            int guard = 0;
+            while (guard++ < 100000) {
+                auto it = pair_of.find(ekey(cur, at_start));
+                if (it == pair_of.end()) break;
+                int pe = it->second.first;
+                bool p_start = it->second.second;
+                auto it2 = pair_of.find(ekey(pe, p_start));
+                if (it2 == pair_of.end() || it2->second.first == cur) break;
+                cur = pe; at_start = p_start;
+                if (cur == ei0) break;
+            }
+            first = cur;
+            first_start = at_start;
+        }
+        // Walk the chain from (first, first_start) away from that end.
+        std::vector<std::pair<int, bool>> chain; // (edge, forward in raw order)
+        int cur = first;
+        bool conn_at_start = first_start;
+        int guard = 0;
+        while (guard++ < 100000) {
+            if (visited[(size_t)cur]) break;
+            visited[(size_t)cur] = 1;
+            bool dir = conn_at_start; // entering at start -> forward
+            chain.push_back({cur, dir});
+            bool out_at_start = !dir;
+            auto it = pair_of.find(ekey(cur, out_at_start));
+            if (it == pair_of.end()) break;
+            int ne = it->second.first;
+            bool n_start = it->second.second;
+            if (visited[(size_t)ne]) break;
+            cur = ne;
+            conn_at_start = n_start;
+        }
+        if (chain.empty()) continue;
+        // Concatenate the measured points and collect pins at the joints.
+        std::vector<V2> meas;
+        std::vector<long long> chain_nodes; // node at the start of each link + chain end node
+        for (size_t k = 0; k < chain.size(); ++k) {
+            int ei = chain[k].first;
+            bool fwd = chain[k].second;
+            const std::vector<V2> &rp = I.raw[(size_t)ei].pts;
+            chain_nodes.push_back(fwd ? I.raw[(size_t)ei].start_node : I.raw[(size_t)ei].end_node);
+            if (fwd) {
+                for (size_t i = (k == 0 ? 0 : 1); i < rp.size(); ++i) meas.push_back(rp[i]);
+            } else {
+                for (size_t i = rp.size(); i-- > (k == 0 ? 0 : 1);) meas.push_back(rp[i]);
+            }
+        }
+        {
+            int ele = chain.back().first;
+            bool fwd = chain.back().second;
+            chain_nodes.push_back(fwd ? I.raw[(size_t)ele].end_node : I.raw[(size_t)ele].start_node);
+        }
+        std::vector<std::pair<V2, V2>> pins;
+        for (long long nd : chain_nodes) {
+            auto io = node_orig.find(nd), ip = node_pos.find(nd);
+            if (io == node_orig.end() || ip == node_pos.end()) continue;
+            if (dist2(io->second, ip->second) > 1e-8) pins.push_back({io->second, ip->second});
+        }
+        std::vector<V2> fit = fit_clamped(meas, kSmoothTol, 8, pins);
+        // Split the fitted chain back into links at the pinned joint points.
+        for (size_t k = 0; k < chain.size(); ++k) {
+            int ei = chain[k].first;
+            bool fwd = chain[k].second;
+            long long ns = chain_nodes[k], ne = chain_nodes[k + 1];
+            V2 ts = node_pos.count(ns) ? node_pos[ns] : I.raw[(size_t)ei].pts.front();
+            V2 te = node_pos.count(ne) ? node_pos[ne] : I.raw[(size_t)ei].pts.back();
+            size_t ia = 0, ib = fit.size() - 1;
+            double da = 1e30, db = 1e30;
+            for (size_t i = 0; i < fit.size(); ++i) {
+                double d = dist2(fit[i], ts);
+                if (d < da) { da = d; ia = i; }
+                double e = dist2(fit[i], te);
+                if (e < db) { db = e; ib = i; }
+            }
+            if (ia >= ib) { done[(size_t)ei] = linear_resample(I.raw[(size_t)ei].pts, kSmoothStep); continue; }
+            std::vector<V2> sub(fit.begin() + (long long)ia, fit.begin() + (long long)ib + 1);
+            if (!fwd) std::reverse(sub.begin(), sub.end());
+            done[(size_t)ei] = std::move(sub);
+        }
+    }
+}
+
 // Smooth every raw rail edge through its OSM nodes. Endpoint tangents join
 // the straightest neighbouring edge at the same node, so a joint between two
 // OSM ways has one shared tangent. The endpoints themselves do not move.
+// NWR links are fitted by fit_nwr_edges() as continuous chains instead.
 static void smooth_raw_edges(World::Impl &I) {
     std::vector<std::vector<V2>> done(I.raw.size());
     for (size_t ei = 0; ei < I.raw.size(); ++ei) {
         const RawEdge &re = I.raw[ei];
+        if (re.way_id <= -2000000LL) continue; // NWR: fitted as chains below
         const std::vector<V2> &p = re.pts;
         if (p.size() < 2) { done[ei] = p; continue; }
         const size_t n = p.size();
@@ -1617,6 +1869,7 @@ static void smooth_raw_edges(World::Impl &I) {
                         if (cand.first == (int)ei) continue;
                         const RawEdge &f = I.raw[(size_t)cand.first];
                         if (f.pts.size() < 2) continue;
+                        if (f.way_id <= -2000000LL) continue; // NWR links share tangents in fit_nwr_edges
                         size_t fn = f.pts.size();
                         bool f_start = cand.second;
                         V2 out_f = f_start ? norm2(f.pts[1] - f.pts[0]) : norm2(f.pts[fn - 2] - f.pts[fn - 1]);
@@ -1638,7 +1891,21 @@ static void smooth_raw_edges(World::Impl &I) {
         der[n - 1] = endpoint_der(false);
         done[ei] = hermite_sample(p, der, kSmoothStep);
     }
+    fit_nwr_edges(I, done);
     for (size_t ei = 0; ei < I.raw.size(); ++ei) I.raw[ei].pts = std::move(done[ei]);
+}
+
+// Planned NWR route: the same clamped fit as the link tracks. Plan points that
+// sit on a moved link joint are pinned to the smoothed joint position, so the
+// route centreline and the rail centreline are the same curve.
+static std::vector<V2> fit_nwr_route(const World::Impl &I, const std::vector<V2> &plan) {
+    std::vector<std::pair<V2, V2>> pins;
+    for (const auto &kv : I.nwr_node_local) {
+        auto io = I.nwr_node_orig.find(kv.first);
+        if (io == I.nwr_node_orig.end()) continue;
+        if (dist2(io->second, kv.second) > 1e-8) pins.push_back({io->second, kv.second});
+    }
+    return fit_clamped(plan, kSmoothTol, 8, pins);
 }
 
 // Round the route centreline at any remaining joint (for example a switch toe
@@ -1648,7 +1915,7 @@ static void polish_route(World &W, World::Impl &I) {
     std::vector<V2> &p = I.route_pts;
     if (p.size() < 5) return;
     std::vector<V2> orig = p;
-    const double tol = 0.9;
+    const double tol = kSmoothTol;
     for (int pass = 0; pass < 8; ++pass) {
         for (size_t i = 1; i + 1 < p.size(); ++i) {
             V2 avg = (p[i - 1] + p[i + 1]) * 0.5;
@@ -1667,17 +1934,24 @@ static void polish_route(World &W, World::Impl &I) {
     }
 }
 
-// Round every raw track polyline, including shared OSM nodes. Shared node
+// Round every raw OSM track polyline, including shared OSM nodes. Shared node
 // ends move together to the average corner-cut target, so two track pieces
 // that meet stay joined while the kink is spread over nearby points.
+// NWR link tracks and switch connectors are already smooth Hermite curves with
+// shared joint tangents and pass through the measured points, so they are left
+// untouched here (rounding them would move the fit and add 1 m kinks).
 static void polish_tracks(World::Impl &I) {
     if (I.tracks.empty()) return;
-    const double tol = 0.9;
+    const double tol = kSmoothTol;
     std::vector<std::vector<V2>> orig(I.tracks.size());
     std::unordered_map<long long, std::vector<std::pair<int, bool>>> ends;
+    auto is_nwr_track = [&](const Track &tr) {
+        return tr.raw_edge >= 0 && tr.raw_edge < (int)I.raw.size() && I.raw[tr.raw_edge].way_id <= -2000000LL;
+    };
     for (size_t ti = 0; ti < I.tracks.size(); ++ti) {
         Track &tr = I.tracks[ti];
         if (tr.connector || tr.pts.size() < 2) continue;
+        if (is_nwr_track(tr)) continue;
         orig[ti] = tr.pts;
         if (tr.start_node) ends[tr.start_node].emplace_back((int)ti, true);
         if (tr.end_node) ends[tr.end_node].emplace_back((int)ti, false);
@@ -1712,6 +1986,7 @@ static void polish_tracks(World::Impl &I) {
         for (size_t ti = 0; ti < I.tracks.size(); ++ti) {
             Track &tr = I.tracks[ti];
             if (tr.connector || tr.pts.size() < 5) continue;
+            if (is_nwr_track(tr)) continue;
             for (size_t i = 1; i + 1 < tr.pts.size(); ++i) {
                 V2 avg = (tr.pts[i - 1] + tr.pts[i + 1]) * 0.5;
                 V2 q = tr.pts[i] + (avg - tr.pts[i]) * 0.5;
@@ -1724,7 +1999,7 @@ static void polish_tracks(World::Impl &I) {
     }
     for (size_t ti = 0; ti < I.tracks.size(); ++ti) {
         Track &tr = I.tracks[ti];
-        if (tr.connector || tr.pts.size() < 2) continue;
+        if (tr.pts.size() < 2) continue;
         tr.arc.assign(tr.pts.size(), 0.0);
         for (size_t i = 1; i < tr.pts.size(); ++i)
             tr.arc[i] = tr.arc[i - 1] + dist2(tr.pts[i - 1], tr.pts[i]);
@@ -1745,7 +2020,8 @@ void World::build_route() {
         full.reserve(cfg.route_lat.size());
         for (size_t i = 0; i < cfg.route_lat.size(); ++i)
             full.push_back(I.to_local(cfg.route_lat[i], cfg.route_lon[i]));
-        if (I.smooth_pass) full = smooth_free_polyline(full);
+        const bool nwr_route = I.nwr_used && cfg.map_source != "osm";
+        if (I.smooth_pass) full = nwr_route ? fit_nwr_route(I, full) : smooth_free_polyline(full);
         std::vector<double> cum(full.size(), 0.0);
         for (size_t i = 1; i < full.size(); ++i) cum[i] = cum[i - 1] + dist2(full[i - 1], full[i]);
         double total = cum.back();
@@ -1779,7 +2055,7 @@ void World::build_route() {
             route.push_back(rp);
         }
         if (!I.smooth_pass && I.route_before.empty()) I.route_before = I.route_pts;
-        if (I.smooth_pass) polish_route(*this, I);
+        if (I.smooth_pass && !nwr_route) polish_route(*this, I);
         stats.route_len = s_hi;
         I.route_end_s = s_hi;
         I.build_route_grid();
@@ -2523,13 +2799,13 @@ static void build_junctions(World &W, World::Impl &I, const WorldConfig &cfg) {
             V2 p = A * h00 + D * (m * h10) + Q * h01 + C * (m * h11);
             if (cp.empty() || dist2(cp.back(), p) > 0.05) cp.push_back(p);
         }
-        // resample the connector every 2 m
+        // resample the connector at the same 1 m step as the link tracks
         Track ct;
         ct.connector = true;
         ct.raw_edge = -1;
         ct.service = src.service;
         ct.usage = src.usage;
-        double acc = 0, next_arc = 2.0;
+        double acc = 0, next_arc = kSmoothStep;
         ct.pts.push_back(cp[0]);
         for (size_t i = 0; i + 1 < cp.size(); ++i) {
             V2 a = cp[i], b = cp[i + 1];
@@ -2538,7 +2814,7 @@ static void build_junctions(World &W, World::Impl &I, const WorldConfig &cfg) {
             while (next_arc <= acc + len) {
                 V2 p = a + (b - a) * ((next_arc - acc) / len);
                 if (dist2(ct.pts.back(), p) > 0.05) ct.pts.push_back(p);
-                next_arc += 2.0;
+                next_arc += kSmoothStep;
             }
             acc += len;
         }
@@ -2832,6 +3108,127 @@ World::CurveProofResult World::curve_proof(double s0, double s1) const {
             I.route_frame(sb, p, d, l);
             double ss = I.s_of_point(p);
             out.max_span_s_error = std::max(out.max_span_s_error, std::abs(ss - sb));
+        }
+    }
+    // NWR link fit: worst corner at a joint and worst distance to the measured
+    // NWR link points, before (raw chords) and after (drawn tracks/route).
+    {
+        auto seg_d = [](V2 p, V2 a, V2 b) -> double {
+            V2 ab = b - a;
+            double L2 = dot2(ab, ab);
+            double u = L2 > 1e-12 ? clampd(dot2(p - a, ab) / L2, 0.0, 1.0) : 0.0;
+            return dist2(p, a + ab * u);
+        };
+        auto poly_d = [&](V2 p, const std::vector<V2> &poly) -> double {
+            double best = 1e30;
+            for (size_t i = 0; i + 1 < poly.size(); ++i) best = std::min(best, seg_d(p, poly[i], poly[i + 1]));
+            return best;
+        };
+        auto ang = [](V2 d0, V2 d1) -> double {
+            double l0 = len2(d0), l1 = len2(d1);
+            if (l0 < 1e-9 || l1 < 1e-9) return 0.0;
+            return std::acos(clampd(dot2(d0, d1) / (l0 * l1), -1.0, 1.0)) * 180.0 / 3.14159265358979323846;
+        };
+        auto poly_turn = [&](const std::vector<V2> &p, double &worst, int *count) -> void {
+            for (size_t i = 1; i + 1 < p.size(); ++i) {
+                V2 a = p[i] - p[i - 1], b = p[i + 1] - p[i];
+                if (len2(a) < 0.2 || len2(b) < 0.2) continue;
+                worst = std::max(worst, ang(a, b));
+                if (count) ++(*count);
+            }
+        };
+        auto node_joint = [&](const std::unordered_map<long long, std::vector<V2>> &dirs, double &worst, int *count) -> void {
+            for (const auto &kv : dirs) {
+                const auto &v = kv.second;
+                if (v.size() < 2) continue;
+                double best = 1e30;
+                for (size_t a = 0; a < v.size(); ++a)
+                    for (size_t b = a + 1; b < v.size(); ++b)
+                        best = std::min(best, ang(V2{-v[a].x, -v[a].z}, v[b]));
+                if (best < 1e29) {
+                    worst = std::max(worst, best);
+                    if (count) ++(*count);
+                }
+            }
+        };
+        // Route: measured points are the map plan points (NWR link points).
+        if (I.route_pts.size() >= 2) {
+            std::vector<V2> plan;
+            for (size_t i = 0; i < cfg.route_lat.size() && i < cfg.route_lon.size(); ++i)
+                plan.push_back(I.to_local(cfg.route_lat[i], cfg.route_lon[i]));
+            for (const V2 &q : plan) out.nwr_route_dev_after = std::max(out.nwr_route_dev_after, poly_d(q, I.route_pts));
+            for (size_t i = 1; i + 1 < plan.size(); ++i)
+                out.nwr_plan_angle_before = std::max(out.nwr_plan_angle_before, ang(plan[i] - plan[i - 1], plan[i + 1] - plan[i]));
+        }
+        // Original NWR link geometry (measured points).
+        std::unordered_map<long long, std::vector<V2>> before_ends, after_ends;
+        std::vector<std::vector<V2>> orig_local(I.nwr_links.size());
+        for (size_t k = 0; k < I.nwr_links.size(); ++k) {
+            for (const ownwr::LatLon &lp : I.nwr_links[k].pts) orig_local[k].push_back(I.to_local(lp.lat, lp.lon));
+            poly_turn(orig_local[k], out.nwr_track_angle_before, &out.nwr_track_joints_before);
+            out.nwr_measured_points += (int)orig_local[k].size();
+        }
+        for (size_t ei = 0; ei < I.raw.size(); ++ei) {
+            const RawEdge &re = I.raw[ei];
+            if (re.way_id > -2000000LL) continue;
+            long long kk = -re.way_id - 2000000LL;
+            if (kk < 0 || kk >= (long long)orig_local.size()) continue;
+            const auto &p = orig_local[(size_t)kk];
+            if (p.size() < 2) continue;
+            if (re.start_node) before_ends[re.start_node].push_back(norm2(p[1] - p[0]));
+            if (re.end_node) before_ends[re.end_node].push_back(norm2(p[p.size() - 2] - p[p.size() - 1]));
+        }
+        node_joint(before_ends, out.nwr_joint_angle_before, &out.nwr_track_joints_before);
+        out.nwr_track_angle_before = std::max(out.nwr_track_angle_before, out.nwr_joint_angle_before);
+        // All original NWR link polylines, for nearest-point deviation.
+        std::vector<const std::vector<V2> *> orig_all;
+        for (const auto &o : orig_local) if (o.size() >= 2) orig_all.push_back(&o);
+        // Final drawn NWR tracks, including switch connectors.
+        for (const Track &tr : I.tracks) {
+            if (tr.connector) {
+                ++out.nwr_connectors;
+                double w = 0.0;
+                poly_turn(tr.pts, w, &out.nwr_track_joints_after);
+                out.nwr_connector_angle_after = std::max(out.nwr_connector_angle_after, w);
+                out.nwr_track_angle_after = std::max(out.nwr_track_angle_after, w);
+                continue;
+            }
+            if (tr.raw_edge < 0 || tr.raw_edge >= (int)I.raw.size()) continue;
+            if (I.raw[tr.raw_edge].way_id > -2000000LL) continue;
+            poly_turn(tr.pts, out.nwr_track_angle_after, &out.nwr_track_joints_after);
+            if (tr.pts.size() >= 2) {
+                V2 o0 = tr.pts[0], o1 = tr.pts[1];
+                for (size_t i = 1; i < tr.pts.size(); ++i)
+                    if (dist2(tr.pts[i], o0) >= 1.0) { o1 = tr.pts[i]; break; }
+                V2 e0 = tr.pts.back(), e1 = tr.pts[tr.pts.size() - 2];
+                for (size_t i = tr.pts.size() - 1; i-- > 0;)
+                    if (dist2(tr.pts[i], e0) >= 1.0) { e1 = tr.pts[i]; break; }
+                if (tr.start_node) after_ends[tr.start_node].push_back(norm2(o1 - o0));
+                if (tr.end_node) after_ends[tr.end_node].push_back(norm2(e1 - e0));
+            }
+            for (const V2 &q : tr.pts) {
+                double bd = 1e30;
+                for (const auto *o : orig_all) bd = std::min(bd, poly_d(q, *o));
+                if (bd < 1e29) out.nwr_track_dev_after = std::max(out.nwr_track_dev_after, bd);
+            }
+        }
+        node_joint(after_ends, out.nwr_joint_angle_after, &out.nwr_track_joints_after);
+        out.nwr_track_angle_after = std::max(out.nwr_track_angle_after, out.nwr_joint_angle_after);
+        // Measured NWR link points to the nearest drawn NWR track centreline.
+        for (const auto &orig : orig_local) {
+            for (const V2 &q : orig) {
+                if (I.planned_route) {
+                    double ss = I.s_of_point(q);
+                    if (ss < I.route_s0 - 0.5 || ss > I.route_end_s + 0.5) continue;
+                }
+                double bd = 1e30;
+                for (const Track &tr : I.tracks) {
+                    if (tr.connector || tr.raw_edge < 0 || tr.raw_edge >= (int)I.raw.size()) continue;
+                    if (I.raw[tr.raw_edge].way_id > -2000000LL) continue;
+                    bd = std::min(bd, poly_d(q, tr.pts));
+                }
+                if (bd < 4.5) out.nwr_track_dev_after = std::max(out.nwr_track_dev_after, bd);
+            }
         }
     }
     return out;
