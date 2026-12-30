@@ -1,6 +1,7 @@
 // Open World Train Sim - Godot 4 C++ core: data, ground, track and junctions.
 #include "ow_core.hpp"
 #include "ow_lineside.hpp"
+#include "ow_dem.hpp"
 #include "ow_nwr.hpp"
 #include "ow/scenery_consts.hpp"
 
@@ -65,42 +66,6 @@ inline Vec3 norm3(Vec3 a) {
     double l = std::sqrt(dot3(a, a));
     return l > 1e-12 ? Vec3{a.x / l, a.y / l, a.z / l} : Vec3{0, 1, 0};
 }
-
-struct Dem {
-    double x0 = 0, y0 = 0, dx = 0, dy = 0;
-    int w = 0, h = 0;
-    std::vector<float> a;
-    bool load(const std::string &path) {
-        FILE *fp = std::fopen(path.c_str(), "rb");
-        if (!fp) return false;
-        char magic[8];
-        bool ok = std::fread(magic, 1, 8, fp) == 8 && std::memcmp(magic, "OWDEM001", 8) == 0;
-        if (ok) {
-            ok = std::fread(&x0, 8, 1, fp) == 1 && std::fread(&y0, 8, 1, fp) == 1 &&
-                 std::fread(&dx, 8, 1, fp) == 1 && std::fread(&w, 4, 1, fp) == 1 &&
-                 std::fread(&h, 4, 1, fp) == 1 && std::fread(&dy, 8, 1, fp) == 1;
-        }
-        if (!ok || w <= 0 || h <= 0 || w > 20000 || h > 20000) { std::fclose(fp); return false; }
-        a.resize((size_t)w * (size_t)h);
-        ok = std::fread(a.data(), sizeof(float), a.size(), fp) == a.size();
-        std::fclose(fp);
-        return ok;
-    }
-    bool contains(double lat, double lon) const {
-        return lon >= x0 && lon <= x0 + dx * w && lat <= y0 && lat >= y0 - dy * h;
-    }
-    double at(double lat, double lon) const {
-        double fx = (lon - x0) / dx;
-        double fy = (y0 - lat) / dy;
-        fx = clampd(fx, 0.0, (double)w - 1.001);
-        fy = clampd(fy, 0.0, (double)h - 1.001);
-        int ix = (int)fx, iy = (int)fy;
-        double tx = fx - ix, ty = fy - iy;
-        const float *p = &a[(size_t)iy * w + ix];
-        double v00 = p[0], v10 = p[1], v01 = p[w], v11 = p[w + 1];
-        return (v00 * (1 - tx) + v10 * tx) * (1 - ty) + (v01 * (1 - tx) + v11 * tx) * ty;
-    }
-};
 
 struct RawEdge {
     long long way_id = 0;
@@ -309,22 +274,9 @@ struct World::Impl {
         lon = cfg->start_lon + x / mlon;
     }
     double dem_at_xy(double x, double z) const {
-        double lat, lon;
+        double lat = 0, lon = 0;
         to_geo(x, z, lat, lon);
-        for (const Dem &d : dems)
-            if (d.contains(lat, lon)) return d.at(lat, lon);
-        if (dems.empty()) return 0.0;
-        // Nearest tile by centre: a point outside every tile takes the value of
-        // the tile whose ground is closest, never a blindly picked first tile.
-        const Dem *best = &dems.front();
-        double bd = 1e300;
-        for (const Dem &d : dems) {
-            double clat = d.y0 - 0.5 * d.dy * (double)d.h, clon = d.x0 + 0.5 * d.dx * (double)d.w;
-            double dlat = lat - clat, dlon = lon - clon;
-            double dd = dlat * dlat + dlon * dlon;
-            if (dd < bd) { bd = dd; best = &d; }
-        }
-        return best->at(lat, lon);
+        return dem_sample(dems, lat, lon);
     }
     // Smoothed ground raster built from the raw DEM (DSM) once per route area.
     // Local x/z grid in metres: a 3x3 grey opening removes single-cell spikes
@@ -345,15 +297,23 @@ struct World::Impl {
     // Natural ground: bilinear sample of the smoothed ground raster.
     double dem_ground_xy(double x, double z) const {
         if (dems.empty()) return 0.0;
-        if (!gr_ok || gr_nx < 2 || gr_nz < 2) return dem_soft_raw(x, z);
+        if (!std::isfinite(x) || !std::isfinite(z)) return 0.0;
+        if (!gr_ok || gr_nx < 2 || gr_nz < 2 ||
+            gr_h.size() < (size_t)gr_nx * (size_t)gr_nz) return dem_soft_raw(x, z);
         double fx = clampd((x - gr_x0) / gr_cell, 0.0, (double)gr_nx - 1.001);
         double fz = clampd((z - gr_z0) / gr_cell, 0.0, (double)gr_nz - 1.001);
+        if (!std::isfinite(fx) || !std::isfinite(fz)) return 0.0;
         int ix = (int)fx, iz = (int)fz;
+        if (ix < 0) ix = 0;
+        if (iz < 0) iz = 0;
+        if (ix > gr_nx - 2) ix = gr_nx - 2;
+        if (iz > gr_nz - 2) iz = gr_nz - 2;
         double tx = fx - ix, tz = fz - iz;
-        const float *p = &gr_h[(size_t)iz * gr_nx + ix];
+        const float *p = &gr_h[(size_t)iz * (size_t)gr_nx + (size_t)ix];
         double v0 = p[0] * (1.0 - tx) + p[1] * tx;
         double v1 = p[gr_nx] * (1.0 - tx) + p[gr_nx + 1] * tx;
-        return v0 * (1.0 - tz) + v1 * tz;
+        double v = v0 * (1.0 - tz) + v1 * tz;
+        return std::isfinite(v) ? v : 0.0;
     }
     // Still-water level from the lowest tenth of filtered DEM samples inside
     // the outline (same rule the scenery water mesh uses).
@@ -2387,8 +2347,10 @@ static void profile_direction(const std::vector<ProfileRow> &rows, const std::ve
                               std::vector<double> &adx, std::vector<double> &ds_dir,
                               std::vector<double> &dlam) {
     size_t nr = rows.size();
-    for (size_t r = 0; r < nr; ++r)
-        w[r] = -dual[r] + (rc[r] + dual[r] * rp[r]) / slack[r];
+    for (size_t r = 0; r < nr; ++r) {
+        double sr = std::max(slack[r], 1e-12);
+        w[r] = -dual[r] + (rc[r] + dual[r] * rp[r]) / sr;
+    }
     dx = rd;
     for (size_t r = 0; r < nr; ++r) {
         const ProfileRow &row = rows[r];
@@ -2400,7 +2362,7 @@ static void profile_direction(const std::vector<ProfileRow> &rows, const std::ve
         double sum = 0.0;
         for (int k = 0; k < row.len; ++k) sum += row.coef[k] * dx[(size_t)row.idx[k]];
         adx[r] = sum;
-        dlam[r] = w[r] + (dual[r] / slack[r]) * sum;
+        dlam[r] = w[r] + (dual[r] / std::max(slack[r], 1e-12)) * sum;
         ds_dir[r] = -rp[r] - sum;
     }
 }
@@ -2448,6 +2410,7 @@ static void fit_vertical_profile(std::vector<double> &y, double step) {
     const int m = n;
     const int nr = (int)rows.size();
     if (nr == 0) return;
+    const std::vector<double> target = y;
     std::vector<double> x = y;
     std::vector<double> slack((size_t)nr, 1.0), dual((size_t)nr, 1.0), rp((size_t)nr), rc((size_t)nr);
     std::vector<double> adx((size_t)nr), ds_dir((size_t)nr), dlam_aff((size_t)nr), dlam((size_t)nr), w((size_t)nr);
@@ -2469,7 +2432,7 @@ static void fit_vertical_profile(std::vector<double> &y, double step) {
             double l = dual[(size_t)r];
             for (int k = 0; k < row.len; ++k) rd[(size_t)row.idx[k]] += l * row.coef[k];
             rp[(size_t)r] = ax + slack[(size_t)r] - row.b;
-            double d = l / slack[(size_t)r];
+            double d = l / std::max(slack[(size_t)r], 1e-12);
             for (int a = 0; a < row.len; ++a) {
                 int ia = row.idx[a];
                 double ca = row.coef[a];
@@ -2489,6 +2452,9 @@ static void fit_vertical_profile(std::vector<double> &y, double step) {
         double mu_sum = 0.0;
         for (int r = 0; r < nr; ++r) mu_sum += slack[(size_t)r] * dual[(size_t)r];
         double mu = mu_sum / (double)nr;
+        // Converged: the barrier is tiny and the constraint residuals are below
+        // 1e-5 m. Stop before extreme barrier terms lose floating-point range.
+        if (!std::isfinite(mu) || mu <= 1e-9) break;
         std::fill(rc.begin(), rc.end(), 0.0);
         profile_direction(rows, rd, rp, rc, slack, dual, low0, low1, low2, w, dx, adx, ds_dir, dlam_aff);
         double ap = 1.0, ad = 1.0;
@@ -2501,7 +2467,10 @@ static void fit_vertical_profile(std::vector<double> &y, double step) {
         for (int r = 0; r < nr; ++r)
             mu_aff += (slack[(size_t)r] + ap * ds_dir[(size_t)r]) * (dual[(size_t)r] + ad * dlam_aff[(size_t)r]);
         mu_aff /= (double)nr;
-        double sigma = mu > 0.0 ? std::pow(std::min(std::max(mu_aff / mu, 1e-12), 1e12), 3.0) : 0.0;
+        double sigma = (mu > 0.0 && std::isfinite(mu_aff))
+                           ? std::pow(std::min(std::max(mu_aff / mu, 1e-12), 1e12), 3.0)
+                           : 0.0;
+        if (!std::isfinite(sigma)) sigma = 0.0;
         sigma = std::min(std::max(sigma, 1e-4), 0.9);
         for (int r = 0; r < nr; ++r) rc[(size_t)r] = sigma * mu - ds_dir[(size_t)r] * dlam_aff[(size_t)r];
         profile_direction(rows, rd, rp, rc, slack, dual, low0, low1, low2, w, dx, adx, ds_dir, dlam);
@@ -2511,6 +2480,7 @@ static void fit_vertical_profile(std::vector<double> &y, double step) {
             if (dlam[(size_t)r] < 0.0) ad = std::min(ad, -dual[(size_t)r] / dlam[(size_t)r]);
         }
         double alpha = std::min(0.995 * std::min(ap, ad), 1.0);
+        if (!std::isfinite(alpha) || alpha < 0.0) break;
         double max_rp = 0.0, max_rd = 0.0;
         for (int r = 0; r < nr; ++r) max_rp = std::max(max_rp, std::fabs(rp[(size_t)r]));
         for (int i = 0; i < m; ++i) max_rd = std::max(max_rd, std::fabs(rd[(size_t)i]));
@@ -2520,8 +2490,15 @@ static void fit_vertical_profile(std::vector<double> &y, double step) {
             slack[(size_t)r] += alpha * ds_dir[(size_t)r];
             dual[(size_t)r] += alpha * dlam[(size_t)r];
         }
+        bool finite = true;
+        for (int i = 0; i < m && finite; ++i) finite = std::isfinite(x[(size_t)i]);
+        for (int r = 0; r < nr && finite; ++r)
+            finite = std::isfinite(slack[(size_t)r]) && std::isfinite(dual[(size_t)r]);
+        if (!finite) break;
     }
-    y = std::move(x);
+    bool finite = x.size() == (size_t)n;
+    for (int i = 0; i < n && finite; ++i) finite = std::isfinite(x[(size_t)i]);
+    y = finite ? std::move(x) : target;
 }
 
 // ---------------------------------------------------------------- route

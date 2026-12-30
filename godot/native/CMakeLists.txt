@@ -67,3 +67,10 @@ set_target_properties(ow_native PROPERTIES
     PREFIX "lib"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../bin"
 )
+
+# DEM edge/fallback unit test (pure C++, no Godot library).
+enable_testing()
+add_executable(ow_dem_test tests/test_dem.cpp)
+target_include_directories(ow_dem_test PRIVATE src)
+target_compile_options(ow_dem_test PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
+add_test(NAME ow_dem_test COMMAND ow_dem_test)
