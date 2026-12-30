@@ -11,7 +11,10 @@ endif()
 if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/godot-cpp/CMakeLists.txt")
     message(FATAL_ERROR "godot-cpp is missing. Run godot/tools/get_godot_cpp.sh first.")
 endif()
-set(GODOTCPP_TARGET "template_release" CACHE STRING "godot-cpp target" FORCE)
+# The world core links the release godot-cpp library. tools/build_native.sh
+# also configures a second build folder with -DGODOTCPP_TARGET=template_debug
+# to build the debug godot-cpp library that the train core needs.
+set(GODOTCPP_TARGET "template_release" CACHE STRING "godot-cpp target")
 add_subdirectory(third_party/godot-cpp EXCLUDE_FROM_ALL)
 
 # Lineside builder (level crossings + stations) from godot/lineside and the
