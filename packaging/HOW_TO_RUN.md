@@ -61,7 +61,7 @@ speed limit enforce), F9 resume from the save, Esc back. Driving keys: W/S throt
 D brake apply, A brake release, R reverser, Space horn, E emergency brake, H lights,
 C camera, 1 cab, 2 chase, 3 side, right mouse drag in the cab to look around, V reset
 the cab look to forward, F3 FPS counter, F12 hide HUD (see `godot/trains/README.md`).
-Settings and saves go to the Rust folders: `~/.config/linux-trainsim/settings.ron` and
+Settings and saves go to these folders: `~/.config/linux-trainsim/settings.ron` and
 `save.ron`, and `~/.local/share/linux-trainsim/openworld/map/last_area.txt`
 (`LINUX_TRAINSIM_CONFIG_DIR` and `LINUX_TRAINSIM_OPENWORLD_DIR` override the roots).
 

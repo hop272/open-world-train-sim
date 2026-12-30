@@ -1,6 +1,3 @@
-/target/
-/target
-/Cargo.lock
 localdata/
 localdata/os
 files/
@@ -12,6 +9,5 @@ __pycache__/
 proof/
 proof-shots/
 shots/
-.VSCodeCounter/
 /proof_shots/
 /dist/
