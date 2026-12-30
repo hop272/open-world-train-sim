@@ -3061,9 +3061,10 @@ void World::build_track() {
         if (tr.connector) stats.connector_edges++; else stats.track_edges++;
         double eps = 0.006 * (ti % 5);  // tiny per-track lift so overlapping ballast never z-fights at a join
 
-        // ---- ballast prism
+        // ---- ballast prism: clear crown (raised centre), shoulder break and slope
         {
-            std::vector<uint32_t> bl(tr.pts.size()), tl(tr.pts.size()), trr(tr.pts.size()), br(tr.pts.size());
+            const double crown = 0.060;
+            std::vector<uint32_t> bl(tr.pts.size()), tl(tr.pts.size()), tc(tr.pts.size()), trr(tr.pts.size()), br(tr.pts.size());
             for (size_t i = 0; i < tr.pts.size(); ++i) {
                 V2 p = tr.pts[i];
                 V2 tan = norm2((i + 1 < tr.pts.size() ? tr.pts[i + 1] : tr.pts[i]) - (i > 0 ? tr.pts[i - 1] : tr.pts[i]));
@@ -3072,16 +3073,16 @@ void World::build_track() {
                 double yt = y - top_drop, yb = y - cfg.ballast_depth;
                 V2 pl = p + l * (-hb), pr = p + l * hb;
                 uint32_t b0 = ballast.vert_count();
-                bl[i] = b0; tl[i] = b0 + 1; trr[i] = b0 + 2; br[i] = b0 + 3;
+                bl[i] = b0; tl[i] = b0 + 1; tc[i] = b0 + 2; trr[i] = b0 + 3; br[i] = b0 + 4;
                 float v = (float)(tr.arc[i] / 3.0);
                 ballast.add_vertex(V3(pl.x, yb, pl.z), norm3(V3(-l.x * 0.43, 0.75, -l.z * 0.43)), 0.0f, v);
-                ballast.add_vertex(V3(p.x - l.x * ht, yt, p.z - l.z * ht), up, 0.25f, v);
-                ballast.add_vertex(V3(p.x + l.x * ht, yt, p.z + l.z * ht), up, 0.75f, v);
+                ballast.add_vertex(V3(p.x - l.x * ht, yt, p.z - l.z * ht), norm3(V3(-l.x * 0.30, 1.0, -l.z * 0.30)), 0.18f, v);
+                ballast.add_vertex(V3(p.x, yt + crown, p.z), up, 0.5f, v);
+                ballast.add_vertex(V3(p.x + l.x * ht, yt, p.z + l.z * ht), norm3(V3(l.x * 0.30, 1.0, l.z * 0.30)), 0.82f, v);
                 ballast.add_vertex(V3(pr.x, yb, pr.z), norm3(V3(l.x * 0.43, 0.75, l.z * 0.43)), 1.0f, v);
-                for (int q = 0; q < 4; ++q) ballast.add_color(0.0f, 0.0f, 0.0f, 0.0f);
+                for (int q = 0; q < 5; ++q) ballast.add_color(0.0f, 0.0f, 0.0f, 0.0f);
             }
             for (size_t i = 0; i + 1 < tr.pts.size(); ++i) {
-                // left shoulder, top, right shoulder (windings chosen for the outward normal)
                 auto emit = [&](uint32_t a0, uint32_t a1, uint32_t b0, uint32_t b1, Vec3 n) {
                     Vec3 pa = V3(ballast.pos[a0 * 3], ballast.pos[a0 * 3 + 1], ballast.pos[a0 * 3 + 2]);
                     Vec3 pb = V3(ballast.pos[a1 * 3], ballast.pos[a1 * 3 + 1], ballast.pos[a1 * 3 + 2]);
@@ -3095,8 +3096,11 @@ void World::build_track() {
                 V2 l = perp2(tan);
                 Vec3 nl = norm3(V3(-l.x * 0.43, 0.75, -l.z * 0.43));
                 Vec3 nr = norm3(V3(l.x * 0.43, 0.75, l.z * 0.43));
+                Vec3 nlt = norm3(V3(-l.x * 0.30, 1.0, -l.z * 0.30));
+                Vec3 nrt = norm3(V3(l.x * 0.30, 1.0, l.z * 0.30));
                 emit(bl[i], bl[i + 1], tl[i + 1], tl[i], nl);
-                emit(tl[i], tl[i + 1], trr[i + 1], trr[i], up);
+                emit(tl[i], tl[i + 1], tc[i + 1], tc[i], nlt);
+                emit(tc[i], tc[i + 1], trr[i + 1], trr[i], nrt);
                 emit(trr[i], trr[i + 1], br[i + 1], br[i], nr);
             }
             // end caps
@@ -3106,10 +3110,14 @@ void World::build_track() {
                 V2 tan = side ? norm2(tr.pts[i] - tr.pts[i - 1]) : norm2(tr.pts[0] - tr.pts[1]);
                 Vec3 n{tan.x, 0, tan.z};
                 auto P3 = [&](uint32_t k) { return V3(ballast.pos[k * 3], ballast.pos[k * 3 + 1], ballast.pos[k * 3 + 2]); };
-                Vec3 a = P3(bl[i]), b = P3(tl[i]), c = P3(trr[i]), d = P3(br[i]);
-                Vec3 g3 = cross3(b - a, c - a);
-                if (dot3(g3, n) > 0) { ballast.add_quad(bl[i], br[i], trr[i], tl[i]); }
-                else { ballast.add_quad(bl[i], tl[i], trr[i], br[i]); }
+                auto tri = [&](uint32_t ia, uint32_t ib, uint32_t ic) {
+                    Vec3 pa = P3(ia), pb = P3(ib), pc = P3(ic);
+                    if (dot3(cross3(pb - pa, pc - pa), n) > 0) ballast.add_tri(ia, ib, ic);
+                    else ballast.add_tri(ia, ic, ib);
+                };
+                tri(bl[i], tl[i], tc[i]);
+                tri(bl[i], tc[i], trr[i]);
+                tri(bl[i], trr[i], br[i]);
             }
         }
 
@@ -3331,6 +3339,7 @@ void World::build_lineside() {
     board = std::move(out.board);
     bridge = std::move(out.bridge);
     subway = std::move(out.subway);
+    s_lamp_marks = std::move(out.lamp_marks);
     s_building = std::move(out.s_building);
     s_signal = std::move(out.s_signal);
     s_tree = std::move(out.s_tree);
@@ -3587,7 +3596,8 @@ static void emit_track_piece(const WorldConfig &cfg, const Track &tr, const std:
 
     // ---- ballast prism
     {
-        std::vector<uint32_t> bl(cnt), tl(cnt), trr(cnt), br(cnt);
+        const double crown = 0.060;
+        std::vector<uint32_t> bl(cnt), tl(cnt), tc(cnt), trr(cnt), br(cnt);
         for (size_t k = 0; k < cnt; ++k) {
             const TSample &smp = sm[a + k];
             V2 l = perp2(smp.tan);
@@ -3595,13 +3605,14 @@ static void emit_track_piece(const WorldConfig &cfg, const Track &tr, const std:
             double yt = y - top_drop, yb = y - cfg.ballast_depth;
             V2 pl = smp.p + l * (-hb), pr = smp.p + l * hb;
             uint32_t b0 = ballast.vert_count();
-            bl[k] = b0; tl[k] = b0 + 1; trr[k] = b0 + 2; br[k] = b0 + 3;
+            bl[k] = b0; tl[k] = b0 + 1; tc[k] = b0 + 2; trr[k] = b0 + 3; br[k] = b0 + 4;
             float v = (float)(smp.arc / 3.0);
             ballast.add_vertex(V3(pl.x, yb, pl.z), norm3(V3(-l.x * 0.43, 0.75, -l.z * 0.43)), 0.0f, v);
-            ballast.add_vertex(V3(smp.p.x - l.x * ht, yt, smp.p.z - l.z * ht), up, 0.25f, v);
-            ballast.add_vertex(V3(smp.p.x + l.x * ht, yt, smp.p.z + l.z * ht), up, 0.75f, v);
+            ballast.add_vertex(V3(smp.p.x - l.x * ht, yt, smp.p.z - l.z * ht), norm3(V3(-l.x * 0.30, 1.0, -l.z * 0.30)), 0.18f, v);
+            ballast.add_vertex(V3(smp.p.x, yt + crown, smp.p.z), up, 0.5f, v);
+            ballast.add_vertex(V3(smp.p.x + l.x * ht, yt, smp.p.z + l.z * ht), norm3(V3(l.x * 0.30, 1.0, l.z * 0.30)), 0.82f, v);
             ballast.add_vertex(V3(pr.x, yb, pr.z), norm3(V3(l.x * 0.43, 0.75, l.z * 0.43)), 1.0f, v);
-            for (int q = 0; q < 4; ++q) ballast.add_color(0.0f, 0.0f, 0.0f, 0.0f);
+            for (int q = 0; q < 5; ++q) ballast.add_color(0.0f, 0.0f, 0.0f, 0.0f);
         }
         for (size_t k = 0; k + 1 < cnt; ++k) {
             auto emit = [&](uint32_t a0, uint32_t a1, uint32_t b0, uint32_t b1, Vec3 n) {
@@ -3616,8 +3627,11 @@ static void emit_track_piece(const WorldConfig &cfg, const Track &tr, const std:
             V2 l = perp2(tan);
             Vec3 nl = norm3(V3(-l.x * 0.43, 0.75, -l.z * 0.43));
             Vec3 nr = norm3(V3(l.x * 0.43, 0.75, l.z * 0.43));
+            Vec3 nlt = norm3(V3(-l.x * 0.30, 1.0, -l.z * 0.30));
+            Vec3 nrt = norm3(V3(l.x * 0.30, 1.0, l.z * 0.30));
             emit(bl[k], bl[k + 1], tl[k + 1], tl[k], nl);
-            emit(tl[k], tl[k + 1], trr[k + 1], trr[k], up);
+            emit(tl[k], tl[k + 1], tc[k + 1], tc[k], nlt);
+            emit(tc[k], tc[k + 1], trr[k + 1], trr[k], nrt);
             emit(trr[k], trr[k + 1], br[k + 1], br[k], nr);
         }
         // End caps only at the true ends of the full track, never at a tile cut.
@@ -3629,10 +3643,14 @@ static void emit_track_piece(const WorldConfig &cfg, const Track &tr, const std:
             V2 out_tan = side ? smp.tan : V2{-smp.tan.x, -smp.tan.z};
             Vec3 n{out_tan.x, 0, out_tan.z};
             auto P3 = [&](uint32_t idx) { return V3(ballast.pos[idx * 3], ballast.pos[idx * 3 + 1], ballast.pos[idx * 3 + 2]); };
-            Vec3 p0 = P3(bl[k]), p1 = P3(tl[k]), p2 = P3(trr[k]), p3 = P3(br[k]);
-            Vec3 g3 = cross3(p1 - p0, p2 - p0);
-            if (dot3(g3, n) > 0) { ballast.add_quad(bl[k], br[k], trr[k], tl[k]); }
-            else { ballast.add_quad(bl[k], tl[k], trr[k], br[k]); }
+            auto tri = [&](uint32_t ia, uint32_t ib, uint32_t ic) {
+                Vec3 pa = P3(ia), pb = P3(ib), pc = P3(ic);
+                if (dot3(cross3(pb - pa, pc - pa), n) > 0) ballast.add_tri(ia, ib, ic);
+                else ballast.add_tri(ia, ic, ib);
+            };
+            tri(bl[k], tl[k], tc[k]);
+            tri(bl[k], tc[k], trr[k]);
+            tri(bl[k], trr[k], br[k]);
         }
         // Individual ballast stones on the top and shoulders (3 per 0.5 m).
         {
@@ -3649,28 +3667,29 @@ static void emit_track_piece(const WorldConfig &cfg, const Track &tr, const std:
                 V2 l = perp2(tan);
                 double y = sm[seg].y + (sm[seg + 1].y - sm[seg].y) * u + eps;
                 double yt = y - top_drop;
-                for (int j = 0; j < 5; ++j) {
+                for (int j = 0; j < 8; ++j) {
                     uint32_t seed = (uint32_t)((uint32_t)ti * 7919u + (uint32_t)(long long)(arc * 10.0) * 131u + (uint32_t)j * 37u);
                     float r1 = stone_hash(seed), r2 = stone_hash(seed + 1u), r3 = stone_hash(seed + 2u);
                     double lat, sy;
-                    if (j < 3) {
-                        lat = ((double)r1 * 2.0 - 1.0) * ht * 0.88;
-                        if (std::fabs(lat) < 0.18) lat += lat < 0.0 ? -0.26 : 0.26;
-                        sy = yt;
+                    if (j < 5) {
+                        lat = ((double)r1 * 2.0 - 1.0) * ht * 0.92;
+                        if (std::fabs(lat) < 0.20) lat += lat < 0.0 ? -0.28 : 0.28;
+                        sy = yt + crown * (1.0 - std::min(1.0, std::fabs(lat) / std::max(ht, 0.1)));
                     } else {
-                        int sgn = (j == 3) ? -1 : 1;
-                        double off = ht + 0.08 + (double)r2 * std::max(0.05, hb - ht - 0.16);
+                        int sgn = (j < 7) ? -1 : 1;
+                        double off = ht + 0.06 + (double)r2 * std::max(0.05, hb - ht - 0.14);
                         lat = sgn * off;
                         sy = yt - (off - ht) * slope;
                     }
-                    double size = 0.022 + 0.034 * (double)r3;
-                    Vec3 c{p.x + l.x * lat, sy + size * 0.16, p.z + l.z * lat};
+                    double size = 0.030 + 0.042 * (double)r3;
+                    Vec3 c{p.x + l.x * lat, sy + size * 0.14, p.z + l.z * lat};
                     Vec3 ax{l.x, 0, l.z}, az{tan.x, 0, tan.z};
-                    // Dark basalt / granite chips close to the ballast bed colour.
-                    float gst = 0.10f + 0.09f * r2 + 0.010f * (float)(ti % 3);
-                    float cr = gst * (0.97f + 0.10f * r1);
-                    float cg = gst * (0.94f + 0.06f * r3);
-                    float cb = gst * (0.87f + 0.08f * r2);
+                    // Packed granite / basalt chips: cool neutral greys, lighter and darker faces.
+                    float gst = 0.170f + 0.140f * r2 + 0.012f * (float)(ti % 3);
+                    if (r1 > 0.58f) gst += 0.070f;
+                    float cr = gst * (0.97f + 0.05f * r1);
+                    float cg = gst * (0.97f + 0.04f * r3);
+                    float cb = gst * (0.96f + 0.05f * r2);
                     add_ballast_stone(ballast, c, ax, az, (float)size, cr, cg, cb, seed);
                 }
             }
@@ -3919,6 +3938,7 @@ bool World::prepare_stream(const WorldConfig &c) {
     rail_bridges = rail_tunnels = tunnel_portals = 0;
     s_signal_marks.clear();
     s_building_marks.clear();
+    // s_lamp_marks comes from the whole-corridor lineside build above; keep it.
     scenery_stats.clear();
     stats.ground_verts = 0; stats.ballast_tris = 0; stats.sleeper_tris = 0; stats.rail_tris = 0;
     stats.steel_tris = 0; stats.buffer_tris = 0; stats.ground_tris = 0; stats.track_tris = 0;

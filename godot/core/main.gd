@@ -98,6 +98,10 @@ func _ready() -> void:
 	if surf_dir != "":
 		await load("res://core/surface_proof.gd").new().run(self, surf_dir)
 		return
+	var sky_dir := OS.get_environment("OW_SKY_PROOF").strip_edges()
+	if sky_dir != "":
+		await load("res://core/sky_proof.gd").new().run(self, sky_dir)
+		return
 	var map_dir := OS.get_environment("OW_MAP_SHOTS")
 	if map_dir != "":
 		await _run_map_proof(map_dir)

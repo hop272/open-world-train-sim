@@ -110,17 +110,54 @@ Col roof_colour_of(double h_roof, double r) {
 void add_window(Mesh& m, Vec3 pa, Vec3 dir, Vec3 out, double t0, double t1, double y0, double y1, bool sill,
                 double glass_k) {
   auto at = [&](double t, double y, double push) { return pa + dir * t + Vec3{0, y, 0} + out * push; };
-  // Frame (light surround).
-  quad2(m, at(t0 - 0.08, y0 - 0.08, 0.030), at(t1 + 0.08, y0 - 0.08, 0.030), at(t1 + 0.08, y1 + 0.08, 0.030),
-        at(t0 - 0.08, y1 + 0.08, 0.030), Col{0.84f, 0.84f, 0.82f});
+  const Col frame_c{0.86f, 0.86f, 0.83f};
+  const Col reveal_c{0.56f, 0.56f, 0.53f};
+  const double fw = 0.085;   // frame face width
+  const double pf = 0.105;   // frame front, proud of the wall
+  const double pg = 0.040;   // glass pane, inset behind the frame face
   // Glass: dark by day, a little sky sheen on some panes.
-  Col glass{0.11f, 0.15f, 0.19f};
+  Col glass{0.10f, 0.14f, 0.18f};
   glass = mul(glass, glass_k);
-  quad2(m, at(t0, y0, 0.045), at(t1, y0, 0.045), at(t1, y1, 0.045), at(t0, y1, 0.045), glass);
+  quad2(m, at(t0, y0, pg), at(t1, y0, pg), at(t1, y1, pg), at(t0, y1, pg), glass);
+  // Recessed reveals from the frame front down to the glass.
+  quad2(m, at(t0, y0, pf), at(t0, y1, pf), at(t0, y1, pg), at(t0, y0, pg), reveal_c);
+  quad2(m, at(t1, y0, pf), at(t1, y1, pf), at(t1, y1, pg), at(t1, y0, pg), mul(reveal_c, 0.76));
+  quad2(m, at(t0, y1, pf), at(t1, y1, pf), at(t1, y1, pg), at(t0, y1, pg), mul(reveal_c, 0.62));
+  quad2(m, at(t0, y0, pf), at(t1, y0, pf), at(t1, y0, pg), at(t0, y0, pg), mul(reveal_c, 0.90));
+  // Frame border: front faces (top, bottom, left, right).
+  auto bar = [&](double a0, double a1, double b0, double b1) {
+    quad2(m, at(a0, b0, pf), at(a1, b0, pf), at(a1, b1, pf), at(a0, b1, pf), frame_c);
+  };
+  bar(t0 - fw, t1 + fw, y1, y1 + fw);
+  bar(t0 - fw, t1 + fw, y0 - fw, y0);
+  bar(t0 - fw, t0, y0, y1);
+  bar(t1, t1 + fw, y0, y1);
+  // Outer sides of the frame back to the wall, so the surround has depth.
+  quad2(m, at(t0 - fw, y1 + fw, pf), at(t1 + fw, y1 + fw, pf), at(t1 + fw, y1 + fw, 0.02), at(t0 - fw, y1 + fw, 0.02), mul(frame_c, 0.92));
+  quad2(m, at(t0 - fw, y0 - fw, pf), at(t1 + fw, y0 - fw, pf), at(t1 + fw, y0 - fw, 0.02), at(t0 - fw, y0 - fw, 0.02), mul(frame_c, 0.72));
+  quad2(m, at(t0 - fw, y0 - fw, pf), at(t0 - fw, y1 + fw, pf), at(t0 - fw, y1 + fw, 0.02), at(t0 - fw, y0 - fw, 0.02), mul(frame_c, 0.86));
+  quad2(m, at(t1 + fw, y0 - fw, pf), at(t1 + fw, y1 + fw, pf), at(t1 + fw, y1 + fw, 0.02), at(t1 + fw, y0 - fw, 0.02), mul(frame_c, 0.80));
+  // Glazing bars: a vertical mullion and a transom, standing in front of the pane.
+  if (t1 - t0 > 0.52 && y1 - y0 > 0.60) {
+    double tm = 0.5 * (t0 + t1);
+    double mw = 0.030;
+    double pm = 0.078;
+    quad2(m, at(tm - mw, y0, pm), at(tm + mw, y0, pm), at(tm + mw, y1, pm), at(tm - mw, y1, pm), frame_c);
+    quad2(m, at(tm - mw, y0, pm), at(tm - mw, y1, pm), at(tm - mw, y1, pg), at(tm - mw, y0, pg), mul(frame_c, 0.74));
+    quad2(m, at(tm + mw, y0, pm), at(tm + mw, y1, pm), at(tm + mw, y1, pg), at(tm + mw, y0, pg), mul(frame_c, 0.66));
+    double yt = y0 + (y1 - y0) * 0.58;
+    quad2(m, at(t0, yt - 0.026, pm - 0.004), at(t1, yt - 0.026, pm - 0.004), at(t1, yt + 0.026, pm - 0.004), at(t0, yt + 0.026, pm - 0.004), frame_c);
+    quad2(m, at(t0, yt + 0.026, pm - 0.004), at(t1, yt + 0.026, pm - 0.004), at(t1, yt + 0.026, pg), at(t0, yt + 0.026, pg), mul(frame_c, 0.68));
+  }
   if (sill) {
-    double ys = y0 - 0.17;
-    quad2(m, at(t0 - 0.14, ys, 0.040), at(t1 + 0.14, ys, 0.040), at(t1 + 0.14, ys + 0.09, 0.11),
-          at(t0 - 0.14, ys + 0.09, 0.11), Col{0.78f, 0.76f, 0.72f});
+    // Stone sill: sloping top, front edge and underside, projecting from the wall.
+    double ys = y0 - fw - 0.075;
+    double ps = 0.16;
+    Col sc{0.74f, 0.72f, 0.68f};
+    quad2(m, at(t0 - 0.16, ys + 0.055, 0.02), at(t1 + 0.16, ys + 0.055, 0.02), at(t1 + 0.16, ys, ys * 0.0 + ps), at(t0 - 0.16, ys, ps), mul(sc, 0.86));
+    quad2(m, at(t0 - 0.16, ys, ps), at(t1 + 0.16, ys, ps), at(t1 + 0.16, ys, 0.02), at(t0 - 0.16, ys, 0.02), mul(sc, 0.70));
+    quad2(m, at(t0 - 0.16, ys, 0.02), at(t0 - 0.16, ys + 0.055, 0.02), at(t0 - 0.16, ys + 0.055, ps), at(t0 - 0.16, ys, ps), mul(sc, 0.78));
+    quad2(m, at(t1 + 0.16, ys, 0.02), at(t1 + 0.16, ys + 0.055, 0.02), at(t1 + 0.16, ys + 0.055, ps), at(t1 + 0.16, ys, ps), mul(sc, 0.72));
   }
 }
 
@@ -539,6 +576,13 @@ void build_buildings(Ctx& c) {
       ridge_half = eu;
     }
 
+    // Ridge cap tiles along the top of every pitched roof (dark capping roll).
+    if (shape != "skillion" && ridge_half > 0.15) {
+      Col ridge_c = mul(roof_c, 0.70);
+      box(m, rp(0, 0, y_r + 0.035), ax_u, Vec3{0, 1, 0}, ax_v, ridge_half + 0.05, 0.060, 0.085, ridge_c);
+      box(m, rp(0, 0, y_r + 0.115), ax_u, Vec3{0, 1, 0}, ax_v, ridge_half + 0.05, 0.040, 0.045, mul(ridge_c, 1.12));
+    }
+
     // Chimney on pitched roofs (one or two stacks on the ridge).
     if (ridge_half > 1.2) {
       int nch = (ridge_half > 5.0 && hash01(seed, 71, 7) > 0.45) ? 2 : 1;
@@ -547,12 +591,14 @@ void build_buildings(Ctx& c) {
           double off = nch == 1 ? (hash01(seed, 75, 3) - 0.5) * ridge_half * 1.1
                                 : (k == 0 ? -0.55 : 0.55) * ridge_half * 0.8;
           Vec3 base = rp(off, 0, y_r - 0.35);
-          double top = y_r + 0.95 + 0.35 * hash01(seed, 77, k);
+          double top = y_r + 1.20 + 0.40 * hash01(seed, 77, k);
           Vec3 cc{base.x, (base.y + top) * 0.5, base.z};
           Col chim{0.50f, 0.42f, 0.36f};
           if (hash01(seed, 79, k) > 0.55) chim = mul(wall_tint, 0.82);
-          box(m, cc, ax_u, Vec3{0, 1, 0}, ax_v, 0.32, 0.5 * (top - base.y), 0.32, chim);
-          box(m, Vec3{cc.x, top + 0.07, cc.z}, ax_u, Vec3{0, 1, 0}, ax_v, 0.39, 0.07, 0.39, mul(chim, 0.78));
+          box(m, cc, ax_u, Vec3{0, 1, 0}, ax_v, 0.34, 0.5 * (top - base.y), 0.34, chim);
+          // Mid band and projecting cap stone.
+          box(m, Vec3{cc.x, y_r + 0.62, cc.z}, ax_u, Vec3{0, 1, 0}, ax_v, 0.38, 0.055, 0.38, mul(chim, 1.10));
+          box(m, Vec3{cc.x, top + 0.07, cc.z}, ax_u, Vec3{0, 1, 0}, ax_v, 0.41, 0.07, 0.41, mul(chim, 0.78));
           // Pots.
           for (int p = 0; p < 2; ++p) {
             Vec3 pc{cc.x + ax_u.x * (p ? 0.15 : -0.15), top + 0.30, cc.z + ax_u.z * (p ? 0.15 : -0.15)};

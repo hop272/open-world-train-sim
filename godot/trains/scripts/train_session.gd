@@ -138,13 +138,13 @@ func setup(core_obj, index: int, track_path, store_obj = null) -> void:
 		front_len = float(info["vehicles"][0]["length_m"]) * 0.5
 	_headlight = SpotLight3D.new()
 	_headlight.light_color = Color(1.0, 0.95, 0.82)
-	_headlight.light_energy = 6.0
-	_headlight.spot_range = 140.0
-	_headlight.spot_angle = 24.0
-	_headlight.spot_attenuation = 1.2
+	_headlight.light_energy = 20.0
+	_headlight.spot_range = 175.0
+	_headlight.spot_angle = 28.0
+	_headlight.spot_attenuation = 1.0
 	_headlight.shadow_enabled = false
 	rig.lead_vehicle.add_child(_headlight)
-	_headlight.position = Vector3(0.0, 1.55, front_len + 0.35)
+	_headlight.position = Vector3(-0.62, 1.55, front_len + 0.35)
 	_headlight.rotation_degrees = Vector3(-2.0, 180.0, 0.0)
 
 	# Cab sound: the Rust Open World sounds (loops + horn + rail joints).
@@ -209,6 +209,10 @@ func _place() -> void:
 	rig.set_cab_visible(camera_mode == "cab")
 	if _headlight != null:
 		_headlight.visible = lights_on
+	if rig != null and rig.lead_vehicle != null:
+		var twin = rig.lead_vehicle.get_node_or_null("HeadlampTwin")
+		if twin != null:
+			twin.visible = lights_on
 
 
 func _update_sound(dt: float) -> void:

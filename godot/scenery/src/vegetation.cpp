@@ -133,23 +133,41 @@ Col bark_colour(std::uint32_t seed) {
 void add_tree(Mesh& m, V2 p, double gy, double H, double W, Sp sp, std::uint32_t seed) {
   SpeciesInfo si = species_info(sp);
   double ang = hash01(seed, 1, 7) * 6.2831853;
+  // Per-tree colour: brightness, a warm/cool hue shift and a little yellowing
+  // so a stand of the same species does not read as one flat green mass.
   Col leaf = si.leaf;
-  double v = 0.88 + 0.24 * hash01(seed, 2, 7);
-  leaf = mul(leaf, v);
+  double v = 0.84 + 0.32 * hash01(seed, 2, 7);
+  leaf.r = (float)((double)leaf.r * v * (0.86 + 0.30 * hash01(seed, 6, 7)));
+  leaf.g = (float)((double)leaf.g * v * (0.88 + 0.24 * hash01(seed, 7, 7)));
+  leaf.b = (float)((double)leaf.b * v * (0.80 + 0.26 * hash01(seed, 8, 7)));
   Col bark = bark_colour(seed);
   if (si.conifer) {
-    double r0 = std::min(0.46 * W, 0.30 * H);
-    add_trunk(m, p, gy - 0.35, gy + 0.32 * H, clampd(0.028 * H, 0.07, 0.32), bark, ang);
-    add_cone(m, p, gy + 0.20 * H, gy + 0.72 * H, r0 * 1.20, mul(leaf, 0.92), ang, true);
-    add_cone(m, p, gy + 0.45 * H, gy + 0.99 * H, r0 * 0.82, mul(leaf, 1.04), ang + 0.5, true);
+    double r0 = std::min(0.48 * W, 0.30 * H);
+    add_trunk(m, p, gy - 0.35, gy + 0.36 * H, clampd(0.028 * H, 0.07, 0.32), bark, ang);
+    // Four overlapping skirts down to a pointed leader: a layered low-poly fir.
+    add_cone(m, p, gy + 0.16 * H, gy + 0.56 * H, r0 * 1.24, mul(leaf, 0.82), ang, true, 7);
+    add_cone(m, p, gy + 0.36 * H, gy + 0.74 * H, r0 * 1.02, mul(leaf, 0.94), ang + 0.45, true, 7);
+    add_cone(m, p, gy + 0.56 * H, gy + 0.90 * H, r0 * 0.78, mul(leaf, 1.04), ang + 0.9, true, 6);
+    add_cone(m, p, gy + 0.76 * H, gy + 1.02 * H, r0 * 0.48, mul(leaf, 1.14), ang + 1.3, true, 6);
   } else {
     double rk = clampd(0.032 * H, 0.08, 0.42);
-    add_trunk(m, p, gy - 0.35, gy + 0.55 * H, rk, bark, ang);
-    V2 d1{std::cos(ang), std::sin(ang)};
-    V2 d2{std::cos(ang + 2.1), std::sin(ang + 2.1)};
-    add_blob(m, p + d1 * (0.06 * W), gy + 0.64 * H, 0.50 * W, 0.85, 0.62, leaf, ang);
-    add_blob(m, p + d1 * (0.22 * W) + d2 * (0.05 * W), gy + 0.50 * H, 0.33 * W, 0.85, 0.70, mul(leaf, 0.90), ang + 0.6);
-    add_blob(m, p - d1 * (0.20 * W) + d2 * (0.06 * W), gy + 0.80 * H, 0.31 * W, 0.80, 0.65, mul(leaf, 1.12), ang + 1.2);
+    add_trunk(m, p, gy - 0.35, gy + 0.58 * H, rk, bark, ang);
+    // A rounded crown built from a main clump plus uneven side and top lobes,
+    // each with its own size, height and light/shade variation.
+    double r1 = 0.90 + 0.24 * hash01(seed, 11, 7);
+    double r2 = 0.86 + 0.30 * hash01(seed, 12, 7);
+    add_blob(m, p + V2{std::cos(ang), std::sin(ang)} * (0.05 * W), gy + 0.64 * H, 0.50 * W, 0.86, 0.62, leaf, ang, 7);
+    for (int k = 0; k < 4; ++k) {
+      double a = ang + 1.15 + k * 1.57 + 0.35 * (hash01(seed, 20 + k, 7) - 0.5);
+      double rad = (0.22 + 0.10 * hash01(seed, 30 + k, 7)) * W;
+      double cy = gy + (0.46 + 0.24 * hash01(seed, 40 + k, 7)) * H;
+      double br = (0.28 + 0.10 * hash01(seed, 50 + k, 7)) * W;
+      Col lc = mul(leaf, 0.82 + 0.34 * hash01(seed, 60 + k, 7));
+      V2 off{std::cos(a), std::sin(a)};
+      add_blob(m, p + off * rad, cy, br * r1, 0.82, 0.70, lc, a, 6);
+    }
+    double ta = ang + 2.4;
+    add_blob(m, p + V2{std::cos(ta), std::sin(ta)} * (0.06 * W), gy + 0.84 * H, 0.30 * W * r2, 0.80, 0.62, mul(leaf, 1.14), ta + 0.4, 6);
   }
 }
 

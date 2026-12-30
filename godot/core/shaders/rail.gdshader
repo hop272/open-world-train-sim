@@ -16,6 +16,10 @@ uniform float head_rough_min = 0.05;
 uniform float head_rough_max = 0.26;
 uniform float wet_head_rough = 0.018;
 uniform float wet_web_rough = 0.35;
+uniform sampler2D refl_tex : filter_linear_mipmap, repeat_disable;
+uniform mat4 refl_matrix;
+uniform float refl_strength = 0.0;
+uniform float refl_gain = 1.1;
 
 varying vec3 wpos;
 varying vec3 wnrm;
@@ -49,6 +53,16 @@ void fragment() {
 	vec3 alb = mix(ra * vec3(0.85, 0.72, 0.62), sa, head);
 	alb *= mix(1.0, 0.72, wetness * head);
 	alb = mix(alb, vec3(0.80, 0.84, 0.90), snow * head * 0.65);
+	if (head > 0.01 && wetness > 0.01 && refl_strength > 0.001 && CAMERA_POSITION_WORLD.y > refl_plane_y) {
+		vec4 cp = refl_matrix * vec4(wpos, 1.0);
+		vec2 ruv = cp.xy / max(cp.w, 0.0001);
+		if (ruv.x > 0.0 && ruv.x < 1.0 && ruv.y > 0.0 && ruv.y < 1.0) {
+			vec3 vdir = normalize(CAMERA_POSITION_WORLD - wpos);
+			float fres = pow(1.0 - clamp(dot(vdir, wn), 0.0, 1.0), 3.0);
+			vec3 rc = texture(refl_tex, ruv).rgb * refl_gain;
+			alb = mix(alb, rc, clamp((0.20 + 0.62 * fres) * head * wetness * refl_strength, 0.0, 0.80));
+		}
+	}
 	if (CAMERA_POSITION_WORLD.y < refl_plane_y && wpos.y < refl_plane_y) {
 		discard;
 	}

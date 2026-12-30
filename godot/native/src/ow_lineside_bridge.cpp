@@ -606,6 +606,7 @@ bool build(const Input &in, Output &out) {
     copy_mesh(sc.ramp_mesh, out.ramp);
     copy_mesh(sc.deck_mesh, out.deck);
     copy_mesh(sc.platform_mesh, out.platform);
+    out.lamp_marks = sc.lamp_marks;
     copy_mesh(sc.safety_line_mesh, out.safety);
     copy_mesh(sc.board_mesh, out.board);
     copy_mesh(sc.bridge_mesh, out.bridge);

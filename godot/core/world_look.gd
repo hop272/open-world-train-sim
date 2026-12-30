@@ -19,6 +19,7 @@ const FOLIAGE_SHADER := "res://core/shaders/foliage.gdshader"
 const WATER_SHADER := "res://core/shaders/water.gdshader"
 const SLEEPER_SHADER := "res://core/shaders/sleeper.gdshader"
 const TRAIN_SHADER := "res://core/shaders/train_surface.gdshader"
+const SKY_SHADER := "res://core/shaders/sky.gdshader"
 
 const TEX_SIZE := 128
 const TEX_CHANNELS := 3
@@ -36,6 +37,33 @@ static var _puff_mesh: QuadMesh
 static var _smoke_ramp: Gradient
 static var _spray_ramp: Gradient
 static var _last_quality := "Medium"
+static var location_lat := 56.11965
+static var location_lon := -3.9343
+static var _shadows_low := false
+static var _refl_off := false
+
+
+static func set_location(lat: float, lon: float) -> void:
+	if absf(lat - location_lat) > 1e-6 or absf(lon - location_lon) > 1e-6:
+		location_lat = lat
+		location_lon = lon
+		_hdri_cache.clear()
+
+
+static func set_shadows_low(on: bool) -> void:
+	_shadows_low = on
+
+
+static func shadows_low() -> bool:
+	return _shadows_low or OS.get_environment("OW_SHADOWS_LOW") == "1"
+
+
+static func set_reflections_off(on: bool) -> void:
+	_refl_off = on
+
+
+static func reflections_off() -> bool:
+	return _refl_off or OS.get_environment("OW_REFL_OFF") == "1"
 
 
 # ------------------------------------------------------------- texture specs --
@@ -43,7 +71,7 @@ static func _specs() -> Dictionary:
 	return {
 		# name: lo / hi albedo (sRGB), rlo / rhi roughness, nrm normal strength,
 		# ao cavity amount, rmode "inv" or "h", pattern, layers [seed, freq, kind, oct, weight, invert]
-		"ballast": {"lo": Color(0.15, 0.14, 0.125), "hi": Color(0.62, 0.58, 0.52), "rlo": 0.78, "rhi": 0.97, "nrm": 4.6, "ao": 0.55, "rmode": "inv", "pattern": "", "depth_mm": 30.0,
+		"ballast": {"lo": Color(0.21, 0.215, 0.215), "hi": Color(0.76, 0.765, 0.755), "rlo": 0.78, "rhi": 0.97, "nrm": 5.4, "ao": 0.55, "rmode": "inv", "pattern": "", "depth_mm": 30.0,
 			"layers": [[101, 0.095, "cell", 1, 0.60, true], [102, 0.16, "simplex", 4, 0.28, false], [103, 0.05, "simplex", 3, 0.12, false]]},
 		"sleeper": {"lo": Color(0.075, 0.065, 0.055), "hi": Color(0.25, 0.225, 0.195), "rlo": 0.72, "rhi": 0.95, "nrm": 3.2, "ao": 0.55, "rmode": "inv", "pattern": "wood", "depth_mm": 12.0,
 			"layers": [[111, 0.12, "simplex", 4, 0.6, false], [112, 0.30, "simplex", 3, 0.4, false]]},
@@ -334,6 +362,7 @@ static func dress_world(w) -> Dictionary:
 	_mats_registry.append(bm)
 	w.set_material("ballast", bm)
 	out["wet"].append({"mat": bm, "wet": 0.5})
+	out["refl"].append({"mat": bm, "kind": "surface"})
 
 	var rm := ShaderMaterial.new()
 	rm.shader = load(RAIL_SHADER)
@@ -347,6 +376,7 @@ static func dress_world(w) -> Dictionary:
 	rm.set_shader_parameter("refl_matrix", Projection.IDENTITY)
 	w.set_material("rail", rm)
 	out["rail"] = rm
+	out["refl"].append({"mat": rm, "kind": "rail"})
 
 	var surf_defs := {
 		"road": ["asphalt", {"tex_scale": 0.55, "use_vertex_color": true, "rough_scale": 0.95, "puddle_amount": 0.85, "normal_strength": 0.9, "specular": 0.32}],
@@ -417,18 +447,42 @@ static func dress_world(w) -> Dictionary:
 
 
 # --------------------------------------------------------------- sky + time --
+# Real solar position from the route latitude/longitude and local clock time.
+# Equinox declination: sunrise near 06:00, sunset near 18:15 at Scottish
+# latitudes, noon sun about 34 degrees high. World axes: +X east, -Z north.
+static func _solar(hour: float) -> Dictionary:
+	hour = fposmod(hour, 24.0)
+	var lat: float = deg_to_rad(location_lat)
+	var dec: float = deg_to_rad(-0.4)
+	var solar_h: float = hour + location_lon / 15.0
+	var H: float = deg_to_rad((solar_h - 12.0) * 15.0)
+	var east: float = -cos(dec) * sin(H)
+	var north: float = sin(dec) * cos(lat) - cos(dec) * cos(H) * sin(lat)
+	var up: float = sin(dec) * sin(lat) + cos(dec) * cos(H) * cos(lat)
+	var ln: float = sqrt(east * east + north * north + up * up)
+	if ln < 1e-9:
+		ln = 1.0
+	east /= ln
+	north /= ln
+	up /= ln
+	var az: float = rad_to_deg(atan2(east, north))
+	if az < 0.0:
+		az += 360.0
+	var el: float = rad_to_deg(asin(clampf(up, -1.0, 1.0)))
+	return {"dir": Vector3(east, up, -north), "az_deg": az, "el_deg": el}
+
+
 static func _sun_dir(hour: float) -> Vector3:
-	var ang: float = (hour - 6.0) / 12.0 * PI
-	var el: float = deg_to_rad(55.0) * sin(ang)
-	var az: float = deg_to_rad(90.0 + (hour - 6.0) * 15.0)
-	return Vector3(cos(el) * sin(az), sin(el), -cos(el) * cos(az)).normalized()
+	return _solar(hour)["dir"]
 
 
 static func state(hour: float, weather = null) -> Dictionary:
 	hour = fposmod(hour, 24.0)
-	var d: Vector3 = _sun_dir(hour)
+	var sol: Dictionary = _solar(hour)
+	var d: Vector3 = sol["dir"]
 	var s: float = clampf(d.y, -1.0, 1.0)
-	var day: float = smoothstep(-0.08, 0.30, s)
+	var day: float = smoothstep(-0.10, 0.24, s)
+	var night: float = 1.0 - smoothstep(-0.14, 0.06, s)
 	var zen: Color = Color(0.004, 0.008, 0.022).lerp(Color(0.10, 0.14, 0.36), smoothstep(-0.20, 0.02, s)).lerp(Color(0.13, 0.31, 0.72), smoothstep(0.06, 0.50, s))
 	var hor: Color = Color(0.015, 0.025, 0.055).lerp(Color(0.95, 0.50, 0.26), smoothstep(-0.16, 0.02, s)).lerp(Color(0.62, 0.74, 0.88), smoothstep(0.10, 0.50, s))
 	var sun_col: Color = Color(0.55, 0.65, 0.95).lerp(Color(1.0, 0.52, 0.26), smoothstep(-0.04, 0.16, s)).lerp(Color(1.0, 0.95, 0.86), smoothstep(0.16, 0.55, s))
@@ -437,9 +491,9 @@ static func state(hour: float, weather = null) -> Dictionary:
 	var morning: float = exp(-pow((hour - 7.0) / 1.6, 2.0)) + 0.55 * exp(-pow((hour - 19.0) / 1.8, 2.0))
 	var fog_density: float = 0.00004 + 0.00008 * morning + 0.00004 * (1.0 - day)
 	var ambient_col: Color = (hor.lerp(zen, 0.25) as Color).lerp(Color(0.60, 0.64, 0.70), 0.35)
-	var ambient_energy: float = lerpf(0.22, 0.55, day)
-	var fill_energy: float = lerpf(0.04, 0.14, day)
-	var exposure: float = lerpf(1.25, 0.82, day)
+	var ambient_energy: float = lerpf(0.085, 0.55, day)
+	var fill_energy: float = lerpf(0.018, 0.14, day)
+	var exposure: float = lerpf(1.55, 0.82, day)
 	var cloud_cover := 0.40
 	if weather is Dictionary and not (weather as Dictionary).is_empty():
 		var w: Dictionary = weather
@@ -482,17 +536,28 @@ static func state(hour: float, weather = null) -> Dictionary:
 		fog_density = maxf(fog_density, vis_density) * (1.0 + 0.25 * rain + 0.15 * snow)
 		fog_col = hor.lerp(Color(0.86, 0.89, 0.93) * maxf(day_sky_scale, 0.13), fog * 0.55 + snow * 0.22)
 		ambient_col = ambient_col.lerp(hor, 0.25)
-		ambient_energy *= (0.58 + 0.42 * light)
+		ambient_energy *= (0.68 + 0.32 * light)
 		fill_energy *= light
-		exposure += -(0.09 * pow(cloud, 1.5) + 0.05 * rain + 0.10 * fog)
+		# Overcast and rain flatten contrast; lift exposure a little so a wet
+		# day reads as grey daylight rather than dusk.
+		exposure += 0.055 * pow(cloud, 1.5) - 0.02 * rain - 0.04 * fog
 		cloud_cover = clampf(cloud, 0.0, 1.0)
 	var sun_vis: float = smoothstep(-0.10, 0.02, s)
+	var cloud_cover_vis := cloud_cover
 	if weather is Dictionary and not (weather as Dictionary).is_empty():
 		var w2: Dictionary = weather
 		sun_vis *= clampf(1.0 - 0.85 * float(w2.get("cloud", 0.0)) - 0.9 * float(w2.get("fog", 0.0)), 0.0, 1.0)
+		cloud_cover_vis = clampf(float(w2.get("cloud", 0.0)), 0.0, 1.0)
+	var moon_energy: float = 0.22 * night * (1.0 - 0.55 * cloud_cover_vis)
+	var moon_dir := Vector3(-d.x, maxf(-d.y, 0.08), -d.z).normalized()
+	var stars: float = night * (1.0 - 0.78 * cloud_cover_vis)
+	var sky_lum: float = 0.2126 * (zen.r * 0.35 + hor.r * 0.65) + 0.7152 * (zen.g * 0.35 + hor.g * 0.65) + 0.0722 * (zen.b * 0.35 + hor.b * 0.65)
 	return {
-		"hour": hour, "dir": d, "height": s, "day": day,
+		"hour": hour, "dir": d, "height": s, "day": day, "night": clampf(night, 0.0, 1.0),
+		"sun_az_deg": float(sol["az_deg"]), "sun_el_deg": float(sol["el_deg"]),
 		"sun_col": sun_col, "sun_energy": sun_energy,
+		"moon_dir": moon_dir, "moon_col": Color(0.60, 0.72, 1.0), "moon_energy": moon_energy,
+		"stars": clampf(stars, 0.0, 1.0), "sky_lum": sky_lum,
 		"zenith": zen, "horizon": hor, "fog_col": fog_col,
 		"fog_density": fog_density, "morning": morning,
 		"ambient_col": ambient_col, "ambient_energy": ambient_energy,
@@ -553,9 +618,10 @@ static func _make_hdri(hour: float, w: int, h: int, weather = null) -> ImageText
 			var cd: float = dir.dot(sun_dir)
 			var cpos: float = maxf(cd, 0.0)
 			if sun_vis > 0.001:
-				var glow: float = pow(cpos, 160.0) * 2.6 + pow(cpos, 10.0) * 0.30
-				var disc: float = smoothstep(0.99955, 0.99985, cd) * 45.0
-				var sc: float = (glow + disc) * sun_vis
+				# Soft multi-scale glow: smooth and round even in a 256 px HDRI
+				# (a hard sub-pixel disc would show as a square block).
+				var glow: float = pow(cpos, 1400.0) * 9.0 + pow(cpos, 160.0) * 2.6 + pow(cpos, 10.0) * 0.30
+				var sc: float = glow * sun_vis
 				col.r += sun_col.r * sc
 				col.g += sun_col.g * sc
 				col.b += sun_col.b * sc
@@ -595,7 +661,8 @@ static func hdri(hour: float, w: int, h: int, weather = null) -> ImageTexture:
 	if weather is Dictionary and not (weather as Dictionary).is_empty():
 		var ww: Dictionary = weather
 		wsig = "_%d_%d_%d_%d" % [int(round(float(ww.get("cloud", 0.0)) * 5.0)), int(round(float(ww.get("rain_intensity", 0.0)) * 4.0)), int(round(float(ww.get("snow_intensity", 0.0)) * 4.0)), int(round(float(ww.get("fog", 0.0)) * 4.0))]
-	var key: String = "%s_%d_%d%s" % [str(bucket), w, h, wsig]
+	var lsig := "_%d_%d" % [int(round(location_lat * 10.0)), int(round(location_lon * 10.0))]
+	var key: String = "%s_%d_%d%s%s" % [str(bucket), w, h, wsig, lsig]
 	if _hdri_cache.has(key):
 		return _hdri_cache[key]
 	if _hdri_cache.size() > 32:
@@ -632,10 +699,11 @@ static func _grade_lut() -> ImageTexture:
 
 static func install(parent: Node3D, hour: float = 12.0) -> Dictionary:
 	var st: Dictionary = state(hour)
-	var skymat := PanoramaSkyMaterial.new()
-	skymat.panorama = hdri(hour, 256, 128)
-	skymat.filter = true
-	skymat.energy_multiplier = 1.0
+	var skymat := ShaderMaterial.new()
+	skymat.shader = load(SKY_SHADER)
+	skymat.set_shader_parameter("panorama", hdri(hour, 256, 128))
+	skymat.set_shader_parameter("star_strength", 0.0)
+	skymat.set_shader_parameter("moon_energy", 0.0)
 	var sky := Sky.new()
 	sky.sky_material = skymat
 	sky.radiance_size = Sky.RADIANCE_SIZE_256
@@ -714,18 +782,15 @@ static func install(parent: Node3D, hour: float = 12.0) -> Dictionary:
 	sun.light_color = st["sun_col"]
 	sun.light_energy = st["sun_energy"]
 	sun.shadow_enabled = true
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
-	sun.directional_shadow_max_distance = 300.0
-	sun.directional_shadow_split_1 = 0.055
-	sun.directional_shadow_split_2 = 0.16
-	sun.directional_shadow_split_3 = 0.43
-	sun.directional_shadow_blend_splits = true
-	sun.shadow_blur = 1.6
-	sun.shadow_bias = 0.035
-	sun.shadow_normal_bias = 1.6
-	sun.shadow_opacity = 0.95
-	sun.light_angular_distance = 1.0
+	sun.shadow_opacity = 1.0
 	parent.add_child(sun)
+
+	var moon := DirectionalLight3D.new()
+	moon.name = "MoonLight"
+	moon.light_color = st["moon_col"]
+	moon.light_energy = st["moon_energy"]
+	moon.shadow_enabled = false
+	parent.add_child(moon)
 
 	var fill := DirectionalLight3D.new()
 	fill.name = "FillLight"
@@ -735,11 +800,67 @@ static func install(parent: Node3D, hour: float = 12.0) -> Dictionary:
 	parent.add_child(fill)
 
 	var nodes := {
-		"env": we, "sun": sun, "sky": sky, "sky_mat": skymat, "fill": fill,
+		"env": we, "sun": sun, "moon": moon, "sky": sky, "sky_mat": skymat, "fill": fill,
 		"hour": -999.0, "hdri_size": Vector2i(256, 128),
 	}
+	apply_shadow_settings(nodes, "Medium")
 	apply_time(nodes, hour, true)
 	return nodes
+
+
+# Shadow setup: soft PSSM sun shadows with tight bias for contact where a
+# sleeper meets ballast and a train meets the ground. Low / OW_SHADOWS_LOW
+# uses one low-cost orthogonal cascade.
+static func apply_shadow_settings(nodes: Dictionary, quality: String = "") -> void:
+	if nodes.is_empty():
+		return
+	var q: String = quality if quality != "" else _last_quality
+	var sun: DirectionalLight3D = nodes.get("sun", null)
+	if sun == null:
+		return
+	var low: bool = shadows_low() or q == "Low"
+	sun.shadow_enabled = true
+	sun.shadow_opacity = 1.0
+	sun.directional_shadow_blend_splits = true
+	if low:
+		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+		sun.directional_shadow_max_distance = 110.0
+		sun.light_angular_distance = 0.45
+		sun.shadow_blur = 0.7
+		sun.shadow_bias = 0.028
+		sun.shadow_normal_bias = 1.0
+	else:
+		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+		sun.directional_shadow_max_distance = 340.0 if q == "High" else 240.0
+		sun.directional_shadow_split_1 = 0.050
+		sun.directional_shadow_split_2 = 0.145
+		sun.directional_shadow_split_3 = 0.400
+		sun.light_angular_distance = 1.35 if q == "High" else 1.15
+		sun.shadow_blur = 1.4
+		sun.shadow_bias = 0.020
+		sun.shadow_normal_bias = 0.85
+
+
+static func shadow_report(nodes: Dictionary) -> Dictionary:
+	var sun: DirectionalLight3D = nodes.get("sun", null)
+	if sun == null:
+		return {}
+	var modes := {DirectionalLight3D.SHADOW_ORTHOGONAL: "orthogonal", DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS: "pssm2", DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS: "pssm4"}
+	return {"mode": str(modes.get(sun.directional_shadow_mode, "?")), "max_distance_m": sun.directional_shadow_max_distance,
+		"blur": sun.shadow_blur, "bias": sun.shadow_bias, "normal_bias": sun.shadow_normal_bias,
+		"angular_deg": sun.light_angular_distance, "enabled": sun.shadow_enabled, "low": shadows_low() or _last_quality == "Low"}
+
+
+static func light_report(hour: float, weather = null, nodes: Dictionary = {}) -> Dictionary:
+	var st: Dictionary = state(hour, weather)
+	var out := {"hour": hour, "sun_az_deg": float(st["sun_az_deg"]), "sun_el_deg": float(st["sun_el_deg"]),
+		"sun_energy": float(st["sun_energy"]), "sun_color": st["sun_col"], "moon_energy": float(st["moon_energy"]),
+		"sky_lum": float(st["sky_lum"]), "ambient_energy": float(st["ambient_energy"]),
+		"exposure": float(st["exposure"]), "day": float(st["day"]), "night": float(st["night"]),
+		"cloud_cover": float(st["cloud_cover"]), "stars": float(st["stars"]), "moon_dir": st["moon_dir"]}
+	if not nodes.is_empty():
+		out["shadow"] = shadow_report(nodes)
+	return out
 
 
 # Apply the resolved time and weather state every frame (sky, sun, fog, light).
@@ -757,6 +878,7 @@ static func apply_time(nodes: Dictionary, hour: float, force: bool = false) -> v
 	var weather = nodes.get("weather", null)
 	var st: Dictionary = state(hour, weather)
 	var sun: DirectionalLight3D = nodes.get("sun", null)
+	var moon: DirectionalLight3D = nodes.get("moon", null)
 	var fill: DirectionalLight3D = nodes.get("fill", null)
 	var we: WorldEnvironment = nodes.get("env", null)
 	var skymat = nodes.get("sky_mat", null)
@@ -766,6 +888,15 @@ static func apply_time(nodes: Dictionary, hour: float, force: bool = false) -> v
 		sun.global_transform = Transform3D(Basis.looking_at(-d, up), Vector3.ZERO)
 		sun.light_color = st["sun_col"]
 		sun.light_energy = st["sun_energy"]
+		sun.visible = float(st["sun_energy"]) > 0.015
+		sun.shadow_enabled = bool(nodes.get("shadows_on", true)) and float(st["sun_energy"]) > 0.05 and float(st["sun_el_deg"]) > -1.0
+	if moon != null:
+		var md: Vector3 = st["moon_dir"]
+		var mup := Vector3.UP if absf(md.y) < 0.98 else Vector3(0, 0, 1)
+		moon.global_transform = Transform3D(Basis.looking_at(-md, mup), Vector3.ZERO)
+		moon.light_color = st["moon_col"]
+		moon.light_energy = st["moon_energy"]
+		moon.visible = float(st["moon_energy"]) > 0.002
 	if fill != null:
 		var fd: Vector3 = Vector3(-d.x, 0.38, -d.z)
 		if fd.length() < 0.01:
@@ -788,6 +919,11 @@ static func apply_time(nodes: Dictionary, hour: float, force: bool = false) -> v
 		env.tonemap_exposure = st["exposure"]
 		env.background_energy_multiplier = st["bg_energy"]
 	if skymat != null:
+		if skymat.has_method("set_shader_parameter"):
+			skymat.set_shader_parameter("star_strength", float(st["stars"]))
+			skymat.set_shader_parameter("moon_dir", st["moon_dir"])
+			skymat.set_shader_parameter("moon_energy", float(st["moon_energy"]))
+			skymat.set_shader_parameter("moon_col", st["moon_col"])
 		var bucket: float = round(fposmod(hour, 24.0) * 4.0) / 4.0
 		var wsig := ""
 		if weather is Dictionary and not (weather as Dictionary).is_empty():
@@ -795,7 +931,7 @@ static func apply_time(nodes: Dictionary, hour: float, force: bool = false) -> v
 			wsig = "_%d_%d_%d_%d" % [int(round(float(ww.get("cloud", 0.0)) * 5.0)), int(round(float(ww.get("rain_intensity", 0.0)) * 4.0)), int(round(float(ww.get("snow_intensity", 0.0)) * 4.0)), int(round(float(ww.get("fog", 0.0)) * 4.0))]
 		if force or absf(float(nodes.get("hour", -999.0)) - bucket) > 0.001 or str(nodes.get("wsig", "")) != wsig:
 			var hs: Vector2i = nodes.get("hdri_size", Vector2i(256, 128))
-			skymat.panorama = hdri(fposmod(hour, 24.0), hs.x, hs.y, weather)
+			skymat.set_shader_parameter("panorama", hdri(fposmod(hour, 24.0), hs.x, hs.y, weather))
 			nodes["hour"] = bucket
 			nodes["wsig"] = wsig
 
@@ -838,17 +974,7 @@ static func apply_quality(nodes: Dictionary, quality: String) -> void:
 		env.volumetric_fog_detail_spread = 3.0 if q == "High" else 2.0
 		env.fog_density = 0.00004
 		env.adjustment_enabled = q != "Low"
-	if sun != null:
-		if q == "Low":
-			sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
-			sun.directional_shadow_max_distance = 140.0
-			sun.light_angular_distance = 0.25
-			sun.shadow_blur = 0.6
-		else:
-			sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
-			sun.directional_shadow_max_distance = 450.0 if q == "High" else 300.0
-			sun.light_angular_distance = 1.3 if q == "High" else 1.0
-			sun.shadow_blur = 2.2 if q == "High" else 1.6
+	apply_shadow_settings(nodes, q)
 	if fill != null:
 		fill.visible = true
 	if sky != null:

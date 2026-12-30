@@ -181,6 +181,7 @@ struct LinesideScene {
   Mesh subway_mesh;       // subways
   std::vector<CrossingResult> crossings;
   std::vector<StationResult> stations;
+  std::vector<std::array<double, 3>> lamp_marks;  // platform lamp heads, world (x, y, z)
   std::vector<std::string> diagnostics;
   std::string to_json() const;
   bool write_json(const std::string& path) const;

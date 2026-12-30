@@ -140,7 +140,7 @@ public:
     owx::MeshData s_building, s_signal, s_tree, s_bush, s_barrier, s_water, s_road, s_structure;
     std::array<int, 8> s_mesh_tris{};  // whole-corridor triangle counts of the 8 scenery meshes
     std::vector<std::pair<std::string, int>> scenery_stats;  // counts per source dataset
-    std::vector<std::array<double, 3>> s_signal_marks, s_building_marks;  // world (x, y, z)
+    std::vector<std::array<double, 3>> s_signal_marks, s_building_marks, s_lamp_marks;  // world (x, y, z)
     std::vector<owx::RailSpanInfo> spans;                    // rail bridges and tunnels on the route
     std::string scenery_note;
     double scenery_tris = 0.0;

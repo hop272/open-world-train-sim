@@ -87,6 +87,7 @@ struct Output {
     MeshData s_building, s_signal, s_tree, s_bush, s_barrier, s_water, s_road, s_structure;
     std::vector<std::pair<std::string, int>> scenery_stats;
     std::vector<std::array<double, 3>> signal_marks, building_marks;  // world (x, y, z)
+    std::vector<std::array<double, 3>> lamp_marks;                     // platform lamp heads (x, y, z)
     double scenery_tris = 0;
     int rail_bridges = 0, rail_tunnels = 0, tunnel_portals = 0;
     // Level crossing exclusions and platform footprints for the scenery (see Input).

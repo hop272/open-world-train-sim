@@ -152,8 +152,11 @@ void fragment() {
 	// Settled snow on gentle ground.
 	col = mix(col, vec3(0.82, 0.86, 0.92), snow * smoothstep(0.45, 0.85, n.y) * 0.88);
 	rough = mix(rough, 0.78, snow * smoothstep(0.45, 0.85, n.y));
-	// Wet puddles on gentle ground.
-	float pud = wetness * smoothstep(0.52, 0.30, (gR.b + sR.b) * 0.5) * smoothstep(0.965, 0.995, n.y) * (1.0 - rockw);
+	// Wet puddles on gentle ground: only in low hollows inside larger basins, so
+	// a wet field is dark wet grass with scattered standing water, not a lake.
+	float lowspot = smoothstep(0.44, 0.26, (gR.b + sR.b) * 0.5);
+	float basin = smoothstep(0.44, 0.60, texture(soil_rgh, wpos.xz * 0.0085).b);
+	float pud = wetness * lowspot * basin * smoothstep(0.965, 0.995, n.y) * (1.0 - rockw);
 	col *= mix(1.0, 0.58, wetness * 0.8 + pud * 0.4);
 	rough = mix(rough, 0.14, wetness * 0.45);
 	rough = mix(rough, 0.025, pud);

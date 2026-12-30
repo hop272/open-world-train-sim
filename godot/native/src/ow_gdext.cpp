@@ -486,6 +486,13 @@ public:
             sg.append(o);
         }
         d["signal_marks"] = sg;
+        Array lg;
+        for (const auto &p : world_.s_lamp_marks) {
+            Dictionary o;
+            o["x"] = p[0]; o["y"] = p[1]; o["z"] = p[2];
+            lg.append(o);
+        }
+        d["lamp_marks"] = lg;
         Array bg;
         for (const auto &p : world_.s_building_marks) {
             Dictionary o;

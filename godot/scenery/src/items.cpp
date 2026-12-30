@@ -199,10 +199,10 @@ void build_items(Ctx& c) {
       // Same footing/mast/arm as the synthetic masts, at the mapped position.
       int side = h.offset >= 0 ? -1 : 1;  // node left of track -> negative right coordinate
       bool ok = false;
-      double lat = 3.5;
-      for (double l = 3.5; l <= 5.6 && !ok; l += 0.35) {
+      double lat = 3.7;
+      for (double l = 3.7; l <= 5.9 && !ok; l += 0.35) {
         V2 cand = c.pos_right(h.s, side * l);
-        if (c.track_dist(cand) >= clearance + 0.2 && !c.building_grid.inside(cand) && c.road_grid.nearest(cand) >= 0.5) { ok = true; lat = l; }
+        if (c.track_dist(cand) >= clearance + 0.35 && !c.building_grid.inside(cand) && !c.water_grid.inside(cand) && c.road_grid.nearest(cand) >= 0.5) { ok = true; lat = l; }
       }
       if (!ok) { cnt.signals_skipped++; continue; }
       V2 base = c.pos_right(h.s, side * lat);
@@ -224,13 +224,17 @@ void build_items(Ctx& c) {
     }
     std::sort(mapped_s.begin(), mapped_s.end());
 
-    // Synthetic masts every 55 m (alternating sides), skipping tunnels and
-    // positions where a mapped mast already stands.
+    // Synthetic masts every 55 m (alternating sides) on an absolute route grid:
+    // the spacing and side do not restart at tile or window edges, so masts stay
+    // clear of the track and no two masts share a seam. Tunnels and mapped mast
+    // positions are skipped.
     std::vector<double> mast_s;    // synthetic masts built by this tile
     std::vector<double> mast_all;  // synthetic mast positions this tile needs for its wires
     const double step = 55.0;
-    int idx = 0;
-    for (double s = c.s_min + 12.0; s <= c.s_max - 6.0; s += step, ++idx) {
+    long long gi0 = (long long)std::ceil((c.s_min + 6.0 - 12.0) / step);
+    long long gi1 = (long long)std::floor((c.s_max - 6.0 - 12.0) / step);
+    for (long long gi = gi0; gi <= gi1; ++gi) {
+      double s = 12.0 + (double)gi * step;
       bool near_mapped = false;
       for (double ms : mapped_s)
         if (std::fabs(ms - s) < 27.0) { near_mapped = true; break; }
@@ -243,15 +247,15 @@ void build_items(Ctx& c) {
       // every tile, so wire spans join across a seam), but build only owned ones.
       bool build = c.owned(s);
       if (!build && (s < c.tile_s0 - 165.0 || s > c.tile_s1 + 165.0)) continue;
-      int side = (idx % 2 == 0) ? 1 : -1;
+      int side = ((gi & 1LL) == 0) ? 1 : -1;
       bool ok = false;
       double lat = 3.5;
       for (int attempt = 0; attempt < 2 && !ok; ++attempt) {
         int sd = attempt == 0 ? side : -side;
-        for (double l = 3.5; l <= 5.9; l += 0.35) {
+        for (double l = 3.7; l <= 5.9; l += 0.35) {
           V2 cand = c.pos_right(s, sd * l);
-          // Keep the mast off roads (a crossing carriageway), water and buildings.
-          if (c.track_dist(cand) >= clearance + 0.2 && !c.building_grid.inside(cand) && !c.water_grid.inside(cand) && c.road_grid.nearest(cand) >= 0.5) {
+          // Keep the mast off all tracks, roads (a crossing carriageway), water and buildings.
+          if (c.track_dist(cand) >= clearance + 0.35 && !c.building_grid.inside(cand) && !c.water_grid.inside(cand) && c.road_grid.nearest(cand) >= 0.5) {
             ok = true;
             side = sd;
             lat = l;
@@ -287,7 +291,7 @@ void build_items(Ctx& c) {
     std::vector<double> all_s = mast_all;
     for (double ms : mapped_s) all_s.push_back(ms);
     std::sort(all_s.begin(), all_s.end());
-    Col wire_c{0.24f, 0.26f, 0.28f};
+    Col wire_c{0.29f, 0.31f, 0.34f};
     for (size_t i = 0; i + 1 < all_s.size(); ++i) {
       double a = all_s[i], b = all_s[i + 1];
       if (b - a < 1.0 || b - a > 160.0) continue;
@@ -321,9 +325,9 @@ void build_items(Ctx& c) {
         double tilt = std::atan2(yb - ya, L);
         Vec3 u_t = u * std::cos(tilt) + UP * std::sin(tilt);
         Vec3 up_t = UP * std::cos(tilt) - u * std::sin(tilt);
-        box(sm, (a_m + b_m) * 0.5 - up_t * (sag * 0.5), u_t, up_t, w, 0.5 * std::sqrt(L * L + (yb - ya) * (yb - ya)), 0.02, 0.025, wire_c);
+        box(sm, (a_m + b_m) * 0.5 - up_t * (sag * 0.5), u_t, up_t, w, 0.5 * std::sqrt(L * L + (yb - ya) * (yb - ya)), 0.011, 0.013, wire_c);
         Vec3 a_c = W(pa, (ya + yb) * 0.5 + contact_h), b_c = W(pb, (ya + yb) * 0.5 + contact_h);
-        box(sm, (a_c + b_c) * 0.5, u_t, up_t, w, 0.5 * std::sqrt(L * L + (yb - ya) * (yb - ya)), 0.022, 0.022, wire_c);
+        box(sm, (a_c + b_c) * 0.5, u_t, up_t, w, 0.5 * std::sqrt(L * L + (yb - ya) * (yb - ya)), 0.009, 0.009, wire_c);
         (void)ym_m; (void)ym_c; (void)m0;
         cnt.mast_wire_spans++;
       }

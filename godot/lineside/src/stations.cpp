@@ -613,6 +613,9 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
             wbox(0.0, loff, ty0 + 4.52, 0.095, 0.095, 0.10, 0.16, 0.18, 0.20);
             wbox(0.0, loff, ty0 + 4.70, 0.170, 0.170, 0.095, 0.20, 0.22, 0.24);
             wbox(0.0, loff, ty0 + 4.60, 0.135, 0.135, 0.055, 0.96, 0.88, 0.66);
+            Vec3 lp = at2(0.0, loff);
+            lp.y = ty0 + 4.56;
+            scene.lamp_marks.push_back({lp.x, lp.y, lp.z});
           }
         }
       }

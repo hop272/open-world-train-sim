@@ -9,6 +9,7 @@ extends Node
 # Every effect follows the Low / Medium / High quality preset and switches off.
 
 const WorldLook = preload("res://core/world_look.gd")
+const TrainLook = preload("res://core/train_look.gd")
 const BLUR_SHADER := "res://core/shaders/motion_blur.gdshader"
 const SHARPEN_SHADER := "res://core/shaders/sharpen.gdshader"
 
@@ -49,6 +50,15 @@ var _sharpen_mat: ShaderMaterial
 var sharpen_on := true
 var sharpen_amount := 0.35
 var _top_cached := 0.0
+var _sig_marks: Array = []
+var _lamp_marks: Array = []
+var _sig_lights: Array = []
+var _lamp_lights: Array = []
+var _lights_t := 0.0
+var _lights_cam := Vector3(1.0e9, 0.0, 0.0)
+var _marks_t := 0.0
+var _night := 0.0
+var lights_off := false
 
 
 func setup(owner_node: Node, w: Node3D, sess, env_nodes: Dictionary, look_mats: Dictionary) -> void:
@@ -67,6 +77,14 @@ func setup(owner_node: Node, w: Node3D, sess, env_nodes: Dictionary, look_mats: 
 	_build_blur()
 	_build_sharpen()
 	_build_particles()
+	_build_lights()
+	if main != null and main.get("conditions") != null:
+		WorldLook.set_location(float(main.conditions.lat), float(main.conditions.lon))
+	# Train paint and glass materials receive the planar reflection too.
+	for tm in TrainLook.refl_materials():
+		if not mats.has("refl"):
+			mats["refl"] = []
+		(mats["refl"] as Array).append({"mat": tm, "kind": "surface"})
 	var q := "Medium"
 	if main != null and main.store != null:
 		q = str(main.store.settings.get("quality", "Medium"))
@@ -269,10 +287,111 @@ func _build_particles() -> void:
 	add_child(_snow)
 
 
+# ------------------------------------------------------------------- lights --
+# Real local lights from the world: signal aspects (warm red/amber glow at the
+# signal head) and platform lamp heads (warm white, on at dusk and night).
+func _refresh_marks() -> void:
+	if main == null or main.get("world") == null:
+		return
+	var ws: Dictionary = main.world.scenery_info()
+	_sig_marks = ws.get("signal_marks", [])
+	_lamp_marks = ws.get("lamp_marks", [])
+
+
+func _build_lights() -> void:
+	_refresh_marks()
+	for i in range(24):
+		var l := OmniLight3D.new()
+		l.name = "SignalLight%d" % i
+		l.light_color = Color(1.0, 0.38, 0.20)
+		l.light_energy = 0.0
+		l.omni_range = 8.5
+		l.omni_attenuation = 1.4
+		l.shadow_enabled = false
+		l.visible = false
+		add_child(l)
+		_sig_lights.append(l)
+	for i in range(16):
+		var l := OmniLight3D.new()
+		l.name = "PlatformLamp%d" % i
+		l.light_color = Color(1.0, 0.83, 0.58)
+		l.light_energy = 0.0
+		l.omni_range = 15.0
+		l.omni_attenuation = 1.25
+		l.shadow_enabled = false
+		l.visible = false
+		add_child(l)
+		_lamp_lights.append(l)
+
+
+func _nearest_marks(marks: Array, cam: Vector3, count: int, y_off: float) -> Array:
+	var out: Array = []
+	for m in marks:
+		var p := Vector3(float(m.get("x", 0.0)), float(m.get("y", 0.0)) + y_off, float(m.get("z", 0.0)))
+		var d: float = p.distance_squared_to(cam)
+		out.append([d, p])
+	out.sort_custom(func(a, b): return float(a[0]) < float(b[0]))
+	return out.slice(0, mini(count, out.size()))
+
+
+func _update_local_lights(delta: float, cam: Camera3D) -> void:
+	if lights_off:
+		return
+	if cam == null or (_sig_lights.is_empty() and _lamp_lights.is_empty()):
+		return
+	_marks_t -= delta
+	if _marks_t <= 0.0:
+		_marks_t = 1.5
+		_refresh_marks()
+	var wv = nodes.get("weather", null)
+	var st: Dictionary = WorldLook.state(hour, wv if wv is Dictionary else null)
+	_night = float(st["night"])
+	var cloud: float = float(st["cloud_cover"])
+	var el: float = float(st["sun_el_deg"])
+	var dark: float = smoothstep(8.0, 0.0, el)
+	var lamp_on: float = clampf(maxf(dark, smoothstep(0.18, 0.80, _night + 0.35 * cloud)), 0.0, 1.0)
+	var sig_e: float = 0.45 + 2.2 * _night
+	for i in range(_lamp_lights.size()):
+		(_lamp_lights[i] as OmniLight3D).light_energy = 3.4 * lamp_on
+		(_lamp_lights[i] as OmniLight3D).visible = lamp_on > 0.02
+	for i in range(_sig_lights.size()):
+		(_sig_lights[i] as OmniLight3D).light_energy = sig_e
+	_lights_t -= delta
+	var cpos: Vector3 = cam.global_position
+	if _lights_t > 0.0 and _lights_cam.distance_to(cpos) < 3.0:
+		return
+	_lights_t = 0.35
+	_lights_cam = cpos
+	var near_sig: Array = _nearest_marks(_sig_marks, cpos, _sig_lights.size(), 4.05)
+	for i in range(_sig_lights.size()):
+		var l: OmniLight3D = _sig_lights[i]
+		if i < near_sig.size() and float(near_sig[i][0]) < 150.0 * 150.0:
+			l.global_position = near_sig[i][1]
+			l.visible = true
+		else:
+			l.visible = false
+	var near_lamp: Array = _nearest_marks(_lamp_marks, cpos, _lamp_lights.size(), 0.0)
+	for i in range(_lamp_lights.size()):
+		var l: OmniLight3D = _lamp_lights[i]
+		if i < near_lamp.size() and float(near_lamp[i][0]) < 180.0 * 180.0 and lamp_on > 0.02:
+			l.global_position = near_lamp[i][1]
+			l.visible = true
+		else:
+			l.visible = false
+
+
+func set_planar_enabled(on: bool) -> void:
+	_no_planar = not on
+	set_quality(quality)
+	if not _planar_on:
+		for r in mats.get("refl", []):
+			(r["mat"] as ShaderMaterial).set_shader_parameter("refl_strength", 0.0)
+
+
 # ------------------------------------------------------------------- quality --
 func set_quality(q: String) -> void:
 	quality = q if ["Low", "Medium", "High"].has(q) else "Medium"
-	_planar_on = quality != "Low" and not _no_planar
+	_planar_on = quality != "Low" and not _no_planar and not WorldLook.reflections_off()
 	if _blur_layer != null:
 		_blur_layer.visible = quality != "Low"
 	if _vp != null:
@@ -305,6 +424,7 @@ func _apply_wetness(force: bool = false) -> void:
 	for r in [mats.get("rail", null)]:
 		if r != null:
 			(r as ShaderMaterial).set_shader_parameter("wetness", wv)
+	TrainLook.set_wetness(clampf(wv, 0.0, 1.0))
 
 
 func _apply_weather_state(w: Dictionary, surf = {}) -> void:
@@ -351,6 +471,7 @@ func _process(delta: float) -> void:
 	var cam: Camera3D = get_viewport().get_camera_3d()
 	_update_particles(delta, cam)
 	_update_blur(delta)
+	_update_local_lights(delta, cam)
 	_update_reflection(cam)
 
 
@@ -392,7 +513,7 @@ func _update_reflection(cam: Camera3D) -> void:
 	var refl_list: Array = mats.get("refl", [])
 	if refl_list.is_empty():
 		return
-	if cam == null or not _planar_on:
+	if cam == null or not _planar_on or WorldLook.reflections_off():
 		for r in refl_list:
 			(r["mat"] as ShaderMaterial).set_shader_parameter("refl_strength", 0.0)
 		RenderingServer.global_shader_parameter_set("refl_plane_y", -1.0e9)
@@ -483,6 +604,7 @@ func _lead_top() -> float:
 func _update_particles(_delta: float, cam: Camera3D) -> void:
 	if session.rig == null or session.rig.lead_vehicle == null:
 		return
+	var rig_vis: bool = (session.rig as Node3D).visible
 	var lt: Transform3D = session.rig.lead_vehicle.global_transform
 	var info: Dictionary = session.info
 	var cab := str(info.get("cab", ""))
@@ -495,7 +617,7 @@ func _update_particles(_delta: float, cam: Camera3D) -> void:
 	if _exhaust != null:
 		var top: float = _lead_top()
 		_exhaust.global_transform = Transform3D(lt.basis, lt * Vector3(0.0, top + 0.10, 0.10 * ll))
-		var on: bool = diesel and quality != "Low"
+		var on: bool = diesel and quality != "Low" and rig_vis
 		_exhaust.emitting = on
 		if on:
 			if thr >= 4:
@@ -504,7 +626,7 @@ func _update_particles(_delta: float, cam: Camera3D) -> void:
 			else:
 				_exhaust.color = Color(0.42, 0.42, 0.45, 0.7)
 				_exhaust.initial_velocity_max = 3.0
-	var want_dust: bool = kmh > 10.0 and quality != "Low"
+	var want_dust: bool = kmh > 10.0 and quality != "Low" and rig_vis
 	for i in range(_dust.size()):
 		var d: CPUParticles3D = _dust[i]
 		var zoff: float = clampf(ll * 0.33 * (1.0 if i == 0 else -1.0), -ll * 0.42, ll * 0.42)

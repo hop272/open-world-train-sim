@@ -130,6 +130,9 @@ static func _make(orig: StandardMaterial3D, res_name: String) -> ShaderMaterial:
 	sm.set_shader_parameter("detail_scale", dscale)
 	sm.set_shader_parameter("normal_strength", nstr)
 	sm.set_shader_parameter("wetness", 0.0)
+	sm.set_shader_parameter("refl_tex", WorldLook.white_tex())
+	sm.set_shader_parameter("refl_matrix", Projection.IDENTITY)
+	sm.set_shader_parameter("refl_strength", 0.0)
 	if em > 0.0:
 		sm.set_shader_parameter("emission_energy", em)
 		sm.set_shader_parameter("emission_color", col)
@@ -200,6 +203,44 @@ func apply(model) -> void:
 		dec.normal_fade = 0.25
 		v.add_child(dec)
 		decals += 1
+		# Twin headlamp on the leading vehicle, red tail lamp on the last one.
+		if i == 0 and v.get_node_or_null("HeadlampTwin") == null:
+			var hl := SpotLight3D.new()
+			hl.name = "HeadlampTwin"
+			hl.light_color = Color(1.0, 0.95, 0.82)
+			hl.light_energy = 20.0
+			hl.spot_range = 175.0
+			hl.spot_angle = 28.0
+			hl.spot_attenuation = 1.0
+			hl.shadow_enabled = false
+			hl.position = Vector3(0.62, 1.55, length * 0.5 + 0.35)
+			hl.rotation_degrees = Vector3(-2.0, 180.0, 0.0)
+			v.add_child(hl)
+		if i == n - 1 and v.get_node_or_null("TailLamp") == null:
+			var tl := OmniLight3D.new()
+			tl.name = "TailLamp"
+			tl.light_color = Color(1.0, 0.12, 0.08)
+			tl.light_energy = 1.6
+			tl.omni_range = 7.0
+			tl.shadow_enabled = false
+			tl.position = Vector3(0.0, 1.25, -length * 0.5 - 0.30)
+			v.add_child(tl)
+
+
+static func refl_materials() -> Array:
+	var out: Array = []
+	for k in _mats.keys():
+		var m = _mats[k]
+		if m is ShaderMaterial and float((m as ShaderMaterial).get_shader_parameter("detail_kind")) < 1.5:
+			out.append(m)
+	return out
+
+
+static func set_wetness(v: float) -> void:
+	for k in _mats.keys():
+		var m = _mats[k]
+		if m is ShaderMaterial:
+			(m as ShaderMaterial).set_shader_parameter("wetness", v)
 
 
 static func material_count() -> int:

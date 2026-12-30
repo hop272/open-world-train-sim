@@ -21,6 +21,10 @@ uniform float sleeper_spacing_m = 0.65;
 uniform float sleeper_ao_strength = 0.46;
 uniform float sleeper_start_m = 0.30;
 uniform vec3 tint : source_color = vec3(1.0, 1.0, 1.0);
+uniform sampler2D refl_tex : filter_linear_mipmap, repeat_disable;
+uniform mat4 refl_matrix;
+uniform float refl_strength = 0.0;
+uniform float refl_gain = 1.05;
 
 varying vec3 wpos;
 varying vec3 wnrm;
@@ -58,8 +62,8 @@ void fragment() {
 		// Real geometry stones: vertex colour is the stone colour, maps add
 		// fine grain and roughness variation.
 		vec3 sc = vcol.rgb * (0.72 + 0.24 * rgh.b);
-		alb = sc * (0.84 + 0.20 * texture(albedo_tex, uva * 2.3).g);
-		rough = clamp(0.84 + 0.14 * rgh.r, 0.62, 0.99);
+		alb = sc * (0.86 + 0.24 * texture(albedo_tex, uva * 2.3).g);
+		rough = clamp(0.82 + 0.16 * rgh.r, 0.60, 0.99);
 		rough = mix(rough, 0.46, wetness * 0.30);
 		ao = mix(0.62, 1.0, rgh.g);
 		wn = normalize(n + (t * nm.x + b * nm.y) * (0.55 * normal_strength));
@@ -78,10 +82,29 @@ void fragment() {
 		alb *= 1.0 - sleeper_ao_strength * halo;
 		ao *= 1.0 - 0.30 * halo;
 	}
-	alb *= mix(1.0, 0.56, wetness * 0.82);
+	alb *= mix(1.0, 0.58, wetness * 0.78);
 	alb = mix(alb, vec3(0.80, 0.84, 0.90), snow * 0.85);
 	rough = mix(rough, 0.80, snow * 0.8);
 	rough = mix(rough, 0.14, wetness * (stone ? 0.0 : 0.46));
+	// Standing water in the low spots between packed stones (planar mirror).
+	float pud = 0.0;
+	if (!stone) {
+		pud = wetness * smoothstep(0.46, 0.24, rgh.b) * smoothstep(0.55, 0.85, n.y);
+		if (pud > 0.001) {
+			alb = mix(alb, alb * 0.62, pud);
+			rough = mix(rough, 0.06, pud * 0.85);
+		}
+	}
+	if (pud > 0.001 && refl_strength > 0.001 && CAMERA_POSITION_WORLD.y > refl_plane_y) {
+		vec4 cp = refl_matrix * vec4(wpos, 1.0);
+		vec2 ruv = cp.xy / max(cp.w, 0.0001);
+		if (ruv.x > 0.0 && ruv.x < 1.0 && ruv.y > 0.0 && ruv.y < 1.0) {
+			vec3 vdir = normalize(CAMERA_POSITION_WORLD - wpos);
+			float fres = pow(1.0 - clamp(dot(vdir, wn), 0.0, 1.0), 3.0);
+			vec3 rc = texture(refl_tex, ruv).rgb * refl_gain;
+			alb = mix(alb, rc, clamp(pud * (0.30 + 0.60 * fres) * refl_strength, 0.0, 0.80));
+		}
+	}
 	NORMAL = normalize((VIEW_MATRIX * vec4(wn, 0.0)).xyz);
 	if (CAMERA_POSITION_WORLD.y < refl_plane_y && wpos.y < refl_plane_y) {
 		discard;

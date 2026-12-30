@@ -50,8 +50,8 @@ void fragment() {
 	vec3 cA = texture(concrete_albedo, uvc).rgb;
 	vec3 cR = texture(concrete_rough, uvc).rgb;
 	vec3 cN = texture(concrete_normal, uvc).xyz * 2.0 - 1.0;
-	// Timber creosote is dark; lift it a little so the grain reads in daylight.
-	vec3 tLift = tA * vec3(1.70, 1.48, 1.26);
+	// Timber creosote is dark; lift it so the grain reads brown in dry weather.
+	vec3 tLift = tA * vec3(2.08, 1.76, 1.44);
 	vec3 alb = mix(cA, tLift, timber) * vcol.rgb;
 	vec3 rgh = mix(cR, tR, timber);
 	float rough = mix(0.84, 0.86, timber);
@@ -68,7 +68,7 @@ void fragment() {
 	float ao = mix(1.0, clamp(rgh.g * 1.15, 0.0, 1.0), 0.65) * foot_ao;
 	float end_fade = top ? (smoothstep(0.0, 0.30, UV.x) * smoothstep(0.0, 0.30, 2.6 - UV.x)) : 1.0;
 	alb *= mix(0.70, 1.0, end_fade);
-	alb *= mix(1.0, 0.62, wetness * 0.80);
+	alb *= mix(1.0, 0.70, wetness * 0.80);
 	alb = mix(alb, vec3(0.80, 0.84, 0.90), snow * 0.82 * max(n.y, 0.0));
 	rough = mix(rough, 0.80, snow * 0.7);
 	rough = mix(rough, 0.22, wetness * 0.42);

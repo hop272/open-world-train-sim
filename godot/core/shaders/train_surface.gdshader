@@ -18,6 +18,11 @@ uniform float normal_strength = 0.5;
 uniform float wetness = 0.0;
 uniform float emission_energy = 0.0;
 uniform vec3 emission_color : source_color = vec3(0.0);
+uniform sampler2D refl_tex : filter_linear_mipmap, repeat_disable;
+uniform mat4 refl_matrix;
+uniform float refl_strength = 0.0;
+uniform float refl_gain = 1.1;
+global uniform float refl_plane_y;
 
 varying vec3 opos;
 varying vec3 onrm;
@@ -124,6 +129,18 @@ void fragment() {
 		float low = smoothstep(0.55, -0.85, opos.y);
 		col *= mix(1.0, 0.84, low * 0.7);
 		rough = mix(rough, 0.82, low * 0.35);
+	}
+	// Planar reflection on painted sides and glass, fading with wetness.
+	if (detail_kind < 1.5 && refl_strength > 0.001 && CAMERA_POSITION_WORLD.y > refl_plane_y) {
+		vec4 cp = refl_matrix * vec4(wpos, 1.0);
+		vec2 ruv = cp.xy / max(cp.w, 0.0001);
+		if (ruv.x > 0.0 && ruv.x < 1.0 && ruv.y > 0.0 && ruv.y < 1.0) {
+			vec3 vdir = normalize(CAMERA_POSITION_WORLD - wpos);
+			float fres = pow(1.0 - clamp(dot(vdir, wnrm), 0.0, 1.0), 3.0);
+			vec3 rc = texture(refl_tex, ruv).rgb * refl_gain;
+			float rw = (detail_kind < 0.5) ? wet : mix(0.18, 1.0, wet);
+			col = mix(col, rc, clamp((0.18 + 0.62 * fres) * rw * refl_strength, 0.0, 0.85));
+		}
 	}
 	NORMAL = normalize((VIEW_MATRIX * vec4(wnrm, 0.0)).xyz);
 	ALBEDO = col;
