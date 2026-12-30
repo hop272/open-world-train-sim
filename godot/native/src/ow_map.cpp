@@ -256,6 +256,36 @@ bool RailData::covers(const Bbox &b) const {
     return false;
 }
 
+static void merge_duplicate_stations(std::vector<Station> &stations);
+
+// Station name key: lower case, punctuation and spacing ignored, and the
+// words "railway", "station" and "halt" dropped at the end. So "Stirling",
+// "STIRLING" and "Stirling Railway Station" share one key.
+static std::string station_norm_name(const std::string &raw) {
+    std::string words;
+    std::string cur;
+    std::vector<std::string> list;
+    for (unsigned char c : raw) {
+        if (std::isalnum(c)) {
+            cur.push_back((char)std::tolower(c));
+        } else if (!cur.empty()) {
+            list.push_back(cur);
+            cur.clear();
+        }
+    }
+    if (!cur.empty()) list.push_back(cur);
+    while (!list.empty()) {
+        const std::string &w = list.back();
+        if (w == "station" || w == "halt" || w == "railway") list.pop_back();
+        else break;
+    }
+    for (size_t i = 0; i < list.size(); ++i) {
+        if (i) words.push_back(' ');
+        words += list[i];
+    }
+    return words;
+}
+
 static std::string station_key_str(const Station &s) {
     char buf[64];
     std::snprintf(buf, sizeof(buf), "|%lld|%lld", (long long)std::llround(s.pos.lat * 1e5),
@@ -300,6 +330,7 @@ void RailData::merge(RailData &&other) {
     for (Station &s : other.stations) {
         if (seen_st.insert(station_key_str(s)).second) stations.push_back(std::move(s));
     }
+    merge_duplicate_stations(stations);
     for (const Bbox &b : other.boxes) {
         bool have = false;
         for (const Bbox &x : boxes)
@@ -326,6 +357,47 @@ double haversine_m(LatLon a, LatLon b) {
     double dp = p2 - p1, dl = rad(b.lon - a.lon);
     double h = std::sin(dp / 2) * std::sin(dp / 2) + std::cos(p1) * std::cos(p2) * std::sin(dl / 2) * std::sin(dl / 2);
     return 2.0 * R * std::asin(std::sqrt(h));
+}
+
+// One station record per real station: same or near-same name and within
+// 150 m means the same station. Prefer the OSM station point for name and
+// centre; keep a name that exists in the data.
+static void merge_duplicate_stations(std::vector<Station> &stations) {
+    std::vector<Station> out;
+    out.reserve(stations.size());
+    for (Station &s : stations) {
+        std::string n = station_norm_name(s.name);
+        int merged = -1;
+        if (!n.empty()) {
+            for (int i = 0; i < (int)out.size(); ++i) {
+                if (station_norm_name(out[i].name) == n && haversine_m(out[i].pos, s.pos) <= 150.0) {
+                    merged = i;
+                    break;
+                }
+            }
+        }
+        if (merged < 0) {
+            out.push_back(std::move(s));
+            continue;
+        }
+        Station &cur = out[merged];
+        bool prefer_new = false;
+        if (s.from_node && !cur.from_node) prefer_new = true;
+        else if (cur.name.empty() && !s.name.empty()) prefer_new = true;
+        if (prefer_new) {
+            std::string keep_name = !s.name.empty() ? s.name : cur.name;
+            bool fn = s.from_node;
+            LatLon pos = s.pos;
+            std::string kind = !s.kind.empty() ? s.kind : cur.kind;
+            cur.name = keep_name;
+            cur.pos = pos;
+            cur.kind = kind;
+            cur.from_node = fn;
+        } else if (cur.name.empty() && !s.name.empty()) {
+            cur.name = s.name;
+        }
+    }
+    stations = std::move(out);
 }
 
 double nearest_point_on_polyline_m(LatLon p, const std::vector<LatLon> &line, LatLon &out, double &t_out) {
@@ -580,6 +652,7 @@ bool parse_overpass_rail(const std::string &json, const Bbox &bbox, RailData &ou
                         st.name = name;
                         st.pos = pos;
                         st.kind = rw ? *rw : "station";
+                        st.from_node = false;
                         out.stations.push_back(st);
                     }
                 }
@@ -647,6 +720,7 @@ bool parse_overpass_rail(const std::string &json, const Bbox &bbox, RailData &ou
                         st.pos = pos;
                         const std::string *rw = tag_find(tags, "railway");
                         st.kind = rw ? *rw : "station";
+                        st.from_node = true;
                         out.stations.push_back(st);
                     }
                 }
@@ -679,6 +753,7 @@ bool parse_overpass_rail(const std::string &json, const Bbox &bbox, RailData &ou
         }
         out.stations = std::move(kept);
     }
+    merge_duplicate_stations(out.stations);
     out.boxes = {bbox};
     return true;
 }
@@ -2092,34 +2167,6 @@ void paint_map(const PaintInput &in, std::vector<uint8_t> &rgba) {
         return false;
     };
     double label_margin = margin_deg;
-    if (in.zoom >= 6.5) {
-        std::vector<const Place *> places;
-        for (const Place &p : in.places) places.push_back(&p);
-        std::stable_sort(places.begin(), places.end(), [](const Place *a, const Place *b) { return a->rank < b->rank; });
-        for (const Place *pp : places) {
-            const Place &p = *pp;
-            double min_zoom = p.rank == 0 ? 6.5 : (p.rank == 1 ? 8.5 : (p.rank == 2 ? 11.0 : 13.0));
-            if (in.zoom < min_zoom) continue;
-            if (p.pos.lon < vis.west - label_margin || p.pos.lon > vis.east + label_margin ||
-                p.pos.lat < vis.south - label_margin || p.pos.lat > vis.north + label_margin) continue;
-            float x, y;
-            proj.at(p.pos.lon, p.pos.lat, x, y);
-            int scale = p.rank == 0 ? 3 : 2;
-            float tw, th;
-            text_size(p.name, scale, tw, th);
-            if (x < -tw || y < -th || x > w + tw || y > h + th) continue;
-            float lx = std::max(3.0f, std::min(std::max(3.0f, w - tw - 3.0f), x - tw * 0.5f));
-            float ly = std::max(3.0f, std::min(std::max(3.0f, h - th - 3.0f), y - th * 0.5f));
-            if (overlaps(lx, ly, tw, th)) continue;
-            placed.push_back(Box{lx, ly, lx + tw, ly + th});
-            if (p.rank <= 1) {
-                static const uint8_t dot[3] = {240, 236, 222};
-                c.disc(x, y, 2.2f, dot, 255);
-            }
-            static const uint8_t place_col[3] = {246, 242, 228};
-            draw_text(c, lx, ly, p.name, place_col, scale, true);
-        }
-    }
     if (in.zoom >= 9.0) {
         int st_scale = in.zoom >= 13.0 ? 3 : 2;
         for (const Station &s : in.stations) {
@@ -2153,7 +2200,49 @@ void paint_map(const PaintInput &in, std::vector<uint8_t> &rgba) {
             draw_text(c, lx, ly, s.name, on_route ? st_route_col : st_col, st_scale, true);
         }
     }
-    // Pins.
+    if (in.zoom >= 6.5) {
+        std::vector<const Place *> places;
+        for (const Place &p : in.places) places.push_back(&p);
+        std::stable_sort(places.begin(), places.end(), [](const Place *a, const Place *b) { return a->rank < b->rank; });
+        for (const Place *pp : places) {
+            const Place &p = *pp;
+            double min_zoom = p.rank == 0 ? 6.5 : (p.rank == 1 ? 8.5 : (p.rank == 2 ? 11.0 : 13.0));
+            if (in.zoom < min_zoom) continue;
+            // The station label stands for the place when they share a name
+            // and lie close together: draw one label, not two.
+            {
+                std::string pn = station_norm_name(p.name);
+                bool covered = false;
+                if (!pn.empty()) {
+                    for (const Station &st : in.stations) {
+                        if (station_norm_name(st.name) == pn && haversine_m(st.pos, p.pos) <= 300.0) {
+                            covered = true;
+                            break;
+                        }
+                    }
+                }
+                if (covered) continue;
+            }
+            if (p.pos.lon < vis.west - label_margin || p.pos.lon > vis.east + label_margin ||
+                p.pos.lat < vis.south - label_margin || p.pos.lat > vis.north + label_margin) continue;
+            float x, y;
+            proj.at(p.pos.lon, p.pos.lat, x, y);
+            int scale = p.rank == 0 ? 3 : 2;
+            float tw, th;
+            text_size(p.name, scale, tw, th);
+            if (x < -tw || y < -th || x > w + tw || y > h + th) continue;
+            float lx = std::max(3.0f, std::min(std::max(3.0f, w - tw - 3.0f), x - tw * 0.5f));
+            float ly = std::max(3.0f, std::min(std::max(3.0f, h - th - 3.0f), y - th * 0.5f));
+            if (overlaps(lx, ly, tw, th)) continue;
+            placed.push_back(Box{lx, ly, lx + tw, ly + th});
+            if (p.rank <= 1) {
+                static const uint8_t dot[3] = {240, 236, 222};
+                c.disc(x, y, 2.2f, dot, 255);
+            }
+            static const uint8_t place_col[3] = {246, 242, 228};
+            draw_text(c, lx, ly, p.name, place_col, scale, true);
+        }
+    }    // Pins.
     static const uint8_t pin_ring[3] = {10, 16, 22};
     static const uint8_t pin_a_col[3] = {8, 24, 12};
     static const uint8_t pin_b_col[3] = {30, 8, 8};

@@ -111,7 +111,10 @@ struct BngToWgs {
         e2_84 = 1.0 - std::pow(6356752.3142 / a84, 2.0);
     }
     LatLon to_wgs(double E, double N) const {
-        double target = M0 + (N - N0) / F0;
+        // meridional() already includes the F0 scale factor, so the northing
+        // offset (N - N0) is compared with it directly (dividing by F0 moved
+        // every NWR point about 300 m north and broke OSM alignment).
+        double target = M0 + (N - N0);
         double phi = lat0;
         for (int i = 0; i < 12; ++i) {
             double sp0 = std::sin(phi);
@@ -517,7 +520,7 @@ bool Store::open(const std::string& zip_path, const std::string& cache_dir) {
                 uint8_t bngf = r.u8();
                 r.u16();
                 uint64_t blob_off = r.u64();
-                if (r.ok && ver == 2 && sz == zsize && mt == mticks && nl < 5000000 && nn < 5000000) {
+                if (r.ok && ver == 3 && sz == zsize && mt == mticks && nl < 5000000 && nn < 5000000) {
                     std::vector<uint8_t> lt((size_t)nl * 32), nt((size_t)nn * 24);
                     size_t ln = std::fread(lt.data(), 1, lt.size(), f);
                     size_t nnr = std::fread(nt.data(), 1, nt.size(), f);
@@ -741,7 +744,7 @@ bool Store::open(const std::string& zip_path, const std::string& cache_dir) {
         std::vector<uint8_t> out;
         out.reserve((size_t)blob_off + blob.size());
         out.insert(out.end(), {'O','W','N','W','I','D','X','2'});
-        wr_u32(out, 2);
+        wr_u32(out, 3);
         wr_u64(out, zsize);
         wr_u64(out, mticks);
         wr_u32(out, (uint32_t)lent.size());

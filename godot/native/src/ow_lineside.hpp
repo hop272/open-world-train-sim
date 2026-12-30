@@ -39,7 +39,20 @@ struct StationInfo {
     double x = 0, y = 0, z = 0;
     int platforms = 0;
     struct P3 { double x = 0, y = 0, z = 0; };
+    struct Plat { long long osm_id = 0; double s0 = 0, s1 = 0; int side = 0; int carrier = 0; double width = 0; };
+    std::vector<Plat> platform_list;
     std::vector<P3> footbridges; // deck centres
+};
+
+// Platform of the chosen start station on the driven track, used to stop the
+// train with its front at the platform stopping point.
+struct StartPlatformInfo {
+    bool found = false;
+    std::string station;
+    long long osm_id = 0;
+    double s0 = 0, s1 = 0;
+    double stop_s = -1;   // train front distance along the driven line (path s)
+    double gap_to_s0 = 0, gap_to_s1 = 0;
 };
 
 // A rail bridge (kind 0) or tunnel (kind 1) span on the driven line, arc length in metres.
@@ -96,6 +109,7 @@ struct Output {
     std::vector<Board> boards;
     std::vector<CrossInfo> cross_list;
     std::vector<StationInfo> station_list;
+    StartPlatformInfo start_platform;
     std::vector<std::string> diagnoses; // crossings, stations, skipped items
     std::string json;                   // full lineside report
     int crossings = 0, stations = 0, platforms = 0, footbridges = 0, subways = 0;

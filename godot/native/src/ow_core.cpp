@@ -1191,6 +1191,173 @@ static void load_ground_features(World::Impl &I, const WorldConfig &cfg, const J
 
 static void load_nwr_window(World::Impl &I, const WorldConfig &cfg, WorldStats &stats);
 
+// Planned NWR route that starts at a station: pick a platform of that station
+// from the OSM platform ways and start the route on the track that serves the
+// platform, at the platform end behind the direction of travel. Then the
+// train can stand along the platform with its front at the stopping point.
+static void adjust_route_start_to_platform(World::Impl &I, const ow::JValue &els, WorldConfig &cfg) {
+    if (!I.nwr || !I.nwr->ready()) return;
+    if (cfg.route_lat.size() < 2 || cfg.route_lon.size() != cfg.route_lat.size()) return;
+    ownwr::LatLon start{cfg.route_lat.front(), cfg.route_lon.front()};
+    ownwr::LatLon end{cfg.route_lat.back(), cfg.route_lon.back()};
+    struct Plat { long long id = 0; double lat = 0, lon = 0; std::vector<ownwr::LatLon> pts; };
+    std::vector<Plat> plats;
+    double st_lat = 0, st_lon = 0, st_d = 1e30;
+    bool have_st = false;
+    for (const ow::JValue &e : els.arr) {
+        std::string type = e.s("type");
+        const ow::JValue *tags = e.get("tags");
+        if (!tags) continue;
+        std::string rw = tags->s("railway");
+        std::string pt = tags->s("public_transport");
+        bool is_st = (rw == "station" || rw == "halt" || pt == "station");
+        bool is_pl = (rw == "platform" || pt == "platform");
+        if (type == "node") {
+            const ow::JValue *la = e.get("lat");
+            const ow::JValue *lo = e.get("lon");
+            if (!la || !lo || la->type != ow::JValue::Num || lo->type != ow::JValue::Num) continue;
+            ownwr::LatLon p{la->num, lo->num};
+            if (is_st) {
+                double d = ownwr::Store::haversine_m(start, p);
+                if (d < st_d) { st_d = d; st_lat = p.lat; st_lon = p.lon; have_st = true; }
+            } else if (is_pl) {
+                Plat c; c.id = (long long)e.n("id"); c.lat = p.lat; c.lon = p.lon; c.pts.push_back(p);
+                plats.push_back(std::move(c));
+            }
+        } else if (type == "way") {
+            if (!is_st && !is_pl) continue;
+            const ow::JValue *geom = e.get("geometry");
+            if (!geom || geom->type != ow::JValue::Arr || geom->arr.size() < 2) continue;
+            double la = 0, lo = 0;
+            std::vector<ownwr::LatLon> pts;
+            for (const ow::JValue &q : geom->arr) {
+                double a = q.n("lat"), o = q.n("lon");
+                pts.push_back({a, o}); la += a; lo += o;
+            }
+            la /= (double)pts.size(); lo /= (double)pts.size();
+            ownwr::LatLon c0{la, lo};
+            if (is_st) {
+                double d = ownwr::Store::haversine_m(start, c0);
+                if (d < st_d) { st_d = d; st_lat = la; st_lon = lo; have_st = true; }
+            }
+            if (is_pl) {
+                Plat c; c.id = (long long)e.n("id"); c.lat = la; c.lon = lo; c.pts = std::move(pts);
+                plats.push_back(std::move(c));
+            }
+        }
+    }
+    if (!have_st || st_d > 300.0) return;
+    ownwr::LatLon station{st_lat, st_lon};
+    const double latm = 111132.92, lonm = 111412.84 * std::cos(rad(st_lat));
+    auto dir_of = [&](const std::vector<ownwr::LatLon> &pts, double ref_lat, double ref_lon, double &hx, double &hz) -> bool {
+        double acc = 0, sx = 0, sz = 0;
+        for (size_t k = 1; k < pts.size() && acc < 15.0; ++k) {
+            double x0 = (pts[k - 1].lon - ref_lon) * lonm, z0 = (pts[k - 1].lat - ref_lat) * latm;
+            double x1 = (pts[k].lon - ref_lon) * lonm, z1 = (pts[k].lat - ref_lat) * latm;
+            double seg = std::hypot(x1 - x0, z1 - z0);
+            if (seg <= 1e-6) continue;
+            double take = std::min(seg, 15.0 - acc);
+            sx += (x1 - x0) / seg * take; sz += (z1 - z0) / seg * take; acc += take;
+        }
+        double l = std::hypot(sx, sz);
+        if (l <= 1e-6) return false;
+        hx = sx / l; hz = sz / l;
+        return true;
+    };
+    double ex = (end.lon - start.lon) * lonm, ez = (end.lat - start.lat) * latm;
+    double el = std::hypot(ex, ez);
+    if (el > 1e-6) { ex /= el; ez /= el; }
+    // NWR links near the start station: the serving track of each platform is
+    // the aligned link nearest the platform centre.
+    ownwr::Bbox wb{st_lat - 0.004, st_lon - 0.004, st_lat + 0.004, st_lon + 0.004};
+    std::vector<ownwr::Link> near_links = I.nwr->links_in(wb);
+    struct Best { bool ok = false; long long id = 0; double d_station = 0, plat_len = 0; std::vector<ownwr::LatLon> pts; };
+    Best best;
+    for (const Plat &pl : plats) {
+        double dc = ownwr::Store::haversine_m({pl.lat, pl.lon}, station);
+        if (dc > 150.0) continue;
+        ownwr::RoutePlan rp = I.nwr->plan({pl.lat, pl.lon}, end);
+        if (!rp.ok || rp.points.size() < 2 || rp.start_snap_m > 25.0) continue;
+        double hx = 0, hz = 0;
+        if (!dir_of(rp.points, pl.lat, pl.lon, hx, hz)) continue;
+        if (el > 1e-6 && hx * ex + hz * ez < -0.2) continue;  // track heads away from the destination
+        auto xy = [&](const ownwr::LatLon &p, double &x, double &z) {
+            x = (p.lon - pl.lon) * lonm; z = (p.lat - pl.lat) * latm;
+        };
+        // Nearest link to the platform centre that runs along the platform.
+        int slink = -1;
+        double sdist = 1e30;
+        for (int li = 0; li < (int)near_links.size(); ++li) {
+            const ownwr::Link &L = near_links[(size_t)li];
+            if (L.pts.size() < 2) continue;
+            for (size_t k = 0; k + 1 < L.pts.size(); ++k) {
+                double ax, az, bx, bz; xy(L.pts[k], ax, az); xy(L.pts[k + 1], bx, bz);
+                double dx = bx - ax, dz = bz - az;
+                double dd = dx * dx + dz * dz;
+                if (dd <= 1e-9) continue;
+                double t = std::clamp(-(ax * dx + az * dz) / dd, 0.0, 1.0);
+                double qx = ax + dx * t, qz = az + dz * t;
+                double dist = std::hypot(qx, qz);
+                double l = std::sqrt(dd);
+                if (std::fabs((dx / l) * hx + (dz / l) * hz) < 0.6) continue;
+                if (dist < sdist) { sdist = dist; slink = li; }
+            }
+        }
+        if (slink < 0 || sdist > 25.0) continue;
+        // Platform extent along the travel direction, and the point on the
+        // serving track level with the platform rear end (behind travel).
+        double minp = 1e30, maxp = -1e30;
+        double rx = 0, rz = 0;  // platform rear end, relative to platform centre
+        for (const ownwr::LatLon &p : pl.pts) {
+            double x, z; xy(p, x, z);
+            double pr = x * hx + z * hz;
+            if (pr < minp) { minp = pr; rx = x; rz = z; }
+            maxp = std::max(maxp, pr);
+        }
+        const ownwr::Link &L = near_links[(size_t)slink];
+        bool have_start = false;
+        double best_close = 1e30;
+        ownwr::LatLon rear_pt{0, 0};
+        for (size_t k = 0; k + 1 < L.pts.size(); ++k) {
+            double ax, az, bx, bz; xy(L.pts[k], ax, az); xy(L.pts[k + 1], bx, bz);
+            double p0 = ax * hx + az * hz, p1 = bx * hx + bz * hz;
+            double lo = std::min(p0, p1), hi = std::max(p0, p1);
+            if (minp < lo - 1e-6 || minp > hi + 1e-6) continue;
+            double den = p1 - p0;
+            double t = std::fabs(den) > 1e-9 ? (minp - p0) / den : 0.0;
+            t = std::clamp(t, 0.0, 1.0);
+            double qx = ax + (bx - ax) * t, qz = az + (bz - az) * t;
+            double close = std::hypot(qx - rx, qz - rz);
+            if (close < best_close) {
+                best_close = close;
+                rear_pt.lat = L.pts[k].lat + (L.pts[k + 1].lat - L.pts[k].lat) * t;
+                rear_pt.lon = L.pts[k].lon + (L.pts[k + 1].lon - L.pts[k].lon) * t;
+                have_start = true;
+            }
+        }
+        if (!have_start || best_close > 25.0) continue;
+        // Plan from the platform rear point on that serving track.
+        ownwr::RoutePlan rp2 = I.nwr->plan(rear_pt, end);
+        if (!rp2.ok || rp2.points.size() < 2 || rp2.start_snap_m > 2.5) continue;
+        double h2x = 0, h2z = 0;
+        if (!dir_of(rp2.points, rear_pt.lat, rear_pt.lon, h2x, h2z)) continue;
+        if (h2x * hx + h2z * hz < 0.8) continue;
+        double plat_len = maxp - minp;
+        bool better = !best.ok || dc < best.d_station - 0.5 ||
+                      (std::fabs(dc - best.d_station) <= 0.5 && plat_len > best.plat_len + 0.5);
+        if (better) {
+            best.ok = true; best.id = pl.id; best.d_station = dc; best.plat_len = plat_len; best.pts = rp2.points;
+        }
+    }
+    if (best.ok && best.pts.size() >= 2) {
+        cfg.route_lat.clear(); cfg.route_lon.clear();
+        for (const ownwr::LatLon &p : best.pts) { cfg.route_lat.push_back(p.lat); cfg.route_lon.push_back(p.lon); }
+        char buf[180];
+        std::snprintf(buf, sizeof(buf), "Start platform: OSM platform %lld (%.0f m), route starts on its track at the platform rear end. ", best.id, best.plat_len);
+        I.nwr_note += buf;
+    }
+}
+
 bool World::load_data() {
     Impl &I = *impl_;
     const WorldConfig &cfg = this->cfg;
@@ -1325,6 +1492,10 @@ bool World::load_data() {
     for (const auto &kv : I.node_tags)
         if (kv.second == "buffer_stop") stats.osm_buffer_stop_nodes++;
     }
+    // Planned NWR route from a station: start at a platform of that station on
+    // the track that serves the platform (OSM platform way, not the station point).
+    if (nwr_ok && els && cfg.map_source != "osm" && cfg.route_lat.size() >= 2)
+        adjust_route_start_to_platform(I, *els, this->cfg);
     // Network Rail Track Model first: read only the links and nodes in the
     // corridor window from the on-disk index, add them as rail edges and drop
     // OSM rail edges that duplicate a NWR line (within 30 m).
@@ -4178,6 +4349,7 @@ void World::build_lineside() {
     boards = std::move(out.boards);
     cross_list = std::move(out.cross_list);
     station_list = std::move(out.station_list);
+    start_platform = out.start_platform;
     stats.crossings = out.crossings;
     stats.stations = out.stations;
     stats.platforms = out.platforms;
