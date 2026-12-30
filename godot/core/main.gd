@@ -3030,7 +3030,9 @@ func _ground_land_test() -> Dictionary:
 	var verts := 0
 	for tile in world.get_children():
 		for ch in tile.get_children():
-			if ch is MeshInstance3D and str(ch.name) == "Ground":
+			var gnm := str(ch.name)
+			# Ground is split into chunks named Ground_0, Ground_1, ...
+			if ch is MeshInstance3D and (gnm == "Ground" or gnm.begins_with("Ground_")):
 				var mi: MeshInstance3D = ch
 				if mi.mesh == null or mi.mesh.get_surface_count() == 0:
 					continue
