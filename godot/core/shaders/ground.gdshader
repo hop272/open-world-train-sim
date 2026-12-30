@@ -29,7 +29,6 @@ uniform float wetness = 0.0;
 uniform float snow = 0.0;
 uniform float refl_strength = 0.0;
 uniform float refl_gain = 1.2;
-uniform float parallax_depth = 0.020;
 uniform float surface_detail = 1.0;
 uniform float sss_strength = 0.40;
 uniform mat4 refl_matrix;
@@ -91,14 +90,9 @@ void sample_layer2(sampler2D a_tex, sampler2D n_tex, sampler2D r_tex, vec2 uvw, 
 }
 
 void fragment() {
+	// Ground UVs are world XZ times fixed scales. They do not depend on the
+	// camera, distance or time, so the texture stays fixed to the ground.
 	vec2 uvw = wpos.xz;
-	// Parallax depth: shift the top-down sample by the soil height map in the
-	// view direction so stones and ruts read as depth rather than a flat print.
-	if (surface_detail > 0.5 && parallax_depth > 0.0) {
-		vec3 vw = normalize(CAMERA_POSITION_WORLD - wpos);
-		float h0 = texture(soil_rgh, uvw * 0.210).b;
-		uvw -= vw.xz / max(abs(vw.y) + 0.45, 0.45) * ((h0 - 0.5) * parallax_depth * 4.0);
-	}
 	// Broad light/dark and warm/cool drift over ~150 m (macro), plus a fine
 	// detail grain at two rotated scales so no band of one tone is visible.
 	float macro = dot(texture(grass_alb, rot2(uvw, 0.6) * 0.0029).rgb, vec3(0.3, 0.6, 0.1));

@@ -1,6 +1,6 @@
 shader_type spatial;
 render_mode diffuse_burley, specular_schlick_ggx;
-// Ballast: procedural stone albedo/normal/roughness/height, parallax depth,
+// Ballast: procedural stone albedo/normal/roughness/height, fixed track UVs,
 // contact AO around each sleeper and real low-poly stones (vertex alpha > 0.5).
 // Mesh UV: x = across the prism (0..1), y = arc length / 3 m.
 global uniform float refl_plane_y;
@@ -15,7 +15,6 @@ uniform float normal_strength = 1.0;
 uniform float roughen = 1.0;
 uniform float wetness = 0.0;
 uniform float snow = 0.0;
-uniform float parallax_depth = 0.030;
 uniform float surface_detail = 1.0;
 uniform float sleeper_spacing_m = 0.65;
 uniform float sleeper_ao_strength = 0.46;
@@ -48,13 +47,8 @@ void fragment() {
 	// Tangent frame from the geometric normal (ballast lies roughly flat).
 	vec3 t = normalize(cross(vec3(0.0, 1.0, 0.0), n) + vec3(0.0001, 0.0, 0.0));
 	vec3 b = cross(n, t);
-	if (surface_detail > 0.5 && parallax_depth > 0.0 && !stone && near_fade > 0.01) {
-		vec2 vt = vec2(dot(view_w, t), dot(view_w, b));
-		float h0 = texture(rough_tex, uva).b;
-		vec2 shift = -vt / max(dot(view_w, n) + 0.35, 0.35) * ((h0 - 0.5) * parallax_depth * 0.9 * near_fade);
-		uva += shift;
-		uvb += shift * 0.41;
-	}
+	// UVs are fixed to the track geometry (arc length and cross-section).
+	// No view-dependent offset, so the stones stay locked to the ballast.
 	vec3 alb = mix(texture(albedo_tex, uva).rgb, texture(albedo_tex, uvb).rgb, 0.32);
 	vec3 rgh = mix(texture(rough_tex, uva).rgb, texture(rough_tex, uvb).rgb, 0.32);
 	vec3 nm = mix(texture(normal_tex, uva).xyz, texture(normal_tex, uvb).xyz, 0.45) * 2.0 - 1.0;
