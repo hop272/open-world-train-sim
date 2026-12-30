@@ -179,7 +179,7 @@ static func _maps() -> Dictionary:
 # normal and roughness JPGs in assets/openworld/textures. The material spec
 # gives the real width of one tile in metres so bricks and slates keep their
 # true size (brick 215 mm long, slate 300 mm, storey 2.8 m).
-static func _photo_maps(base: String) -> Dictionary:
+static func _photo_maps(base: String, remap_sp: Dictionary = {}) -> Dictionary:
 	var dir := "res://assets/openworld/textures/"
 	var out := {}
 	for pair in [["alb", "_color.jpg"], ["nrm", "_normal.jpg"], ["rgh", "_rough.jpg"]]:
@@ -189,14 +189,52 @@ static func _photo_maps(base: String) -> Dictionary:
 		var img := Image.new()
 		if img.load(path) != OK:
 			return {}
-		img.generate_mipmaps()
-		out[pair[0]] = ImageTexture.create_from_image(img)
+		var tex_img := img
+		if pair[0] == "rgh" and not remap_sp.is_empty():
+			tex_img = _dry_photo_rough(img, remap_sp)
+		tex_img.generate_mipmaps()
+		out[pair[0]] = ImageTexture.create_from_image(tex_img)
 	return out
+
+
+# Photo roughness scans are not dry-ground roughness: for example the meadow
+# scan averages 0.29 and its dark spots reach 0.01, so fields read as wet gloss.
+# Build the ground map channels the shader expects from the scan:
+#   r = roughness mapped into the dry [rlo, rhi] range from the material spec,
+#   g = occlusion from the scan value (1.0 is fully open),
+#   b = scan value kept as the cavity/height stand-in.
+static func _dry_photo_rough(img: Image, sp: Dictionary) -> Image:
+	var rlo := float(sp.get("rlo", 0.84))
+	var rhi := float(sp.get("rhi", 0.97))
+	var ao_amt := float(sp.get("ao", 0.5))
+	var lut_r := PackedByteArray()
+	var lut_g := PackedByteArray()
+	lut_r.resize(256)
+	lut_g.resize(256)
+	for v in range(256):
+		var raw: float = float(v) / 255.0
+		lut_r[v] = int(round(clampf(lerpf(rlo, rhi, raw), 0.0, 1.0) * 255.0))
+		lut_g[v] = int(round(clampf(1.0 - ao_amt * (1.0 - raw), 0.0, 1.0) * 255.0))
+	var src := img.duplicate() as Image
+	src.convert(Image.FORMAT_L8)
+	var data: PackedByteArray = src.get_data()
+	var n: int = data.size()
+	var out := PackedByteArray()
+	out.resize(n * 3)
+	for i in range(n):
+		var v: int = data[i]
+		out[i * 3] = lut_r[v]
+		out[i * 3 + 1] = lut_g[v]
+		out[i * 3 + 2] = v
+	var rgh := Image.create_from_data(src.get_width(), src.get_height(), false, Image.FORMAT_RGB8, out)
+	rgh.generate_mipmaps()
+	return rgh
 
 
 static func _gen_maps(key: String, sp: Dictionary) -> Dictionary:
 	if sp.has("photo"):
-		var pm: Dictionary = _photo_maps(str(sp["photo"]))
+		var remap: Dictionary = sp if key in ["grass", "meadow", "soil", "rock", "gravel"] else {}
+		var pm: Dictionary = _photo_maps(str(sp["photo"]), remap)
 		if not pm.is_empty():
 			return pm
 	var size := TEX_SIZE
