@@ -306,7 +306,6 @@ static func _surf(mp: Dictionary, opts: Dictionary = {}) -> ShaderMaterial:
 	var sm := ShaderMaterial.new()
 	sm.shader = load(SURFACE_SHADER)
 	sm.set_shader_parameter("surface_detail", detail_on())
-	sm.set_shader_parameter("parallax_depth", float(opts.get("parallax_depth", 0.014)))
 	_mats_registry.append(sm)
 	sm.set_shader_parameter("albedo_tex", mp["alb"])
 	sm.set_shader_parameter("normal_tex", mp["nrm"])
@@ -347,7 +346,6 @@ static func dress_world(w) -> Dictionary:
 	gm.set_shader_parameter("refl_matrix", Projection.IDENTITY)
 	gm.set_shader_parameter("refl_strength", 0.0)
 	gm.set_shader_parameter("refl_gain", 1.25)
-	gm.set_shader_parameter("parallax_depth", 0.020)
 	gm.set_shader_parameter("surface_detail", detail_on())
 	gm.set_shader_parameter("sss_strength", 0.40)
 	gm.set_shader_parameter("tint", Color(0.97, 1.0, 0.93))
@@ -366,7 +364,6 @@ static func dress_world(w) -> Dictionary:
 	bm.set_shader_parameter("refl_tex", white_tex())
 	bm.set_shader_parameter("refl_matrix", Projection.IDENTITY)
 	bm.set_shader_parameter("normal_strength", 1.0)
-	bm.set_shader_parameter("parallax_depth", 0.030)
 	bm.set_shader_parameter("surface_detail", detail_on())
 	bm.set_shader_parameter("sleeper_spacing_m", 0.65)
 	bm.set_shader_parameter("sleeper_start_m", 0.30)
@@ -394,14 +391,14 @@ static func dress_world(w) -> Dictionary:
 		"road": ["asphalt", {"tex_scale": 0.55, "use_vertex_color": true, "rough_scale": 0.95, "puddle_amount": 0.85, "normal_strength": 0.9, "specular": 0.32}],
 		"ramp": ["asphalt", {"tex_scale": 0.55, "use_vertex_color": true, "rough_scale": 0.95, "puddle_amount": 0.6, "normal_strength": 0.9, "specular": 0.32}],
 		"deck": ["asphalt", {"tex_scale": 0.5, "use_vertex_color": true, "puddle_amount": 0.5, "normal_strength": 0.9, "specular": 0.32}],
-		"platform": ["concrete", {"tex_scale": 0.42, "use_vertex_color": true, "rough_scale": 1.0, "puddle_amount": 0.55, "normal_strength": 0.8, "parallax_depth": 0.016}],
-		"safety": ["concrete", {"tex_scale": 1.1, "use_vertex_color": true, "puddle_amount": 0.35, "normal_strength": 0.6, "parallax_depth": 0.008}],
-		"board": ["concrete", {"tex_scale": 1.4, "use_vertex_color": true, "rough_scale": 0.7, "normal_strength": 0.4, "ao_strength": 0.4, "parallax_depth": 0.004}],
-		"bridge": ["concrete", {"tex_scale": 0.45, "use_vertex_color": true, "normal_strength": 0.9, "parallax_depth": 0.018}],
-		"subway": ["concrete", {"tex_scale": 0.45, "use_vertex_color": true, "normal_strength": 0.9, "parallax_depth": 0.018}],
-		"sc_building": ["wall", {"roof": true, "tex_scale": 0.34, "roof_scale": 0.5, "use_vertex_color": true, "normal_strength": 0.9, "rough_scale": 1.0, "ao_strength": 0.9, "puddle_amount": 0.0, "parallax_depth": 0.018}],
-		"sc_signal": ["steel", {"tex_scale": 1.0, "use_vertex_color": true, "metallic": 0.55, "rough_scale": 0.9, "rough_min": 0.25, "normal_strength": 0.5, "ao_strength": 0.5, "specular": 0.5, "parallax_depth": 0.006, "emissive_lights": 2.4}],
-		"sc_barrier": ["wall", {"tex_scale": 0.5, "use_vertex_color": true, "normal_strength": 0.9, "parallax_depth": 0.012, "emissive_lights": 1.4}],
+		"platform": ["concrete", {"tex_scale": 0.42, "use_vertex_color": true, "rough_scale": 1.0, "puddle_amount": 0.55, "normal_strength": 0.8}],
+		"safety": ["concrete", {"tex_scale": 1.1, "use_vertex_color": true, "puddle_amount": 0.35, "normal_strength": 0.6}],
+		"board": ["concrete", {"tex_scale": 1.4, "use_vertex_color": true, "rough_scale": 0.7, "normal_strength": 0.4, "ao_strength": 0.4}],
+		"bridge": ["concrete", {"tex_scale": 0.45, "use_vertex_color": true, "normal_strength": 0.9}],
+		"subway": ["concrete", {"tex_scale": 0.45, "use_vertex_color": true, "normal_strength": 0.9}],
+		"sc_building": ["wall", {"roof": true, "tex_scale": 0.34, "roof_scale": 0.5, "use_vertex_color": true, "normal_strength": 0.9, "rough_scale": 1.0, "ao_strength": 0.9, "puddle_amount": 0.0}],
+		"sc_signal": ["steel", {"tex_scale": 1.0, "use_vertex_color": true, "metallic": 0.55, "rough_scale": 0.9, "rough_min": 0.25, "normal_strength": 0.5, "ao_strength": 0.5, "specular": 0.5, "emissive_lights": 2.4}],
+		"sc_barrier": ["wall", {"tex_scale": 0.5, "use_vertex_color": true, "normal_strength": 0.9, "emissive_lights": 1.4}],
 		"sc_road": ["asphalt", {"tex_scale": 0.55, "use_vertex_color": true, "puddle_amount": 0.85, "normal_strength": 0.9, "specular": 0.32}],
 		"sc_structure": ["concrete", {"tex_scale": 0.4, "use_vertex_color": true, "normal_strength": 0.9}],
 	}
@@ -422,7 +419,6 @@ static func dress_world(w) -> Dictionary:
 	slp.set_shader_parameter("concrete_albedo", mp["sleeper_concrete"]["alb"])
 	slp.set_shader_parameter("concrete_normal", mp["sleeper_concrete"]["nrm"])
 	slp.set_shader_parameter("concrete_rough", mp["sleeper_concrete"]["rgh"])
-	slp.set_shader_parameter("parallax_depth", 0.012)
 	slp.set_shader_parameter("normal_strength", 1.0)
 	slp.set_shader_parameter("surface_detail", detail_on())
 	_mats_registry.append(slp)

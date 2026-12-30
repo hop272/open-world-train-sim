@@ -11,7 +11,6 @@ uniform mat4 refl_matrix;
 uniform float refl_strength = 0.85;
 uniform float refl_gain = 1.25;
 uniform float ripple_scale = 0.085;
-uniform float ripple_speed = 0.035;
 uniform vec3 deep_color : source_color = vec3(0.055, 0.11, 0.13);
 uniform vec3 sky_low : source_color = vec3(0.58, 0.68, 0.80);
 uniform vec3 sky_high : source_color = vec3(0.14, 0.30, 0.60);
@@ -30,9 +29,10 @@ void vertex() {
 
 void fragment() {
 	vec3 n0 = normalize(wnrm);
-	float t = TIME * ripple_speed;
-	vec2 u1 = wpos.xz * ripple_scale + vec2(t, t * 0.63);
-	vec2 u2 = wpos.xz * (ripple_scale * 2.37) - vec2(t * 1.7, t * 0.91);
+	// Ripples are fixed in world space (no TIME scroll) so the water surface
+	// does not drift under the camera.
+	vec2 u1 = wpos.xz * ripple_scale;
+	vec2 u2 = wpos.xz * (ripple_scale * 2.37);
 	vec3 r1 = texture(ripple_normal, u1).xyz * 2.0 - 1.0;
 	vec3 r2 = texture(ripple_normal, u2).xyz * 2.0 - 1.0;
 	vec3 rr = texture(ripple_rough, u1 * 1.7).rgb;

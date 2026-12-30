@@ -26,7 +26,6 @@ uniform float snow = 0.0;
 uniform float puddle_amount = 0.0;
 uniform float refl_strength = 0.0;
 uniform float refl_gain = 1.2;
-uniform float parallax_depth = 0.016;
 uniform float surface_detail = 1.0;
 uniform float emissive_lights = 0.0;
 uniform vec3 tint : source_color = vec3(1.0, 1.0, 1.0);
@@ -67,11 +66,6 @@ vec3 tri_world_normal(vec3 n, vec3 tX, vec3 tY, vec3 tZ, vec3 bw) {
 	return normalize(bw.x * nx + bw.y * ny + bw.z * nz);
 }
 
-float tri_height(sampler2D rg, vec3 p, vec3 bw, float sc) {
-	float h = bw.x * texture(rg, tri_uv(p, 0, sc)).b + bw.y * texture(rg, tri_uv(p, 1, sc)).b + bw.z * texture(rg, tri_uv(p, 2, sc)).b;
-	return h;
-}
-
 void sample_tri(sampler2D a, sampler2D nm, sampler2D rg, vec3 p, vec3 bw, float sc, float ns,
 		out vec3 alb, out vec3 rgh, out vec3 tX, out vec3 tY, out vec3 tZ) {
 	vec2 uX = tri_uv(p, 0, sc);
@@ -96,24 +90,13 @@ void fragment() {
 	bool roof = roof_mode && n.y > 0.55;
 	vec3 bw = pow(abs(n), vec3(5.0));
 	bw /= max(bw.x + bw.y + bw.z, 0.0001);
-	vec3 view_w = normalize(CAMERA_POSITION_WORLD - wpos);
 	float dist = length(CAMERA_POSITION_WORLD - wpos);
-	// Parallax and strong detail normals shimmer at distance. Fade them out
-	// smoothly so walls and roofs stay steady while the camera moves.
+	// Strong detail normals shimmer at distance. Fade them out smoothly so
+	// walls and roofs stay steady while the camera moves. Texture coordinates
+	// stay purely in world space: no view-dependent offset.
 	float far_fade = 1.0 - smoothstep(90.0, 260.0, dist);
 	float ns = normal_strength * mix(0.45, 1.0, far_fade);
 	vec3 p = wpos;
-	if (surface_detail > 0.5 && parallax_depth > 0.0 && far_fade > 0.01) {
-		float sc0 = roof ? roof_scale : tex_scale;
-		float h0;
-		if (roof) {
-			h0 = tri_height(roof_rough_tex, wpos, bw, sc0);
-		} else {
-			h0 = tri_height(rough_tex, wpos, bw, sc0);
-		}
-		// Back the sample point along the view ray, scaled in texture tile space.
-		p = wpos - view_w * ((h0 - 0.5) * parallax_depth * 2.0 * far_fade);
-	}
 	vec3 alb;
 	vec3 rgh;
 	vec3 tX;
