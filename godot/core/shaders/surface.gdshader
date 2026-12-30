@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode diffuse_burley, specular_schlick_ggx;
+render_mode diffuse_burley, specular_schlick_ggx, cull_disabled;
 // World-space triplanar PBR surface for lineside and scenery meshes (no UVs).
 // Albedo texture is a modulation map; the mesh vertex colour gives the base hue.
 // Adds parallax depth from the height channel and optional emissive signal lenses.
@@ -89,12 +89,21 @@ void sample_tri(sampler2D a, sampler2D nm, sampler2D rg, vec3 p, vec3 bw, float 
 
 void fragment() {
 	vec3 n = normalize(wnrm);
+	// The material is drawn from both sides so buildings are solid from every
+	// side. Flip the normal on the back face so it is lit from the side that
+	// the camera sees.
+	if (!FRONT_FACING) n = -n;
 	bool roof = roof_mode && n.y > 0.55;
 	vec3 bw = pow(abs(n), vec3(5.0));
 	bw /= max(bw.x + bw.y + bw.z, 0.0001);
 	vec3 view_w = normalize(CAMERA_POSITION_WORLD - wpos);
+	float dist = length(CAMERA_POSITION_WORLD - wpos);
+	// Parallax and strong detail normals shimmer at distance. Fade them out
+	// smoothly so walls and roofs stay steady while the camera moves.
+	float far_fade = 1.0 - smoothstep(90.0, 260.0, dist);
+	float ns = normal_strength * mix(0.45, 1.0, far_fade);
 	vec3 p = wpos;
-	if (surface_detail > 0.5 && parallax_depth > 0.0) {
+	if (surface_detail > 0.5 && parallax_depth > 0.0 && far_fade > 0.01) {
 		float sc0 = roof ? roof_scale : tex_scale;
 		float h0;
 		if (roof) {
@@ -103,7 +112,7 @@ void fragment() {
 			h0 = tri_height(rough_tex, wpos, bw, sc0);
 		}
 		// Back the sample point along the view ray, scaled in texture tile space.
-		p = wpos - view_w * ((h0 - 0.5) * parallax_depth * 2.0);
+		p = wpos - view_w * ((h0 - 0.5) * parallax_depth * 2.0 * far_fade);
 	}
 	vec3 alb;
 	vec3 rgh;
@@ -111,9 +120,9 @@ void fragment() {
 	vec3 tY;
 	vec3 tZ;
 	if (roof) {
-		sample_tri(roof_albedo_tex, roof_normal_tex, roof_rough_tex, p, bw, roof_scale, normal_strength, alb, rgh, tX, tY, tZ);
+		sample_tri(roof_albedo_tex, roof_normal_tex, roof_rough_tex, p, bw, roof_scale, ns, alb, rgh, tX, tY, tZ);
 	} else {
-		sample_tri(albedo_tex, normal_tex, rough_tex, p, bw, tex_scale, normal_strength, alb, rgh, tX, tY, tZ);
+		sample_tri(albedo_tex, normal_tex, rough_tex, p, bw, tex_scale, ns, alb, rgh, tX, tY, tZ);
 	}
 	vec3 wn = tri_world_normal(n, tX, tY, tZ, bw);
 	NORMAL = normalize((VIEW_MATRIX * vec4(wn, 0.0)).xyz);

@@ -1,9 +1,9 @@
 shader_type spatial;
 render_mode diffuse_burley, specular_schlick_ggx;
 
-uniform sampler2D grass_tex : source_color, filter_linear_mipmap, repeat_enable;
-uniform sampler2D rock_tex : source_color, filter_linear_mipmap, repeat_enable;
-uniform sampler2D soil_tex : source_color, filter_linear_mipmap, repeat_enable;
+uniform sampler2D grass_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D rock_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D soil_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform vec3 tint : source_color = vec3(0.84, 0.90, 0.82);
 
 varying vec3 wpos;
@@ -24,7 +24,10 @@ void fragment() {
 	float fine = texture(grass_tex, wpos.xz * 0.019).r;
 	// meadow / bare soil patches on gentle ground
 	vec3 base = mix(grass, soil, smoothstep(0.42, 0.68, macro) * 0.55);
-	base *= 0.78 + 0.44 * fine;
+	// Fade the finest contrast at distance so the grass does not sparkle.
+	float gdist = length(CAMERA_POSITION_WORLD - wpos);
+	float gdetail = 1.0 - smoothstep(45.0, 190.0, gdist);
+	base *= 0.78 + 0.44 * mix(1.0, fine, gdetail);
 	// cliffs and steep banks only (1:2.5 cut slopes stay grass)
 	vec3 n = FRONT_FACING ? wnrm : -wnrm;
 	float slope = 1.0 - clamp(n.y, 0.0, 1.0);

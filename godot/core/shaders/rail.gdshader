@@ -44,9 +44,14 @@ void fragment() {
 	vec3 t = normalize(cross(vec3(0.0, 1.0, 0.0), n) + vec3(0.0001, 0.0, 0.0));
 	vec3 b = cross(n, t);
 	vec3 nm = mix(rn, sn, head);
-	vec3 wn = normalize(n + (t * nm.x + b * nm.y) * 0.55);
+	// Thin rails are sub-pixel at distance: fade the normal bump and make the
+	// polished head rougher there, so the bright line stops crawling.
+	float rdist = length(CAMERA_POSITION_WORLD - wpos);
+	float near_fade = 1.0 - smoothstep(35.0, 160.0, rdist);
+	vec3 wn = normalize(n + (t * nm.x + b * nm.y) * 0.55 * mix(0.12, 1.0, near_fade));
 	NORMAL = normalize((VIEW_MATRIX * vec4(wn, 0.0)).xyz);
 	float hr = clamp(mix(head_rough_max, head_rough_min, sr.r), head_rough_min, head_rough_max);
+	hr = mix(hr, 0.66, 1.0 - near_fade);
 	hr = mix(hr, wet_head_rough, wetness * 0.92);
 	float rr2 = clamp(rr.r, 0.45, 1.0);
 	rr2 = mix(rr2, wet_web_rough, wetness * 0.55);

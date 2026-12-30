@@ -689,7 +689,7 @@ public:
         PackedVector3Array out;
         if (world_.route.empty()) return out;
         double s_first = world_.route.front().s, s_last = world_.route.back().s;
-        if (step <= 1.0) step = 2.0;
+        if (step <= 0.5) step = 0.5;
         for (double s = s_first; s <= s_last + 0.01; s += step) {
             ow::Vec3 p = world_.rail_point(s, lateral, above_rail);
             out.push_back(Vector3((float)p.x, (float)p.y, (float)p.z));

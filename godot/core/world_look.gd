@@ -841,20 +841,20 @@ static func apply_shadow_settings(nodes: Dictionary, quality: String = "") -> vo
 	if low:
 		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
 		sun.directional_shadow_max_distance = 110.0
-		sun.light_angular_distance = 0.45
+		sun.light_angular_distance = 0.25
 		sun.shadow_blur = 0.7
-		sun.shadow_bias = 0.028
-		sun.shadow_normal_bias = 1.0
+		sun.shadow_bias = 0.055
+		sun.shadow_normal_bias = 2.0
 	else:
 		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
 		sun.directional_shadow_max_distance = 340.0 if q == "High" else 240.0
 		sun.directional_shadow_split_1 = 0.050
 		sun.directional_shadow_split_2 = 0.145
 		sun.directional_shadow_split_3 = 0.400
-		sun.light_angular_distance = 1.35 if q == "High" else 1.15
-		sun.shadow_blur = 1.4
-		sun.shadow_bias = 0.020
-		sun.shadow_normal_bias = 0.85
+		sun.light_angular_distance = 0.75 if q == "High" else 0.65
+		sun.shadow_blur = 1.2
+		sun.shadow_bias = 0.045
+		sun.shadow_normal_bias = 1.6
 
 
 static func shadow_report(nodes: Dictionary) -> Dictionary:

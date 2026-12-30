@@ -2180,6 +2180,209 @@ static void polish_tracks(World::Impl &I) {
     }
 }
 
+// ---------------------------------------------------------------- vertical profile
+// Vertical limits follow the OpenRails route builder: the gradient stays
+// inside 2.5 % and its change stays inside 0.01 % per metre (a vertical curve
+// radius of about 10,000 m, so a full 2.5 % change is spread over 250 m).
+// The fit keeps every 1 m sample as near as possible to the height target
+// while both limits hold at every sample, so the gradient is continuous
+// through link joints and switch connectors and never steps at a joint.
+static const double kMaxGrade = 0.025;       // 2.5 %
+static const double kMaxGradeRate = 0.0001;  // 0.01 % per metre
+static const double kGradeRateSafety = 0.85; // margin inside the limit
+
+struct ProfileRow {
+    int idx[3] = {0, 0, 0};
+    double coef[3] = {0.0, 0.0, 0.0};
+    int len = 0;
+    double b = 0.0;
+};
+
+// Lower Cholesky of a symmetric positive definite pentadiagonal matrix
+// (band0 = diagonal, band1 = first off-diagonal, band2 = second).
+static void factor_banded(int m, const std::vector<double> &band0, const std::vector<double> &band1,
+                          const std::vector<double> &band2, std::vector<double> &low0,
+                          std::vector<double> &low1, std::vector<double> &low2) {
+    for (int i = 0; i < m; ++i) {
+        for (int d = 0; d <= 2; ++d) {
+            int row = i + d;
+            if (row >= m) break;
+            double sum = d == 0 ? band0[(size_t)i] : (d == 1 ? band1[(size_t)i] : band2[(size_t)i]);
+            for (int k = std::max(0, i - 2); k < i; ++k) {
+                int rd = row - k, id = i - k;
+                double lrk = rd == 0 ? low0[(size_t)k] : (rd == 1 ? low1[(size_t)k] : (rd == 2 ? low2[(size_t)k] : 0.0));
+                double lik = id == 1 ? low1[(size_t)k] : (id == 2 ? low2[(size_t)k] : 0.0);
+                sum -= lrk * lik;
+            }
+            if (d == 0) low0[(size_t)i] = std::sqrt(std::max(sum, 1e-12));
+            else if (d == 1) low1[(size_t)i] = sum / low0[(size_t)i];
+            else low2[(size_t)i] = sum / low0[(size_t)i];
+        }
+    }
+}
+
+static void solve_banded(const std::vector<double> &low0, const std::vector<double> &low1,
+                         const std::vector<double> &low2, std::vector<double> &rhs) {
+    int m = (int)low0.size();
+    for (int i = 0; i < m; ++i) {
+        double sum = rhs[(size_t)i];
+        if (i >= 1) sum -= low1[(size_t)i - 1] * rhs[(size_t)i - 1];
+        if (i >= 2) sum -= low2[(size_t)i - 2] * rhs[(size_t)i - 2];
+        rhs[(size_t)i] = sum / low0[(size_t)i];
+    }
+    for (int i = m - 1; i >= 0; --i) {
+        double sum = rhs[(size_t)i];
+        if (i + 1 < m) sum -= low1[(size_t)i] * rhs[(size_t)i + 1];
+        if (i + 2 < m) sum -= low2[(size_t)i] * rhs[(size_t)i + 2];
+        rhs[(size_t)i] = sum / low0[(size_t)i];
+    }
+}
+
+static void profile_direction(const std::vector<ProfileRow> &rows, const std::vector<double> &rd,
+                              const std::vector<double> &rp, const std::vector<double> &rc,
+                              const std::vector<double> &slack, const std::vector<double> &dual,
+                              const std::vector<double> &low0, const std::vector<double> &low1,
+                              const std::vector<double> &low2, std::vector<double> &w, std::vector<double> &dx,
+                              std::vector<double> &adx, std::vector<double> &ds_dir,
+                              std::vector<double> &dlam) {
+    size_t nr = rows.size();
+    for (size_t r = 0; r < nr; ++r)
+        w[r] = -dual[r] + (rc[r] + dual[r] * rp[r]) / slack[r];
+    dx = rd;
+    for (size_t r = 0; r < nr; ++r) {
+        const ProfileRow &row = rows[r];
+        for (int k = 0; k < row.len; ++k) dx[(size_t)row.idx[k]] -= w[r] * row.coef[k];
+    }
+    solve_banded(low0, low1, low2, dx);
+    for (size_t r = 0; r < nr; ++r) {
+        const ProfileRow &row = rows[r];
+        double sum = 0.0;
+        for (int k = 0; k < row.len; ++k) sum += row.coef[k] * dx[(size_t)row.idx[k]];
+        adx[r] = sum;
+        dlam[r] = w[r] + (dual[r] / slack[r]) * sum;
+        ds_dir[r] = -rp[r] - sum;
+    }
+}
+
+// Fit the rail height along the route at the same spacing as the plan fit.
+// The target is changed as little as possible subject to the grade limit and
+// the gradient-change (vertical curve) limit at every sample.
+static void fit_vertical_profile(std::vector<double> &y, double step) {
+    int n = (int)y.size();
+    if (n < 2) return;
+    const double ds = std::max(step, 1e-4);
+    const double max_g = kMaxGrade * 0.99;
+    const double max_rate = kMaxGradeRate * kGradeRateSafety;
+    std::vector<ProfileRow> rows;
+    rows.reserve((size_t)n * 4);
+    auto push_row = [&](const int *idx, const double *coef, int len, double bound) {
+        double norm2 = 0.0;
+        for (int k = 0; k < len; ++k) norm2 += coef[k] * coef[k];
+        if (norm2 <= 1e-18) return;
+        double norm = std::sqrt(norm2);
+        ProfileRow r;
+        r.len = len;
+        for (int k = 0; k < len; ++k) { r.idx[k] = idx[k]; r.coef[k] = coef[k] / norm; }
+        r.b = bound / norm;
+        rows.push_back(r);
+    };
+    // Grade limit: |y[i+1] - y[i]| / ds <= max_g.
+    for (int i = 0; i + 1 < n; ++i) {
+        const int idx[2] = {i, i + 1};
+        const double lim = max_g * ds;
+        const double c1[2] = {-1.0, 1.0};
+        const double c2[2] = {1.0, -1.0};
+        push_row(idx, c1, 2, lim);
+        push_row(idx, c2, 2, lim);
+    }
+    // Vertical curve limit: |(y[i+1] - 2 y[i] + y[i-1]) / ds^2| <= max_rate.
+    for (int i = 1; i + 1 < n; ++i) {
+        const int idx[3] = {i - 1, i, i + 1};
+        const double inv = 1.0 / (ds * ds);
+        const double c1[3] = {inv, -2.0 * inv, inv};
+        const double c2[3] = {-inv, 2.0 * inv, -inv};
+        push_row(idx, c1, 3, max_rate);
+        push_row(idx, c2, 3, max_rate);
+    }
+    const int m = n;
+    const int nr = (int)rows.size();
+    if (nr == 0) return;
+    std::vector<double> x = y;
+    std::vector<double> slack((size_t)nr, 1.0), dual((size_t)nr, 1.0), rp((size_t)nr), rc((size_t)nr);
+    std::vector<double> adx((size_t)nr), ds_dir((size_t)nr), dlam_aff((size_t)nr), dlam((size_t)nr), w((size_t)nr);
+    std::vector<double> band0((size_t)m), band1((size_t)std::max(0, m - 1)), band2((size_t)std::max(0, m - 2));
+    std::vector<double> low0((size_t)m), low1((size_t)std::max(0, m - 1)), low2((size_t)std::max(0, m - 2));
+    std::vector<double> dx((size_t)m);
+    for (int it = 0; it < 220; ++it) {
+        std::vector<double> rd((size_t)m);
+        for (int i = 0; i < m; ++i) {
+            rd[(size_t)i] = x[(size_t)i] - y[(size_t)i];
+            band0[(size_t)i] = 1.0;
+        }
+        std::fill(band1.begin(), band1.end(), 0.0);
+        std::fill(band2.begin(), band2.end(), 0.0);
+        for (int r = 0; r < nr; ++r) {
+            const ProfileRow &row = rows[(size_t)r];
+            double ax = 0.0;
+            for (int k = 0; k < row.len; ++k) ax += row.coef[k] * x[(size_t)row.idx[k]];
+            double l = dual[(size_t)r];
+            for (int k = 0; k < row.len; ++k) rd[(size_t)row.idx[k]] += l * row.coef[k];
+            rp[(size_t)r] = ax + slack[(size_t)r] - row.b;
+            double d = l / slack[(size_t)r];
+            for (int a = 0; a < row.len; ++a) {
+                int ia = row.idx[a];
+                double ca = row.coef[a];
+                for (int b = a; b < row.len; ++b) {
+                    int ib = row.idx[b];
+                    double cb = row.coef[b];
+                    int lo = std::min(ia, ib), hi = std::max(ia, ib);
+                    double v = d * ca * cb;
+                    int dist = hi - lo;
+                    if (dist == 0) band0[(size_t)lo] += v;
+                    else if (dist == 1) band1[(size_t)lo] += v;
+                    else if (dist == 2) band2[(size_t)lo] += v;
+                }
+            }
+        }
+        factor_banded(m, band0, band1, band2, low0, low1, low2);
+        double mu_sum = 0.0;
+        for (int r = 0; r < nr; ++r) mu_sum += slack[(size_t)r] * dual[(size_t)r];
+        double mu = mu_sum / (double)nr;
+        std::fill(rc.begin(), rc.end(), 0.0);
+        profile_direction(rows, rd, rp, rc, slack, dual, low0, low1, low2, w, dx, adx, ds_dir, dlam_aff);
+        double ap = 1.0, ad = 1.0;
+        for (int r = 0; r < nr; ++r) {
+            if (ds_dir[(size_t)r] < 0.0) ap = std::min(ap, -slack[(size_t)r] / ds_dir[(size_t)r]);
+            if (dlam_aff[(size_t)r] < 0.0) ad = std::min(ad, -dual[(size_t)r] / dlam_aff[(size_t)r]);
+        }
+        ap = std::min(ap, 1.0); ad = std::min(ad, 1.0);
+        double mu_aff = 0.0;
+        for (int r = 0; r < nr; ++r)
+            mu_aff += (slack[(size_t)r] + ap * ds_dir[(size_t)r]) * (dual[(size_t)r] + ad * dlam_aff[(size_t)r]);
+        mu_aff /= (double)nr;
+        double sigma = mu > 0.0 ? std::pow(std::min(std::max(mu_aff / mu, 1e-12), 1e12), 3.0) : 0.0;
+        sigma = std::min(std::max(sigma, 1e-4), 0.9);
+        for (int r = 0; r < nr; ++r) rc[(size_t)r] = sigma * mu - ds_dir[(size_t)r] * dlam_aff[(size_t)r];
+        profile_direction(rows, rd, rp, rc, slack, dual, low0, low1, low2, w, dx, adx, ds_dir, dlam);
+        ap = 1.0; ad = 1.0;
+        for (int r = 0; r < nr; ++r) {
+            if (ds_dir[(size_t)r] < 0.0) ap = std::min(ap, -slack[(size_t)r] / ds_dir[(size_t)r]);
+            if (dlam[(size_t)r] < 0.0) ad = std::min(ad, -dual[(size_t)r] / dlam[(size_t)r]);
+        }
+        double alpha = std::min(0.995 * std::min(ap, ad), 1.0);
+        double max_rp = 0.0, max_rd = 0.0;
+        for (int r = 0; r < nr; ++r) max_rp = std::max(max_rp, std::fabs(rp[(size_t)r]));
+        for (int i = 0; i < m; ++i) max_rd = std::max(max_rd, std::fabs(rd[(size_t)i]));
+        if (max_rp <= 1e-8 && max_rd <= 1e-8 && mu <= 1e-8) break;
+        for (int i = 0; i < m; ++i) x[(size_t)i] += alpha * dx[(size_t)i];
+        for (int r = 0; r < nr; ++r) {
+            slack[(size_t)r] += alpha * ds_dir[(size_t)r];
+            dual[(size_t)r] += alpha * dlam[(size_t)r];
+        }
+    }
+    y = std::move(x);
+}
+
 // ---------------------------------------------------------------- route
 
 void World::build_route() {
@@ -2305,11 +2508,9 @@ void World::build_route() {
             stats.rails_min = stats.rails_max = cfg.rail_level;
             return;
         }
-        const double maxGrade = 0.025;
-        for (int pass = 0; pass < 2; ++pass) {
-            for (int i = 1; i < n; ++i) I.R[i] = clampd(I.R[i], I.R[i - 1] - maxGrade * I.r_step, I.R[i - 1] + maxGrade * I.r_step);
-            for (int i = n - 2; i >= 0; --i) I.R[i] = clampd(I.R[i], I.R[i + 1] - maxGrade * I.r_step, I.R[i + 1] + maxGrade * I.r_step);
-        }
+        // Vertical curve fit at the plan sample spacing (1 m): grade and grade
+        // change are continuous through every link joint and switch connector.
+        fit_vertical_profile(I.R, I.r_step);
         double rmin = 1e30, rmax = -1e30;
         for (double v : I.R) { rmin = std::min(rmin, v); rmax = std::max(rmax, v); }
         stats.rails_min = rmin; stats.rails_max = rmax;
@@ -2482,11 +2683,7 @@ void World::build_route() {
         stats.rails_min = stats.rails_max = cfg.rail_level;
         return;
     }
-    const double maxGrade = 0.025;
-    for (int pass = 0; pass < 2; ++pass) {
-        for (int i = 1; i < n; ++i) I.R[i] = clampd(I.R[i], I.R[i - 1] - maxGrade * I.r_step, I.R[i - 1] + maxGrade * I.r_step);
-        for (int i = n - 2; i >= 0; --i) I.R[i] = clampd(I.R[i], I.R[i + 1] - maxGrade * I.r_step, I.R[i + 1] + maxGrade * I.r_step);
-    }
+    fit_vertical_profile(I.R, I.r_step);
     double rmin = 1e30, rmax = -1e30;
     for (double v : I.R) { rmin = std::min(rmin, v); rmax = std::max(rmax, v); }
     stats.rails_min = rmin; stats.rails_max = rmax;
@@ -4031,13 +4228,13 @@ void World::build_track() {
     const WorldConfig &cfg = this->cfg;
     const Vec3 up{0, 1, 0};
     double hb = cfg.ballast_bottom_half, ht = cfg.ballast_top_half;
-    double top_drop = 0.24; // ballast top below rail top
+    double top_drop = 0.25; // ballast top below rail top (clear of sleeper top)
     double g = cfg.gauge;
     double rh = cfg.rail_height;
 
     // simple 12-point rail profile: (lateral offset, height above rail top)
     static const double prof[12][2] = {
-        {-0.075, -0.17}, {0.075, -0.17}, {0.075, -0.14}, {0.018, -0.115}, {0.018, -0.05}, {0.038, -0.035},
+        {-0.075, -0.175}, {0.075, -0.175}, {0.075, -0.14}, {0.018, -0.115}, {0.018, -0.05}, {0.038, -0.035},
         {0.038, 0.0}, {-0.038, 0.0}, {-0.038, -0.035}, {-0.018, -0.05}, {-0.018, -0.115}, {-0.075, -0.14}};
     double scale_h = cfg.rail_height / 0.17;
 
@@ -4642,11 +4839,11 @@ static void emit_track_piece(const WorldConfig &cfg, const Track &tr, const std:
                              MeshBuf &ballast, MeshBuf &sleepers, MeshBuf &rails) {
     const Vec3 up{0, 1, 0};
     const double hb = cfg.ballast_bottom_half, ht = cfg.ballast_top_half;
-    const double top_drop = 0.24;
+    const double top_drop = 0.25;
     const double g = cfg.gauge;
     const double rh = cfg.rail_height;
     static const double prof[12][2] = {
-        {-0.075, -0.17}, {0.075, -0.17}, {0.075, -0.14}, {0.018, -0.115}, {0.018, -0.05}, {0.038, -0.035},
+        {-0.075, -0.175}, {0.075, -0.175}, {0.075, -0.14}, {0.018, -0.115}, {0.018, -0.05}, {0.038, -0.035},
         {0.038, 0.0}, {-0.038, 0.0}, {-0.038, -0.035}, {-0.018, -0.05}, {-0.018, -0.115}, {-0.075, -0.14}};
     const double scale_h = cfg.rail_height / 0.17;
     const double eps = 0.006 * (ti % 5);  // per-track ballast lift (same as build_track)

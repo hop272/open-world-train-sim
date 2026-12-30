@@ -78,6 +78,13 @@ var _held_keys := {}
 var _sim_accum := 0.0
 var _blocker_marks: Array = []
 var _blocker_age := 99.0
+# Lightly filtered camera height: route height changes are smooth, and these
+# two filters stop any remaining 1 m step or ground clamp from reaching the
+# camera in one frame.
+var _cam_target_init := false
+var _cam_eye_init := false
+var _cam_target_y := 0.0
+var _cam_eye_y := 0.0
 var _station_s: Array = []
 var _stations_loaded := false
 # Lineside data ahead of the train: stations and signals along this path.
@@ -199,7 +206,7 @@ func _process(delta: float) -> void:
 	_place()
 	if camera_mode == "free" and input_enabled:
 		_update_free_camera(minf(wall, 0.1))
-	_update_camera()
+	_update_camera(wall)
 	_push_ui()
 	_update_sound(minf(wall, 0.1))
 
@@ -267,6 +274,9 @@ func refresh_view() -> void:
 		return
 	_stream_update(true)
 	_place()
+	if camera_mode == "free":
+		_cam_target_init = false
+		_cam_eye_init = false
 	_update_camera()
 	_push_ui()
 	_update_sound(0.0)
@@ -535,6 +545,8 @@ func _set_camera(mode: String) -> void:
 		_snap_chase()
 	elif mode == "free":
 		_init_free_camera()
+	_cam_target_init = false
+	_cam_eye_init = false
 	camera_mode = mode
 	_cam_index = CAMERA_MODES.find(mode)
 	if _cam_index < 0:
@@ -552,6 +564,8 @@ func set_camera_mode(mode: String) -> void:
 		mode = "chase"
 	if mode == "free" and free_pos == null:
 		_init_free_camera()
+	_cam_target_init = false
+	_cam_eye_init = false
 	camera_mode = mode
 	_cam_index = CAMERA_MODES.find(mode)
 	if _cam_index < 0:
@@ -808,9 +822,33 @@ func _update_free_camera(dt: float) -> void:
 	_set_free_eye(eye)
 
 
-func _update_camera() -> void:
+# One-pole low-pass for the camera target height. A jump larger than 12 m
+# is a teleport and snaps at once; every normal frame follows smoothly.
+func _cam_filter_target(y: float, dt: float) -> float:
+	if not _cam_target_init or absf(y - _cam_target_y) > 12.0:
+		_cam_target_y = y
+		_cam_target_init = true
+		return y
+	var a: float = 1.0 - exp(-maxf(dt, 0.0) / 0.16)
+	_cam_target_y += (y - _cam_target_y) * a
+	return _cam_target_y
+
+# A second, shorter filter on the eye height removes any ground clamp or
+# blocker slide step between frames without changing the camera distance.
+func _cam_filter_eye(y: float, dt: float) -> float:
+	if not _cam_eye_init or absf(y - _cam_eye_y) > 6.0:
+		_cam_eye_y = y
+		_cam_eye_init = true
+		return y
+	var a: float = 1.0 - exp(-maxf(dt, 0.0) / 0.10)
+	_cam_eye_y += (y - _cam_eye_y) * a
+	return _cam_eye_y
+
+
+func _update_camera(dt: float = 0.016) -> void:
 	if cam != null and not cam.current:
 		cam.make_current()
+	var cam_dt: float = clampf(dt, 0.0, 0.1)
 	_blocker_age += 0.016
 	if _blocker_age > 1.0:
 		_blocker_refresh()
@@ -830,10 +868,12 @@ func _update_camera() -> void:
 		cam.near = 0.06
 	elif camera_mode == "chase":
 		var target: Vector3 = center + Vector3.UP * 2.2
+		target.y = _cam_filter_target(center.y + 2.2, cam_dt)
 		var cp: float = cos(chase_pitch)
 		var offset: Vector3 = (-forward * cos(chase_yaw) * cp + right * sin(chase_yaw) * cp + Vector3.UP * sin(chase_pitch)) * chase_distance
 		var eye: Vector3 = _clamp_eye_ground(target + offset)
 		eye = _clear_eye(eye, target)
+		eye.y = _cam_filter_eye(eye.y, cam_dt)
 		cam.global_position = eye
 		if eye.distance_squared_to(target) > 0.01:
 			cam.look_at(target, Vector3.UP)
@@ -841,13 +881,16 @@ func _update_camera() -> void:
 		cam.near = 0.1
 	elif camera_mode == "side":
 		var target: Vector3 = center + Vector3.UP * 2.2
+		target.y = _cam_filter_target(center.y + 2.2, cam_dt)
 		var eye: Vector3 = _clear_eye(center + right * 13.0 + forward * 2.0 + Vector3.UP * 3.8, target)
+		eye.y = _cam_filter_eye(eye.y, cam_dt)
 		cam.global_position = eye
 		cam.look_at(target, Vector3.UP)
 		cam.fov = 55.0
 		cam.near = 0.1
 	elif camera_mode == "overhead":
 		var target: Vector3 = center + forward * 2.0
+		target.y = _cam_filter_target(center.y, cam_dt)
 		var eye: Vector3 = _clear_eye(center - forward * 6.0 + Vector3.UP * 40.0, target)
 		cam.global_position = eye
 		cam.look_at(target, Vector3.UP)
@@ -864,6 +907,7 @@ func _update_camera() -> void:
 		var pos: Vector3 = smp["pos"]
 		var lateral: float = float(TRACKSIDE_LATERAL[clampi(_trackside_spot, 0, 2)])
 		var target: Vector3 = center + Vector3.UP * 2.2
+		target.y = _cam_filter_target(center.y + 2.2, cam_dt)
 		var eye: Vector3 = _clear_eye(pos - _right_at(float(smp["heading"])) * lateral + Vector3.UP * 5.2, target)
 		cam.global_position = eye
 		if eye.distance_squared_to(target) > 0.01:
