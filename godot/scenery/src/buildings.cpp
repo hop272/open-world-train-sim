@@ -391,47 +391,41 @@ void build_buildings(Ctx& c) {
       double ga = c.ground(a);
       double damp = 0.64 + 0.14 * hash01((long long)std::floor(a.x * 3.3), (long long)std::floor(e.y * 2.3), 334);
       Col foot = Col{wall_tint.r * (float)(damp * 0.96), wall_tint.g * (float)(damp * 1.03), wall_tint.b * (float)(damp * 0.86)};
-      Col upper = mul(wall_tint, 0.86);
       // Wall quad as two bands: damp foot (ground up to ground+plinth) and clean wall above.
       double y_foot = std::min(eaves, std::max(ga, base_y + 0.3) + plinth_h);
       double y0 = std::max(base_y, y_foot - plinth_h - 2.5);  // extends the foot down the buried skirt
       Vec3 Fa = W(a, y_foot), Fb = W(e, y_foot);
       Vec3 La = W(a, y0), Lb = W(e, y0);
-      // Godot front faces wind clockwise seen from outside, so the triangle
-      // order depends on the footprint orientation: check the cross product
-      // against the outward normal and swap when the wall faces inward.
+      // Godot front faces are the ones whose geometric normal points along the
+      // outward normal; the shader flips the vertex normal on back faces, so a
+      // wall wound the wrong way would be lit as if it faced inward.
       auto facing_out = [&](Vec3 p0, Vec3 p1, Vec3 p2) {
         Vec3 fn = face_normal(p0, p1, p2);
-        return fn.x * nrm.x + fn.y * nrm.y + fn.z * nrm.z < 0.0;
+        return fn.x * nrm.x + fn.y * nrm.y + fn.z * nrm.z > 0.0;
       };
-      // Upper band
-      {
-        std::uint32_t i0 = m.add_vertex(Fa, nrm, upper.r, upper.g, upper.b, wall_class);
-        std::uint32_t i1 = m.add_vertex(D, nrm, wall_tint.r, wall_tint.g, wall_tint.b, wall_class);
-        std::uint32_t i2 = m.add_vertex(C2, nrm, wall_tint.r, wall_tint.g, wall_tint.b, wall_class);
-        std::uint32_t i3 = m.add_vertex(Fb, nrm, upper.r, upper.g, upper.b, wall_class);
-        if (facing_out(Fa, D, C2)) {
+      auto wall_quad = [&](Vec3 a0, Vec3 a1, Vec3 b0, Vec3 b1, Col ca, Col cb) {
+        std::uint32_t i0 = m.add_vertex(a0, nrm, ca.r, ca.g, ca.b, wall_class);
+        std::uint32_t i1 = m.add_vertex(b0, nrm, cb.r, cb.g, cb.b, wall_class);
+        std::uint32_t i2 = m.add_vertex(b1, nrm, cb.r, cb.g, cb.b, wall_class);
+        std::uint32_t i3 = m.add_vertex(a1, nrm, ca.r, ca.g, ca.b, wall_class);
+        if (facing_out(a0, b0, b1)) {
           m.add_tri(i0, i1, i2);
           m.add_tri(i0, i2, i3);
         } else {
           m.add_tri(i0, i2, i1);
           m.add_tri(i0, i3, i2);
         }
-      }
-      // Foot band
-      {
-        std::uint32_t i0 = m.add_vertex(La, nrm, foot.r, foot.g, foot.b, wall_class);
-        std::uint32_t i1 = m.add_vertex(Fa, nrm, foot.r, foot.g, foot.b, wall_class);
-        std::uint32_t i2 = m.add_vertex(Fb, nrm, foot.r, foot.g, foot.b, wall_class);
-        std::uint32_t i3 = m.add_vertex(Lb, nrm, foot.r, foot.g, foot.b, wall_class);
-        if (facing_out(La, Fa, Fb)) {
-          m.add_tri(i0, i1, i2);
-          m.add_tri(i0, i2, i3);
-        } else {
-          m.add_tri(i0, i2, i1);
-          m.add_tri(i0, i3, i2);
-        }
-      }
+      };
+      // Damp foot fades into the clean wall over a short blend band, so no
+      // hard colour seam runs across the flat wall (the Rust build used one
+      // quad with a foot-to-wall vertex colour gradient).
+      const double blend_h = 0.35;
+      const double y_mid = std::min(eaves, y_foot + blend_h);
+      Vec3 Ma = W(a, y_mid), Mb = W(e, y_mid);
+      Col clean = mul(wall_tint, 0.90);
+      wall_quad(La, Lb, Fa, Fb, foot, foot);   // foot up to y_foot (constant)
+      wall_quad(Fa, Fb, Ma, Mb, foot, clean);  // smooth foot -> clean blend
+      wall_quad(Ma, Mb, D, C2, clean, wall_tint);  // clean wall to eaves
       // Ambient occlusion down both corners of the wall (two soft dark bands
       // on each side, kept just outside the wall plane).
       for (int cs = 0; cs < 2; ++cs) {
@@ -618,7 +612,7 @@ void build_buildings(Ctx& c) {
     if (shape == "gambrel" || shape == "mansard") shape = "gabled";
     if (shape != "hipped" && shape != "pyramidal" && shape != "half-hipped" && shape != "skillion") shape = "gabled";
     Col roof_c = roof_tint;
-    Col gable_c = mul(wall_tint, 0.92);
+    Col gable_c = wall_tint;
     auto qr = [&](Vec3 a, Vec3 b, Vec3 c, Vec3 d, Col cc) { quad2a(m, a, b, c, d, cc, roof_class); };
     auto qg = [&](Vec3 a, Vec3 b, Vec3 c, Col cc) { quad2a(m, a, b, c, c, cc, wall_class); quad2a(m, c, b, a, a, cc, wall_class); };
     auto qgd = [&](Vec3 a, Vec3 b, Vec3 c, Vec3 d, Col cc) { quad2a(m, a, b, c, d, cc, wall_class); quad2a(m, d, c, b, a, cc, wall_class); };
