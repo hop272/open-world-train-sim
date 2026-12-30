@@ -2,6 +2,7 @@ shader_type spatial;
 render_mode diffuse_burley, specular_schlick_ggx;
 // World-space triplanar PBR surface for lineside and scenery meshes (no UVs).
 // Albedo texture is a modulation map; the mesh vertex colour gives the base hue.
+// Adds parallax depth from the height channel and optional emissive signal lenses.
 global uniform float refl_plane_y;
 
 uniform sampler2D albedo_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
@@ -25,6 +26,9 @@ uniform float snow = 0.0;
 uniform float puddle_amount = 0.0;
 uniform float refl_strength = 0.0;
 uniform float refl_gain = 1.2;
+uniform float parallax_depth = 0.016;
+uniform float surface_detail = 1.0;
+uniform float emissive_lights = 0.0;
 uniform vec3 tint : source_color = vec3(1.0, 1.0, 1.0);
 uniform bool use_vertex_color = true;
 uniform bool roof_mode = false;
@@ -63,6 +67,11 @@ vec3 tri_world_normal(vec3 n, vec3 tX, vec3 tY, vec3 tZ, vec3 bw) {
 	return normalize(bw.x * nx + bw.y * ny + bw.z * nz);
 }
 
+float tri_height(sampler2D rg, vec3 p, vec3 bw, float sc) {
+	float h = bw.x * texture(rg, tri_uv(p, 0, sc)).b + bw.y * texture(rg, tri_uv(p, 1, sc)).b + bw.z * texture(rg, tri_uv(p, 2, sc)).b;
+	return h;
+}
+
 void sample_tri(sampler2D a, sampler2D nm, sampler2D rg, vec3 p, vec3 bw, float sc, float ns,
 		out vec3 alb, out vec3 rgh, out vec3 tX, out vec3 tY, out vec3 tZ) {
 	vec2 uX = tri_uv(p, 0, sc);
@@ -83,15 +92,28 @@ void fragment() {
 	bool roof = roof_mode && n.y > 0.55;
 	vec3 bw = pow(abs(n), vec3(5.0));
 	bw /= max(bw.x + bw.y + bw.z, 0.0001);
+	vec3 view_w = normalize(CAMERA_POSITION_WORLD - wpos);
+	vec3 p = wpos;
+	if (surface_detail > 0.5 && parallax_depth > 0.0) {
+		float sc0 = roof ? roof_scale : tex_scale;
+		float h0;
+		if (roof) {
+			h0 = tri_height(roof_rough_tex, wpos, bw, sc0);
+		} else {
+			h0 = tri_height(rough_tex, wpos, bw, sc0);
+		}
+		// Back the sample point along the view ray, scaled in texture tile space.
+		p = wpos - view_w * ((h0 - 0.5) * parallax_depth * 2.0);
+	}
 	vec3 alb;
 	vec3 rgh;
 	vec3 tX;
 	vec3 tY;
 	vec3 tZ;
 	if (roof) {
-		sample_tri(roof_albedo_tex, roof_normal_tex, roof_rough_tex, wpos, bw, roof_scale, normal_strength, alb, rgh, tX, tY, tZ);
+		sample_tri(roof_albedo_tex, roof_normal_tex, roof_rough_tex, p, bw, roof_scale, normal_strength, alb, rgh, tX, tY, tZ);
 	} else {
-		sample_tri(albedo_tex, normal_tex, rough_tex, wpos, bw, tex_scale, normal_strength, alb, rgh, tX, tY, tZ);
+		sample_tri(albedo_tex, normal_tex, rough_tex, p, bw, tex_scale, normal_strength, alb, rgh, tX, tY, tZ);
 	}
 	vec3 wn = tri_world_normal(n, tX, tY, tZ, bw);
 	NORMAL = normalize((VIEW_MATRIX * vec4(wn, 0.0)).xyz);
@@ -102,11 +124,11 @@ void fragment() {
 	// Wetness: darker, glossier, and puddles on flat faces with the planar reflection.
 	float wet = clamp(wetness + (roof ? 0.35 : 0.0), 0.0, 1.0);
 	float pud = puddle_amount * smoothstep(0.50, 0.30, rgh.b) * smoothstep(0.86, 0.98, n.y);
-	base *= mix(1.0, 0.60, wet * 0.8 + pud * 0.4);
+	base *= mix(1.0, 0.62, wet * 0.8 + pud * 0.4);
 	float snoww = snow * smoothstep(0.20, 0.80, n.y) * (roof ? 1.0 : 0.82);
 	base = mix(base, vec3(0.80, 0.84, 0.90), snoww);
 	rough = mix(rough, 0.78, snoww);
-	rough = mix(rough, 0.12, wet * 0.45);
+	rough = mix(rough, 0.14, wet * 0.45);
 	rough = mix(rough, 0.03, pud);
 	vec3 col = base;
 	if (pud > 0.001 && refl_strength > 0.001 && CAMERA_POSITION_WORLD.y > refl_plane_y) {
@@ -128,4 +150,12 @@ void fragment() {
 	SPECULAR = specular;
 	AO = ao;
 	AO_LIGHT_AFFECT = 0.15;
+	// Saturated bright lens colours (signals, lamps) glow; brick and timber stay dark.
+	if (emissive_lights > 0.0) {
+		float mx = max(vcol.r, max(vcol.g, vcol.b));
+		float mn = min(vcol.r, min(vcol.g, vcol.b));
+		float sat = mx - mn;
+		float lit = clamp((sat - 0.35) * 2.4, 0.0, 1.0) * smoothstep(0.55, 0.92, mx);
+		EMISSION = base * lit * emissive_lights;
+	}
 }

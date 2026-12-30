@@ -11,8 +11,11 @@ uniform sampler2D rust_albedo : source_color, filter_linear_mipmap_anisotropic, 
 uniform sampler2D rust_normal : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D rust_rough : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform float wetness = 0.0;
+uniform float snow = 0.0;
 uniform float head_rough_min = 0.05;
 uniform float head_rough_max = 0.26;
+uniform float wet_head_rough = 0.018;
+uniform float wet_web_rough = 0.35;
 
 varying vec3 wpos;
 varying vec3 wnrm;
@@ -40,10 +43,12 @@ void fragment() {
 	vec3 wn = normalize(n + (t * nm.x + b * nm.y) * 0.55);
 	NORMAL = normalize((VIEW_MATRIX * vec4(wn, 0.0)).xyz);
 	float hr = clamp(mix(head_rough_max, head_rough_min, sr.r), head_rough_min, head_rough_max);
-	hr = mix(hr, 0.035, wetness * 0.85);
+	hr = mix(hr, wet_head_rough, wetness * 0.92);
 	float rr2 = clamp(rr.r, 0.45, 1.0);
+	rr2 = mix(rr2, wet_web_rough, wetness * 0.55);
 	vec3 alb = mix(ra * vec3(0.85, 0.72, 0.62), sa, head);
-	alb *= mix(1.0, 0.78, wetness * head);
+	alb *= mix(1.0, 0.72, wetness * head);
+	alb = mix(alb, vec3(0.80, 0.84, 0.90), snow * head * 0.65);
 	if (CAMERA_POSITION_WORLD.y < refl_plane_y && wpos.y < refl_plane_y) {
 		discard;
 	}

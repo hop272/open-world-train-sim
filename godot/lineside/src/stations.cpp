@@ -512,6 +512,53 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
                                                at_pt(sA, l1, tA + 0.008),
                                                at_pt(sB, l1, tB + 0.008),
                                                at_pt(sB, l0, tB + 0.008), 0.98f, 0.98f, 0.95f);
+        // Concrete coping / edging strip, chamfered nosing and a darker top seam.
+        double c1 = e + 0.34;
+        scene.platform_mesh.add_quad_double(at_pt(sA, e, tA + 0.014), at_pt(sA, c1, tA + 0.014),
+                                            at_pt(sB, c1, tB + 0.014), at_pt(sB, e, tB + 0.014),
+                                            0.72f, 0.71f, 0.68f);
+        scene.platform_mesh.add_quad_double(at_pt(sA, e - 0.025, tA - 0.045), at_pt(sB, e - 0.025, tB - 0.045),
+                                            at_pt(sB, e - 0.025, tB + 0.010), at_pt(sA, e - 0.025, tA + 0.010),
+                                            0.62f, 0.61f, 0.58f);
+        // Yellow tactile strip with raised ribs.
+        double ta0 = e + 0.46, ta1 = e + 0.84;
+        scene.platform_mesh.add_quad_double(at_pt(sA, ta0, tA + 0.018), at_pt(sA, ta1, tA + 0.018),
+                                            at_pt(sB, ta1, tB + 0.018), at_pt(sB, ta0, tB + 0.018),
+                                            0.83f, 0.66f, 0.12f);
+        for (int rb = 0; rb < 4; ++rb) {
+            double fr = 0.12 + 0.25 * (double)rb;
+            double ysA = tA + (tB - tA) * fr;
+            double ysB = ysA + (tB - tA) * 0.05;
+            double rsA = sA + (sB - sA) * fr, rsB = sA + (sB - sA) * (fr + 0.05);
+            scene.platform_mesh.add_quad_double(at_pt(rsA, ta0 + 0.035, ysA + 0.030), at_pt(rsA, ta1 - 0.035, ysA + 0.030),
+                                                at_pt(rsB, ta1 - 0.035, ysB + 0.030), at_pt(rsB, ta0 + 0.035, ysB + 0.030),
+                                                0.95f, 0.80f, 0.23f);
+        }
+        // Ambient occlusion in the crease under the platform edge and at its foot.
+        scene.platform_mesh.add_quad_double(at_pt(sA, e - 0.004, tA - 0.22), at_pt(sB, e - 0.004, tB - 0.22),
+                                            at_pt(sB, e - 0.004, tB + 0.004), at_pt(sA, e - 0.004, tA + 0.004),
+                                            0.24f, 0.23f, 0.22f);
+        scene.platform_mesh.add_quad_double(at_pt(sA, e - 0.004, tA - 0.48), at_pt(sB, e - 0.004, tB - 0.48),
+                                            at_pt(sB, e - 0.004, tB - 0.22), at_pt(sA, e - 0.004, tA - 0.22),
+                                            0.36f, 0.35f, 0.33f);
+        scene.platform_mesh.add_quad_double(at_pt(sA, e - 0.004, baseA), at_pt(sB, e - 0.004, baseB),
+                                            at_pt(sB, e - 0.004, baseB + 0.18), at_pt(sA, e - 0.004, baseA + 0.18),
+                                            0.24f, 0.23f, 0.22f);
+        // Concrete cable trough along the back of the platform, in 1.5 m lids.
+        if (w >= 1.6) {
+            double tr0 = o - 0.50, tr1 = o - 0.18, th = 0.16;
+            scene.platform_mesh.add_quad_double(at_pt(sA, tr0, tA + th), at_pt(sA, tr1, tA + th),
+                                                at_pt(sB, tr1, tB + th), at_pt(sB, tr0, tB + th),
+                                                0.42f, 0.41f, 0.39f);
+            scene.platform_mesh.add_quad_double(at_pt(sA, tr0, tA), at_pt(sB, tr0, tB),
+                                                at_pt(sB, tr0, tB + th), at_pt(sA, tr0, tA + th),
+                                                0.34f, 0.34f, 0.32f);
+            scene.platform_mesh.add_quad_double(at_pt(sA + 0.04 * (sB - sA), tr0, tA + th + 0.004),
+                                                at_pt(sA + 0.08 * (sB - sA), tr0, tA + th + 0.004),
+                                                at_pt(sA + 0.08 * (sB - sA), tr1, tA + th + 0.004),
+                                                at_pt(sA + 0.04 * (sB - sA), tr1, tA + th + 0.004),
+                                                0.16f, 0.16f, 0.15f);
+        }
       }
       // End caps.
       for (double se : {p.s0, p.s1}) {
@@ -521,6 +568,53 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
         scene.platform_mesh.add_quad_double(at_pt(se, p.edge_m, base), at_pt(se, p.edge_m + w, base),
                                             at_pt(se, p.edge_m + w, t), at_pt(se, p.edge_m, t),
                                             0.47f, 0.46f, 0.44f);
+      }
+      // Station furniture: benches, bins and lamp posts on long platforms.
+      double plen = p.s1 - p.s0;
+      if (plen >= 18.0 && w >= 1.8) {
+        Vec3 UP{0, 1, 0};
+        double e = p.edge_m, o = p.edge_m + w;
+        double tr_front = o - 0.50;
+        double boff = e + std::min(w - 1.05, std::max(0.95, w * 0.56));
+        if (boff + 0.34 > tr_front - 0.35) boff = e + 0.90;
+        int bi = 0;
+        for (double bs = p.s0 + 8.0; bs < p.s1 - 6.0; bs += 26.0, ++bi) {
+          double tx = 0, ty = 0;
+          LocalPoint cp = line.at(bs, &tx, &ty);
+          L2 td{tx, ty};
+          L2 nrm = left_normal(td);
+          double ty0 = line.rail_top_at_s(bs) + opt.platform_height_m;
+          auto at2 = [&](double along, double off) {
+            L2 q = L2{cp.x, cp.north} + td * along + nrm * (p.side * off);
+            return world(q, ty0);
+          };
+          auto wbox = [&](double along, double off, double y, double ha, double ho, double hy, double cr, double cg, double cb) {
+            Vec3 u = world_vec(td.x, td.n), v = world_vec(nrm.x, nrm.n);
+            Vec3 q = at2(along, off);
+            q.y = y;
+            scene.platform_mesh.add_box(q, u, v, UP, ha, ho, hy, cr, cg, cb);
+          };
+          // Bench: three timber seat slats, two back slats, dark cast legs.
+          for (int sl = -1; sl <= 1; ++sl)
+            wbox(0.0, boff + (double)sl * 0.16, ty0 + 0.45, 0.85, 0.055, 0.030, 0.46, 0.33, 0.21);
+          wbox(0.0, boff + 0.24, ty0 + 0.68, 0.85, 0.030, 0.065, 0.44, 0.31, 0.20);
+          wbox(0.0, boff + 0.24, ty0 + 0.84, 0.85, 0.030, 0.065, 0.44, 0.31, 0.20);
+          for (double ls : {-0.66, 0.66})
+            wbox(ls, boff + 0.02, ty0 + 0.23, 0.045, 0.22, 0.23, 0.15, 0.17, 0.18);
+          // Litter bin a little way along the platform.
+          wbox(1.85, boff + 0.24, ty0 + 0.43, 0.21, 0.21, 0.43, 0.16, 0.27, 0.20);
+          wbox(1.85, boff + 0.24, ty0 + 0.64, 0.218, 0.218, 0.030, 0.09, 0.10, 0.10);
+          wbox(1.85, boff + 0.24, ty0 + 0.88, 0.24, 0.24, 0.035, 0.12, 0.22, 0.16);
+          // Lamp post every second bay, at the back of the platform.
+          if ((bi % 2) == 0 && w >= 2.0) {
+            double loff = o - 0.68;
+            wbox(0.0, loff, ty0 + 0.16, 0.150, 0.150, 0.16, 0.20, 0.21, 0.22);
+            wbox(0.0, loff, ty0 + 2.35, 0.070, 0.070, 2.12, 0.22, 0.24, 0.26);
+            wbox(0.0, loff, ty0 + 4.52, 0.095, 0.095, 0.10, 0.16, 0.18, 0.20);
+            wbox(0.0, loff, ty0 + 4.70, 0.170, 0.170, 0.095, 0.20, 0.22, 0.24);
+            wbox(0.0, loff, ty0 + 4.60, 0.135, 0.135, 0.055, 0.96, 0.88, 0.66);
+          }
+        }
       }
       p.top_y_min = top_min;
       p.top_y_max = top_max;

@@ -17,10 +17,17 @@ const BALLAST_SHADER := "res://core/shaders/ballast.gdshader"
 const RAIL_SHADER := "res://core/shaders/rail.gdshader"
 const FOLIAGE_SHADER := "res://core/shaders/foliage.gdshader"
 const WATER_SHADER := "res://core/shaders/water.gdshader"
+const SLEEPER_SHADER := "res://core/shaders/sleeper.gdshader"
+const TRAIN_SHADER := "res://core/shaders/train_surface.gdshader"
 
 const TEX_SIZE := 128
+const TEX_CHANNELS := 3
+const MAPS_PER_MATERIAL := 3
 
 static var _maps_cache := {}
+static var _mats_registry: Array = []
+static var _detail_on := true
+static var _train_mats_cache := {}
 static var _white: ImageTexture
 static var _hdri_cache := {}
 static var _grade_tex: ImageTexture
@@ -36,37 +43,75 @@ static func _specs() -> Dictionary:
 	return {
 		# name: lo / hi albedo (sRGB), rlo / rhi roughness, nrm normal strength,
 		# ao cavity amount, rmode "inv" or "h", pattern, layers [seed, freq, kind, oct, weight, invert]
-		"ballast": {"lo": Color(0.15, 0.14, 0.125), "hi": Color(0.62, 0.58, 0.52), "rlo": 0.78, "rhi": 0.97, "nrm": 4.6, "ao": 0.55, "rmode": "inv", "pattern": "",
+		"ballast": {"lo": Color(0.15, 0.14, 0.125), "hi": Color(0.62, 0.58, 0.52), "rlo": 0.78, "rhi": 0.97, "nrm": 4.6, "ao": 0.55, "rmode": "inv", "pattern": "", "depth_mm": 30.0,
 			"layers": [[101, 0.095, "cell", 1, 0.60, true], [102, 0.16, "simplex", 4, 0.28, false], [103, 0.05, "simplex", 3, 0.12, false]]},
-		"sleeper": {"lo": Color(0.075, 0.065, 0.055), "hi": Color(0.25, 0.225, 0.195), "rlo": 0.72, "rhi": 0.95, "nrm": 3.2, "ao": 0.55, "rmode": "inv", "pattern": "wood",
+		"sleeper": {"lo": Color(0.075, 0.065, 0.055), "hi": Color(0.25, 0.225, 0.195), "rlo": 0.72, "rhi": 0.95, "nrm": 3.2, "ao": 0.55, "rmode": "inv", "pattern": "wood", "depth_mm": 12.0,
 			"layers": [[111, 0.12, "simplex", 4, 0.6, false], [112, 0.30, "simplex", 3, 0.4, false]]},
-		"steel": {"lo": Color(0.44, 0.45, 0.47), "hi": Color(0.86, 0.88, 0.90), "rlo": 0.06, "rhi": 0.30, "nrm": 1.4, "ao": 0.15, "rmode": "inv", "pattern": "",
+		"sleeper_concrete": {"lo": Color(0.25, 0.25, 0.24), "hi": Color(0.58, 0.57, 0.54), "rlo": 0.76, "rhi": 0.97, "nrm": 2.6, "ao": 0.5, "rmode": "inv", "pattern": "", "depth_mm": 8.0,
+			"layers": [[231, 0.20, "cell", 1, 0.35, true], [232, 0.42, "simplex", 4, 0.45, false], [233, 0.09, "simplex", 3, 0.20, false]]},
+		"train_paint": {"lo": Color(0.86, 0.86, 0.86), "hi": Color(1.0, 1.0, 1.0), "rlo": 0.20, "rhi": 0.38, "nrm": 0.35, "ao": 0.08, "rmode": "h", "pattern": "", "depth_mm": 0.0,
+			"layers": [[241, 0.10, "cell", 1, 0.35, true], [242, 0.34, "simplex", 3, 0.65, false]]},
+		"train_glass": {"lo": Color(0.80, 0.82, 0.84), "hi": Color(1.0, 1.0, 1.0), "rlo": 0.03, "rhi": 0.11, "nrm": 0.45, "ao": 0.05, "rmode": "inv", "pattern": "", "depth_mm": 0.0,
+			"layers": [[251, 0.22, "simplex", 3, 0.6, false], [252, 0.55, "simplex", 2, 0.4, false]]},
+		"steel": {"lo": Color(0.44, 0.45, 0.47), "hi": Color(0.86, 0.88, 0.90), "rlo": 0.06, "rhi": 0.30, "nrm": 1.4, "ao": 0.15, "rmode": "inv", "pattern": "", "depth_mm": 6.0,
 			"layers": [[121, 0.22, "simplex", 3, 0.6, false], [122, 0.06, "simplex", 2, 0.4, false]]},
-		"rust": {"lo": Color(0.12, 0.085, 0.06), "hi": Color(0.36, 0.25, 0.165), "rlo": 0.55, "rhi": 0.94, "nrm": 3.6, "ao": 0.5, "rmode": "inv", "pattern": "",
+		"rust": {"lo": Color(0.12, 0.085, 0.06), "hi": Color(0.36, 0.25, 0.165), "rlo": 0.55, "rhi": 0.94, "nrm": 3.6, "ao": 0.5, "rmode": "inv", "pattern": "", "depth_mm": 10.0,
 			"layers": [[131, 0.09, "simplex", 5, 0.55, false], [132, 0.24, "cell", 1, 0.25, true], [133, 0.2, "simplex", 3, 0.2, false]]},
-		"concrete": {"lo": Color(0.74, 0.74, 0.72), "hi": Color(0.97, 0.96, 0.93), "rlo": 0.62, "rhi": 0.92, "nrm": 1.0, "ao": 0.22, "rmode": "inv", "pattern": "joint",
+		"concrete": {"lo": Color(0.74, 0.74, 0.72), "hi": Color(0.97, 0.96, 0.93), "rlo": 0.62, "rhi": 0.92, "nrm": 1.0, "ao": 0.22, "rmode": "inv", "pattern": "joint", "depth_mm": 14.0,
 			"layers": [[141, 0.14, "simplex", 4, 0.6, false], [142, 0.35, "simplex", 3, 0.4, false]]},
-		"wall": {"lo": Color(0.56, 0.54, 0.51), "hi": Color(1.0, 0.98, 0.95), "rlo": 0.68, "rhi": 0.94, "nrm": 2.6, "ao": 0.45, "rmode": "inv", "pattern": "brick",
+		"wall": {"lo": Color(0.56, 0.54, 0.51), "hi": Color(1.0, 0.98, 0.95), "rlo": 0.68, "rhi": 0.94, "nrm": 2.6, "ao": 0.45, "rmode": "inv", "pattern": "brick", "depth_mm": 18.0,
 			"layers": [[151, 0.15, "simplex", 4, 0.55, false], [152, 0.4, "simplex", 3, 0.45, false]]},
-		"roof": {"lo": Color(0.55, 0.55, 0.57), "hi": Color(1.0, 1.0, 1.0), "rlo": 0.28, "rhi": 0.86, "nrm": 2.8, "ao": 0.45, "rmode": "h", "pattern": "tile",
+		"roof": {"lo": Color(0.55, 0.55, 0.57), "hi": Color(1.0, 1.0, 1.0), "rlo": 0.28, "rhi": 0.86, "nrm": 2.8, "ao": 0.45, "rmode": "h", "pattern": "tile", "depth_mm": 12.0,
 			"layers": [[161, 0.16, "simplex", 4, 0.6, false], [162, 0.42, "simplex", 3, 0.4, false]]},
-		"asphalt": {"lo": Color(0.52, 0.52, 0.54), "hi": Color(0.98, 0.97, 0.96), "rlo": 0.66, "rhi": 0.94, "nrm": 2.8, "ao": 0.35, "rmode": "inv", "pattern": "",
+		"asphalt": {"lo": Color(0.52, 0.52, 0.54), "hi": Color(0.98, 0.97, 0.96), "rlo": 0.66, "rhi": 0.94, "nrm": 2.8, "ao": 0.35, "rmode": "inv", "pattern": "", "depth_mm": 12.0,
 			"layers": [[171, 0.10, "cell", 1, 0.40, true], [172, 0.2, "simplex", 4, 0.38, false], [173, 0.05, "simplex", 3, 0.22, false]]},
-		"grass": {"lo": Color(0.09, 0.105, 0.067), "hi": Color(0.295, 0.305, 0.205), "rlo": 0.84, "rhi": 0.97, "nrm": 3.0, "ao": 0.5, "rmode": "inv", "pattern": "",
+		"grass": {"lo": Color(0.09, 0.105, 0.067), "hi": Color(0.295, 0.305, 0.205), "rlo": 0.84, "rhi": 0.97, "nrm": 3.0, "ao": 0.5, "rmode": "inv", "pattern": "", "depth_mm": 8.0,
 			"layers": [[181, 0.16, "simplex", 4, 0.5, false], [182, 0.5, "simplex", 2, 0.3, false], [183, 0.045, "simplex", 3, 0.2, false]]},
-		"meadow": {"lo": Color(0.11, 0.15, 0.055), "hi": Color(0.36, 0.41, 0.17), "rlo": 0.86, "rhi": 0.97, "nrm": 2.6, "ao": 0.48, "rmode": "inv", "pattern": "",
+		"meadow": {"lo": Color(0.11, 0.15, 0.055), "hi": Color(0.36, 0.41, 0.17), "rlo": 0.86, "rhi": 0.97, "nrm": 2.6, "ao": 0.48, "rmode": "inv", "pattern": "", "depth_mm": 8.0,
 			"layers": [[185, 0.18, "simplex", 4, 0.5, false], [186, 0.42, "simplex", 2, 0.32, false], [187, 0.06, "cell", 1, 0.2, true]]},
-		"gravel": {"lo": Color(0.34, 0.32, 0.28), "hi": Color(0.68, 0.64, 0.56), "rlo": 0.80, "rhi": 0.96, "nrm": 3.4, "ao": 0.5, "rmode": "inv", "pattern": "cell",
+		"gravel": {"lo": Color(0.34, 0.32, 0.28), "hi": Color(0.68, 0.64, 0.56), "rlo": 0.80, "rhi": 0.96, "nrm": 3.4, "ao": 0.5, "rmode": "inv", "pattern": "cell", "depth_mm": 16.0,
 			"layers": [[205, 0.14, "cell", 1, 0.55, true], [206, 0.30, "simplex", 3, 0.4, false], [207, 0.04, "simplex", 4, 0.2, false]]},
-		"rock": {"lo": Color(0.18, 0.18, 0.175), "hi": Color(0.60, 0.59, 0.56), "rlo": 0.72, "rhi": 0.95, "nrm": 4.2, "ao": 0.55, "rmode": "inv", "pattern": "strata",
+		"rock": {"lo": Color(0.18, 0.18, 0.175), "hi": Color(0.60, 0.59, 0.56), "rlo": 0.72, "rhi": 0.95, "nrm": 4.2, "ao": 0.55, "rmode": "inv", "pattern": "strata", "depth_mm": 24.0,
 			"layers": [[191, 0.10, "simplex", 4, 0.55, false], [192, 0.26, "cell", 1, 0.25, true], [193, 0.05, "simplex", 3, 0.20, false]]},
-		"soil": {"lo": Color(0.16, 0.12, 0.08), "hi": Color(0.52, 0.42, 0.29), "rlo": 0.86, "rhi": 0.98, "nrm": 2.6, "ao": 0.45, "rmode": "inv", "pattern": "",
+		"soil": {"lo": Color(0.16, 0.12, 0.08), "hi": Color(0.52, 0.42, 0.29), "rlo": 0.86, "rhi": 0.98, "nrm": 2.6, "ao": 0.45, "rmode": "inv", "pattern": "", "depth_mm": 10.0,
 			"layers": [[201, 0.14, "simplex", 4, 0.55, false], [202, 0.32, "simplex", 3, 0.45, false]]},
-		"leaf": {"lo": Color(0.17, 0.25, 0.12), "hi": Color(0.50, 0.62, 0.32), "rlo": 0.62, "rhi": 0.92, "nrm": 3.0, "ao": 0.45, "rmode": "inv", "pattern": "",
+		"leaf": {"lo": Color(0.17, 0.25, 0.12), "hi": Color(0.50, 0.62, 0.32), "rlo": 0.62, "rhi": 0.92, "nrm": 3.0, "ao": 0.45, "rmode": "inv", "pattern": "", "depth_mm": 4.0,
 			"layers": [[211, 0.16, "cell", 1, 0.5, true], [212, 0.3, "simplex", 4, 0.35, false], [213, 0.07, "simplex", 3, 0.15, false]]},
-		"ripple": {"lo": Color(0.1, 0.1, 0.1), "hi": Color(0.9, 0.9, 0.9), "rlo": 0.04, "rhi": 0.30, "nrm": 0.65, "ao": 0.1, "rmode": "inv", "pattern": "",
+		"ripple": {"lo": Color(0.1, 0.1, 0.1), "hi": Color(0.9, 0.9, 0.9), "rlo": 0.04, "rhi": 0.30, "nrm": 0.65, "ao": 0.1, "rmode": "inv", "pattern": "", "depth_mm": 0.0,
 			"layers": [[221, 0.055, "simplex", 4, 0.6, false], [222, 0.13, "simplex", 3, 0.4, false]]},
 	}
+
+
+static func detail_on() -> bool:
+	return _detail_on and OS.get_environment("OW_SURF_LITE") != "1"
+
+
+static func set_surface_detail(on: bool) -> void:
+	_detail_on = on
+	var v: float = 1.0 if detail_on() else 0.0
+	for m in _mats_registry:
+		if is_instance_valid(m):
+			(m as ShaderMaterial).set_shader_parameter("surface_detail", v)
+
+
+static func texture_report() -> Dictionary:
+	var sp: Dictionary = _specs()
+	var n: int = sp.size()
+	var one: int = TEX_SIZE * TEX_SIZE * TEX_CHANNELS
+	var total: int = n * MAPS_PER_MATERIAL * one
+	return {"size": TEX_SIZE, "maps_per_material": MAPS_PER_MATERIAL, "channels": TEX_CHANNELS,
+		"materials": n, "single_map_bytes": one, "atlas_bytes": total, "tools": sp}
+
+
+static func material_report() -> Array:
+	var out: Array = []
+	var sp: Dictionary = _specs()
+	for key in sp.keys():
+		var s: Dictionary = sp[key]
+		out.append({"name": str(key), "rough_min": float(s["rlo"]), "rough_max": float(s["rhi"]),
+			"normal_strength": float(s["nrm"]), "ao": float(s["ao"]), "depth_mm": float(s.get("depth_mm", 0.0)),
+			"texture": "%dx%d x3" % [TEX_SIZE, TEX_SIZE], "format": "albedo RGB + normal RGB + rough/AO/height RGB"})
+	return out
 
 
 static func white_tex() -> ImageTexture:
@@ -222,6 +267,9 @@ static func _gen_maps(key: String, sp: Dictionary) -> Dictionary:
 static func _surf(mp: Dictionary, opts: Dictionary = {}) -> ShaderMaterial:
 	var sm := ShaderMaterial.new()
 	sm.shader = load(SURFACE_SHADER)
+	sm.set_shader_parameter("surface_detail", detail_on())
+	sm.set_shader_parameter("parallax_depth", float(opts.get("parallax_depth", 0.014)))
+	_mats_registry.append(sm)
 	sm.set_shader_parameter("albedo_tex", mp["alb"])
 	sm.set_shader_parameter("normal_tex", mp["nrm"])
 	sm.set_shader_parameter("rough_tex", mp["rgh"])
@@ -247,6 +295,7 @@ static func dress_world(w) -> Dictionary:
 		return {}
 	if OS.get_environment("OW_LOOK_NOMATS") == "1":
 		return {}
+	_mats_registry.clear()
 	var mp: Dictionary = _maps()
 	var out := {"refl": [], "wet": [], "foliage": [], "water": null, "ground": null, "shadowless": []}
 
@@ -260,7 +309,10 @@ static func dress_world(w) -> Dictionary:
 	gm.set_shader_parameter("refl_matrix", Projection.IDENTITY)
 	gm.set_shader_parameter("refl_strength", 0.0)
 	gm.set_shader_parameter("refl_gain", 1.25)
+	gm.set_shader_parameter("parallax_depth", 0.020)
+	gm.set_shader_parameter("surface_detail", detail_on())
 	gm.set_shader_parameter("tint", Color(0.97, 1.0, 0.93))
+	_mats_registry.append(gm)
 	w.set_material("ground", gm)
 	out["ground"] = gm
 	out["refl"].append({"mat": gm, "kind": "ground"})
@@ -274,6 +326,12 @@ static func dress_world(w) -> Dictionary:
 	bm.set_shader_parameter("refl_tex", white_tex())
 	bm.set_shader_parameter("refl_matrix", Projection.IDENTITY)
 	bm.set_shader_parameter("normal_strength", 1.0)
+	bm.set_shader_parameter("parallax_depth", 0.030)
+	bm.set_shader_parameter("surface_detail", detail_on())
+	bm.set_shader_parameter("sleeper_spacing_m", 0.65)
+	bm.set_shader_parameter("sleeper_start_m", 0.30)
+	bm.set_shader_parameter("sleeper_ao_strength", 0.46)
+	_mats_registry.append(bm)
 	w.set_material("ballast", bm)
 	out["wet"].append({"mat": bm, "wet": 0.5})
 
@@ -294,14 +352,14 @@ static func dress_world(w) -> Dictionary:
 		"road": ["asphalt", {"tex_scale": 0.55, "use_vertex_color": true, "rough_scale": 0.95, "puddle_amount": 0.85, "normal_strength": 0.9, "specular": 0.32}],
 		"ramp": ["asphalt", {"tex_scale": 0.55, "use_vertex_color": true, "rough_scale": 0.95, "puddle_amount": 0.6, "normal_strength": 0.9, "specular": 0.32}],
 		"deck": ["asphalt", {"tex_scale": 0.5, "use_vertex_color": true, "puddle_amount": 0.5, "normal_strength": 0.9, "specular": 0.32}],
-		"platform": ["concrete", {"tex_scale": 0.42, "use_vertex_color": true, "rough_scale": 1.0, "puddle_amount": 0.55, "normal_strength": 0.8}],
-		"safety": ["concrete", {"tex_scale": 1.1, "use_vertex_color": true, "puddle_amount": 0.35, "normal_strength": 0.6}],
-		"board": ["concrete", {"tex_scale": 1.4, "use_vertex_color": true, "rough_scale": 0.7, "normal_strength": 0.4, "ao_strength": 0.4}],
-		"bridge": ["concrete", {"tex_scale": 0.45, "use_vertex_color": true, "normal_strength": 0.9}],
-		"subway": ["concrete", {"tex_scale": 0.45, "use_vertex_color": true, "normal_strength": 0.9}],
-		"sc_building": ["wall", {"roof": true, "tex_scale": 0.34, "roof_scale": 0.5, "use_vertex_color": true, "normal_strength": 0.9, "rough_scale": 1.0, "ao_strength": 0.9, "puddle_amount": 0.0}],
-		"sc_signal": ["steel", {"tex_scale": 1.0, "use_vertex_color": true, "metallic": 0.55, "rough_scale": 0.9, "rough_min": 0.25, "normal_strength": 0.5, "ao_strength": 0.5, "specular": 0.5}],
-		"sc_barrier": ["wall", {"tex_scale": 0.5, "use_vertex_color": true, "normal_strength": 0.9}],
+		"platform": ["concrete", {"tex_scale": 0.42, "use_vertex_color": true, "rough_scale": 1.0, "puddle_amount": 0.55, "normal_strength": 0.8, "parallax_depth": 0.016}],
+		"safety": ["concrete", {"tex_scale": 1.1, "use_vertex_color": true, "puddle_amount": 0.35, "normal_strength": 0.6, "parallax_depth": 0.008}],
+		"board": ["concrete", {"tex_scale": 1.4, "use_vertex_color": true, "rough_scale": 0.7, "normal_strength": 0.4, "ao_strength": 0.4, "parallax_depth": 0.004}],
+		"bridge": ["concrete", {"tex_scale": 0.45, "use_vertex_color": true, "normal_strength": 0.9, "parallax_depth": 0.018}],
+		"subway": ["concrete", {"tex_scale": 0.45, "use_vertex_color": true, "normal_strength": 0.9, "parallax_depth": 0.018}],
+		"sc_building": ["wall", {"roof": true, "tex_scale": 0.34, "roof_scale": 0.5, "use_vertex_color": true, "normal_strength": 0.9, "rough_scale": 1.0, "ao_strength": 0.9, "puddle_amount": 0.0, "parallax_depth": 0.018}],
+		"sc_signal": ["steel", {"tex_scale": 1.0, "use_vertex_color": true, "metallic": 0.55, "rough_scale": 0.9, "rough_min": 0.25, "normal_strength": 0.5, "ao_strength": 0.5, "specular": 0.5, "parallax_depth": 0.006, "emissive_lights": 2.4}],
+		"sc_barrier": ["wall", {"tex_scale": 0.5, "use_vertex_color": true, "normal_strength": 0.9, "parallax_depth": 0.012, "emissive_lights": 1.4}],
 		"sc_road": ["asphalt", {"tex_scale": 0.55, "use_vertex_color": true, "puddle_amount": 0.85, "normal_strength": 0.9, "specular": 0.32}],
 		"sc_structure": ["concrete", {"tex_scale": 0.4, "use_vertex_color": true, "normal_strength": 0.9}],
 	}
@@ -314,10 +372,21 @@ static func dress_world(w) -> Dictionary:
 			out["refl"].append({"mat": sm, "kind": "surface"})
 			out["wet"].append({"mat": sm, "wet": 1.0})
 
-	var slp := _surf(mp["sleeper"], {"tex_scale": 0.85, "use_vertex_color": false, "normal_strength": 0.9, "tint": Color(1.28, 1.24, 1.20)})
+	var slp := ShaderMaterial.new()
+	slp.shader = load(SLEEPER_SHADER)
+	slp.set_shader_parameter("timber_albedo", mp["sleeper"]["alb"])
+	slp.set_shader_parameter("timber_normal", mp["sleeper"]["nrm"])
+	slp.set_shader_parameter("timber_rough", mp["sleeper"]["rgh"])
+	slp.set_shader_parameter("concrete_albedo", mp["sleeper_concrete"]["alb"])
+	slp.set_shader_parameter("concrete_normal", mp["sleeper_concrete"]["nrm"])
+	slp.set_shader_parameter("concrete_rough", mp["sleeper_concrete"]["rgh"])
+	slp.set_shader_parameter("parallax_depth", 0.012)
+	slp.set_shader_parameter("normal_strength", 1.0)
+	slp.set_shader_parameter("surface_detail", detail_on())
+	_mats_registry.append(slp)
 	w.set_material("sleeper", slp)
-	out["wet"].append({"mat": slp, "wet": 0.5})
-	w.set_material("steel", _surf(mp["steel"], {"tex_scale": 1.4, "use_vertex_color": false, "metallic": 0.85, "rough_scale": 0.9, "normal_strength": 0.7, "specular": 0.6, "tint": Color(0.92, 0.92, 0.95)}))
+	out["wet"].append({"mat": slp, "wet": 0.6})
+	w.set_material("steel", _surf(mp["steel"], {"tex_scale": 1.4, "use_vertex_color": false, "metallic": 0.55, "rough_scale": 1.15, "rough_min": 0.24, "normal_strength": 0.9, "specular": 0.5, "tint": Color(0.50, 0.51, 0.55)}))
 	w.set_material("buffer", _surf(mp["steel"], {"tex_scale": 1.2, "use_vertex_color": false, "metallic": 0.35, "rough_scale": 1.0, "normal_strength": 0.6, "tint": Color(0.95, 0.16, 0.11)}))
 
 	var fm := ShaderMaterial.new()
@@ -380,16 +449,18 @@ static func state(hour: float, weather = null) -> Dictionary:
 		var snow: float = clampf(float(w.get("snow_intensity", 0.0)), 0.0, 1.0)
 		var fog: float = clampf(float(w.get("fog", 0.0)), 0.0, 1.0)
 		var storm: float = 1.0 if str(w.get("kind", "")) == "Thunder" else 0.0
-		var light: float = clampf(1.0 - 0.82 * pow(cloud, 1.5), 0.04, 1.0)
-		light *= 1.0 - 0.30 * rain
-		light *= 1.0 - 0.25 * storm
-		light *= 1.0 - 0.55 * fog
-		light = maxf(light, 0.025)
+		# Overcast and rain flatten the light instead of blacking the scene out:
+		# a wet day still reads clearly, with soft shadows and a pale grey sky.
+		var light: float = clampf(1.0 - 0.55 * pow(cloud, 1.5), 0.14, 1.0)
+		light *= 1.0 - 0.16 * rain
+		light *= 1.0 - 0.22 * storm
+		light *= 1.0 - 0.38 * fog
+		light = maxf(light, 0.08)
 		var day_sky_scale: float = 0.12 + 0.88 * day
 		var over_zen: Color = Color(0.30, 0.34, 0.42) * (day_sky_scale * 0.78)
 		var over_hor: Color = Color(0.54, 0.59, 0.66) * (day_sky_scale * 0.78)
-		var rain_zen: Color = Color(0.16, 0.19, 0.25) * (day_sky_scale * 0.82)
-		var rain_hor: Color = Color(0.32, 0.36, 0.43) * (day_sky_scale * 0.70)
+		var rain_zen: Color = Color(0.24, 0.28, 0.35) * (day_sky_scale * 0.88)
+		var rain_hor: Color = Color(0.44, 0.48, 0.55) * (day_sky_scale * 0.86)
 		var fog_zen: Color = Color(0.52, 0.55, 0.59) * day_sky_scale
 		var fog_hor: Color = Color(0.68, 0.71, 0.75) * day_sky_scale
 		var snow_zen: Color = Color(0.46, 0.51, 0.60) * day_sky_scale
@@ -411,9 +482,9 @@ static func state(hour: float, weather = null) -> Dictionary:
 		fog_density = maxf(fog_density, vis_density) * (1.0 + 0.25 * rain + 0.15 * snow)
 		fog_col = hor.lerp(Color(0.86, 0.89, 0.93) * maxf(day_sky_scale, 0.13), fog * 0.55 + snow * 0.22)
 		ambient_col = ambient_col.lerp(hor, 0.25)
-		ambient_energy *= (0.35 + 0.65 * light)
+		ambient_energy *= (0.58 + 0.42 * light)
 		fill_energy *= light
-		exposure += -(0.30 * pow(cloud, 1.5) + 0.20 * rain + 0.15 * fog)
+		exposure += -(0.09 * pow(cloud, 1.5) + 0.05 * rain + 0.10 * fog)
 		cloud_cover = clampf(cloud, 0.0, 1.0)
 	var sun_vis: float = smoothstep(-0.10, 0.02, s)
 	if weather is Dictionary and not (weather as Dictionary).is_empty():
@@ -734,6 +805,14 @@ static func apply_time(nodes: Dictionary, hour: float, force: bool = false) -> v
 static func apply_quality(nodes: Dictionary, quality: String) -> void:
 	var q: String = quality if ["Low", "Medium", "High"].has(quality) else "Medium"
 	_last_quality = q
+	# Low turns off the heaviest surface layer (parallax depth + contact AO)
+	# as well as SSAO, SSR, planar reflection, blur and the 3D scaling. OW_SURF_LITE=1
+	# forces the same shader fallback at any quality.
+	_detail_on = q != "Low" and OS.get_environment("OW_SURF_LITE") != "1"
+	var df: float = 1.0 if detail_on() else 0.0
+	for m in _mats_registry:
+		if is_instance_valid(m):
+			(m as ShaderMaterial).set_shader_parameter("surface_detail", df)
 	var we: WorldEnvironment = nodes.get("env", null)
 	var sun: DirectionalLight3D = nodes.get("sun", null)
 	var fill: DirectionalLight3D = nodes.get("fill", null)

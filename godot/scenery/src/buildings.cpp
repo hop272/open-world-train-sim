@@ -331,6 +331,22 @@ void build_buildings(Ctx& c) {
         m.add_tri(i0, i1, i2);
         m.add_tri(i0, i2, i3);
       }
+      // Ambient occlusion down both corners of the wall (two soft dark bands
+      // on each side, kept just outside the wall plane).
+      for (int cs = 0; cs < 2; ++cs) {
+        double base_t = cs == 0 ? 0.0 : L - 0.30;
+        for (int band = 0; band < 2; ++band) {
+          double wb = band == 0 ? 0.12 : 0.18;
+          double t0 = cs == 0 ? (band == 0 ? 0.0 : 0.12) : (band == 0 ? L - 0.12 : L - 0.30);
+          double t1 = t0 + wb;
+          Col ac = mul(wall_tint, band == 0 ? 0.76 : 0.87);
+          Vec3 q0 = W(a + dir * t0, y0) + nrm * 0.004;
+          Vec3 q1 = W(a + dir * t0, eaves) + nrm * 0.004;
+          Vec3 q2 = W(a + dir * t1, eaves) + nrm * 0.004;
+          Vec3 q3 = W(a + dir * t1, y0) + nrm * 0.004;
+          quad2(m, q0, q1, q2, q3, ac);
+        }
+      }
 
       // Openings: from this wall's local ground upward, kept under the eaves.
       bool shop = b.tags.has("shop") || b.tags.has("amenity") || b.tags.has("office") || b.tags.has("tourism");

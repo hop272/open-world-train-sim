@@ -1804,6 +1804,77 @@ void add_box(MeshBuf &m, const Vec3 &c, Vec3 ax, Vec3 ay, Vec3 az, float hx, flo
     add_quad_n(m, c - X - Y + Z, c + X - Y + Z, c + X + Y + Z, c - X + Y + Z, az, 0, 0, hx * 2 * uv_scale, hy * 2 * uv_scale);
     add_quad_n(m, c - X - Y - Z, c + X - Y - Z, c + X + Y - Z, c - X + Y - Z, az * -1.0, 0, 0, hx * 2 * uv_scale, hy * 2 * uv_scale);
 }
+
+// A box with a vertex colour (sleepers: rgb tint, alpha = 1 timber, 0 concrete).
+void add_tinted_box(MeshBuf &m, const Vec3 &c, Vec3 ax, Vec3 ay, Vec3 az, float hx, float hy, float hz,
+                    float cr, float cg, float cb, float ca) {
+    uint32_t v0 = m.vert_count();
+    add_box(m, c, ax, ay, az, hx, hy, hz, 1.0f);
+    for (uint32_t i = v0; i < m.vert_count(); ++i) m.add_color(cr, cg, cb, ca);
+}
+
+float stone_hash(uint32_t x) {
+    x ^= x >> 16; x *= 0x7feb352dU; x ^= x >> 15; x *= 0x846ca68bU; x ^= x >> 16;
+    return (float)(x & 0xFFFFFFu) / 16777216.0f;
+}
+
+// One angular ballast stone: 4 base corners and an off-centre peak, 4 faces,
+// flat enough to sit in the ballast top or shoulder.
+void add_ballast_stone(MeshBuf &m, const Vec3 &c, const Vec3 &ax, const Vec3 &az, float size,
+                       float cr, float cg, float cb, uint32_t seed) {
+    const Vec3 up{0, 1, 0};
+    Vec3 corner[4];
+    for (int i = 0; i < 4; ++i) {
+        float fx = (i == 0 || i == 3) ? -1.0f : 1.0f;
+        float fz = (i < 2) ? -1.0f : 1.0f;
+        float vx = 0.72f + 0.55f * stone_hash(seed + (uint32_t)i * 7u);
+        float vz = 0.72f + 0.55f * stone_hash(seed + (uint32_t)i * 7u + 3u);
+        corner[i] = c + ax * (fx * 0.55f * size * vx) + az * (fz * 0.52f * size * vz) - up * (0.26f * size);
+    }
+    Vec3 apex = c + up * (0.64f * size) + ax * ((stone_hash(seed + 11u) - 0.5f) * 0.38f * size) +
+                az * ((stone_hash(seed + 12u) - 0.5f) * 0.38f * size);
+    // Smooth-ish outward normals keep the vertex count low.
+    uint32_t idx[5];
+    for (int i = 0; i < 4; ++i) {
+        Vec3 n = norm3(corner[i] - c + up * (0.55f * size));
+        idx[i] = m.vert_count();
+        m.add_vertex(corner[i], n, 0.17f + 0.41f * stone_hash(seed + 21u + (uint32_t)i), 0.23f + 0.37f * stone_hash(seed + 31u + (uint32_t)i));
+        m.add_color(cr, cg, cb, 1.0f);
+    }
+    idx[4] = m.vert_count();
+    m.add_vertex(apex, norm3(up + (apex - c) * 0.6f), 0.53f, 0.47f);
+    m.add_color(cr * 1.08f, cg * 1.08f, cb * 1.06f, 1.0f);
+    for (int i = 0; i < 4; ++i) {
+        int j = (i + 1) % 4;
+        Vec3 p0 = apex, p1 = corner[i], p2 = corner[j];
+        Vec3 out = norm3((p1 + p2) * 0.5f - c);
+        Vec3 g = cross3(p1 - p0, p2 - p0);
+        if (dot3(g, out) > 0.0f) m.add_tri(idx[4], idx[j], idx[i]);
+        else m.add_tri(idx[4], idx[i], idx[j]);
+    }
+}
+
+// Base plate and two rail clips under one rail on one sleeper. Low-poly: top
+// and side of the plate plus a raised clip either side of the rail foot.
+void add_plate_clips(MeshBuf &steel, V2 rc, V2 l2, V2 tan2, double y_plate) {
+    Vec3 L{l2.x, 0, l2.z}, T{tan2.x, 0, tan2.z}, U{0, 1, 0};
+    auto P = [&](double along, double across, double h) {
+        return Vec3{rc.x + T.x * along + L.x * across, y_plate + h, rc.z + T.z * along + L.z * across};
+    };
+    const float ha = 0.17f, hs = 0.125f;
+    add_quad_n(steel, P(-ha, -hs, 0), P(ha, -hs, 0), P(ha, hs, 0), P(-ha, hs, 0), U, 0, 0, 0.34f, 0.25f);
+    add_quad_n(steel, P(-ha, -hs, 0), P(ha, -hs, 0), P(ha, -hs, -0.020), P(-ha, -hs, -0.020), L * -1.0, 0, 0, 0.34f, 0.02f);
+    add_quad_n(steel, P(-ha, hs, 0), P(ha, hs, 0), P(ha, hs, -0.020), P(-ha, hs, -0.020), L, 0, 0, 0.34f, 0.02f);
+    for (int sd = -1; sd <= 1; sd += 2) {
+        double ac = sd * 0.108;
+        add_quad_n(steel, P(-0.048, ac - 0.030, 0.038), P(0.048, ac - 0.030, 0.038),
+                   P(0.048, ac + 0.030, 0.038), P(-0.048, ac + 0.030, 0.038), U, 0, 0, 0.096f, 0.06f);
+        Vec3 out = sd > 0 ? L : L * -1.0;
+        double sf = sd * 0.138;
+        add_quad_n(steel, P(-0.048, sf, 0.038), P(0.048, sf, 0.038), P(0.048, sf, 0.0), P(-0.048, sf, 0.0),
+                   out, 0, 0, 0.096f, 0.038f);
+    }
+}
 } // namespace
 
 // ---------------------------------------------------------------- clipping
@@ -3007,6 +3078,7 @@ void World::build_track() {
                 ballast.add_vertex(V3(p.x - l.x * ht, yt, p.z - l.z * ht), up, 0.25f, v);
                 ballast.add_vertex(V3(p.x + l.x * ht, yt, p.z + l.z * ht), up, 0.75f, v);
                 ballast.add_vertex(V3(pr.x, yb, pr.z), norm3(V3(l.x * 0.43, 0.75, l.z * 0.43)), 1.0f, v);
+                for (int q = 0; q < 4; ++q) ballast.add_color(0.0f, 0.0f, 0.0f, 0.0f);
             }
             for (size_t i = 0; i + 1 < tr.pts.size(); ++i) {
                 // left shoulder, top, right shoulder (windings chosen for the outward normal)
@@ -3049,7 +3121,14 @@ void World::build_track() {
                 V2 p = Impl::track_point(tr, a, &y, &tan);
                 V2 l = perp2(tan);
                 Vec3 c{p.x, y - rh - 0.08 + eps, p.z};
-                add_box(sleepers, c, Vec3{l.x, 0, l.z}, up, Vec3{tan.x, 0, tan.z}, (float)(cfg.sleeper_len * 0.5), 0.08f, 0.13f, 1.0f);
+                bool concrete = (ti % 3) != 0;
+                float tint = 0.86f + 0.14f * stone_hash((uint32_t)(a * 131.0 + ti * 17.0));
+                add_tinted_box(sleepers, c, Vec3{l.x, 0, l.z}, up, Vec3{tan.x, 0, tan.z},
+                               (float)(cfg.sleeper_len * 0.5), 0.08f, 0.13f, tint, tint, tint, concrete ? 0.0f : 1.0f);
+                for (int side = 0; side < 2; ++side) {
+                    V2 rc = p + l * (side ? g * 0.5 : -g * 0.5);
+                    add_plate_clips(steel, rc, l, tan, y - rh + eps + 0.020);
+                }
             }
         }
 
@@ -3522,6 +3601,7 @@ static void emit_track_piece(const WorldConfig &cfg, const Track &tr, const std:
             ballast.add_vertex(V3(smp.p.x - l.x * ht, yt, smp.p.z - l.z * ht), up, 0.25f, v);
             ballast.add_vertex(V3(smp.p.x + l.x * ht, yt, smp.p.z + l.z * ht), up, 0.75f, v);
             ballast.add_vertex(V3(pr.x, yb, pr.z), norm3(V3(l.x * 0.43, 0.75, l.z * 0.43)), 1.0f, v);
+            for (int q = 0; q < 4; ++q) ballast.add_color(0.0f, 0.0f, 0.0f, 0.0f);
         }
         for (size_t k = 0; k + 1 < cnt; ++k) {
             auto emit = [&](uint32_t a0, uint32_t a1, uint32_t b0, uint32_t b1, Vec3 n) {
@@ -3553,6 +3633,47 @@ static void emit_track_piece(const WorldConfig &cfg, const Track &tr, const std:
             Vec3 g3 = cross3(p1 - p0, p2 - p0);
             if (dot3(g3, n) > 0) { ballast.add_quad(bl[k], br[k], trr[k], tl[k]); }
             else { ballast.add_quad(bl[k], tl[k], trr[k], br[k]); }
+        }
+        // Individual ballast stones on the top and shoulders (3 per 0.5 m).
+        {
+            const double slope = (cfg.ballast_depth - top_drop) / std::max(1e-6, hb - ht);
+            size_t seg = a;
+            double arc0 = std::ceil((sm[a].arc + 1e-6) / 0.5) * 0.5;
+            for (double arc = arc0; arc < sm[b].arc - 0.05; arc += 0.5) {
+                while (seg + 1 < b && sm[seg + 1].arc < arc) ++seg;
+                if (seg + 1 > b) break;
+                double span = sm[seg + 1].arc - sm[seg].arc;
+                double u = span > 1e-9 ? clampd((arc - sm[seg].arc) / span, 0.0, 1.0) : 0.0;
+                V2 p = sm[seg].p + (sm[seg + 1].p - sm[seg].p) * u;
+                V2 tan = norm2(sm[seg + 1].p - sm[seg].p);
+                V2 l = perp2(tan);
+                double y = sm[seg].y + (sm[seg + 1].y - sm[seg].y) * u + eps;
+                double yt = y - top_drop;
+                for (int j = 0; j < 5; ++j) {
+                    uint32_t seed = (uint32_t)((uint32_t)ti * 7919u + (uint32_t)(long long)(arc * 10.0) * 131u + (uint32_t)j * 37u);
+                    float r1 = stone_hash(seed), r2 = stone_hash(seed + 1u), r3 = stone_hash(seed + 2u);
+                    double lat, sy;
+                    if (j < 3) {
+                        lat = ((double)r1 * 2.0 - 1.0) * ht * 0.88;
+                        if (std::fabs(lat) < 0.18) lat += lat < 0.0 ? -0.26 : 0.26;
+                        sy = yt;
+                    } else {
+                        int sgn = (j == 3) ? -1 : 1;
+                        double off = ht + 0.08 + (double)r2 * std::max(0.05, hb - ht - 0.16);
+                        lat = sgn * off;
+                        sy = yt - (off - ht) * slope;
+                    }
+                    double size = 0.022 + 0.034 * (double)r3;
+                    Vec3 c{p.x + l.x * lat, sy + size * 0.16, p.z + l.z * lat};
+                    Vec3 ax{l.x, 0, l.z}, az{tan.x, 0, tan.z};
+                    // Dark basalt / granite chips close to the ballast bed colour.
+                    float gst = 0.10f + 0.09f * r2 + 0.010f * (float)(ti % 3);
+                    float cr = gst * (0.97f + 0.10f * r1);
+                    float cg = gst * (0.94f + 0.06f * r3);
+                    float cb = gst * (0.87f + 0.08f * r2);
+                    add_ballast_stone(ballast, c, ax, az, (float)size, cr, cg, cb, seed);
+                }
+            }
         }
     }
 
@@ -3623,8 +3744,15 @@ static void build_track_tile(const World::Impl &I, const WorldConfig &cfg, const
             track_s_at_arc(tr, a, &y, &p, &tan);
             V2 l = perp2(tan);
             Vec3 c{p.x, y - cfg.rail_height - 0.08 + eps, p.z};
-            add_box(out.sleepers, c, Vec3{l.x, 0, l.z}, Vec3{0, 1, 0}, Vec3{tan.x, 0, tan.z},
-                    (float)(cfg.sleeper_len * 0.5), 0.08f, 0.13f, 1.0f);
+            int ti = sr.track + 1;
+            bool concrete = (ti % 3) != 0;
+            float tint = 0.86f + 0.14f * stone_hash((uint32_t)(a * 131.0 + ti * 17.0));
+            add_tinted_box(out.sleepers, c, Vec3{l.x, 0, l.z}, Vec3{0, 1, 0}, Vec3{tan.x, 0, tan.z},
+                           (float)(cfg.sleeper_len * 0.5), 0.08f, 0.13f, tint, tint, tint, concrete ? 0.0f : 1.0f);
+            for (int side = 0; side < 2; ++side) {
+                V2 rc = p + l * (side ? cfg.gauge * 0.5 : -cfg.gauge * 0.5);
+                add_plate_clips(out.steel, rc, l, tan, y - cfg.rail_height + eps + 0.020);
+            }
         }
     }
     for (int bi : S.steel_by_tile[(size_t)k]) {

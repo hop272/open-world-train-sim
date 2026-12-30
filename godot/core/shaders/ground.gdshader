@@ -29,6 +29,8 @@ uniform float wetness = 0.0;
 uniform float snow = 0.0;
 uniform float refl_strength = 0.0;
 uniform float refl_gain = 1.2;
+uniform float parallax_depth = 0.020;
+uniform float surface_detail = 1.0;
 uniform mat4 refl_matrix;
 
 varying vec3 wpos;
@@ -51,6 +53,13 @@ void sample_layer(sampler2D a_tex, sampler2D n_tex, sampler2D r_tex, vec2 uv, ve
 
 void fragment() {
 	vec2 uvw = wpos.xz;
+	// Parallax depth: shift the top-down sample by the soil height map in the
+	// view direction so stones and ruts read as depth rather than a flat print.
+	if (surface_detail > 0.5 && parallax_depth > 0.0) {
+		vec3 vw = normalize(CAMERA_POSITION_WORLD - wpos);
+		float h0 = texture(soil_rgh, uvw * 0.210).b;
+		uvw -= vw.xz / max(abs(vw.y) + 0.45, 0.45) * ((h0 - 0.5) * parallax_depth * 4.0);
+	}
 	vec3 gA, gN, gR;
 	sample_layer(grass_alb, grass_nrm, grass_rgh, uvw * 0.125, uvw * 0.047, gA, gN, gR);
 	vec3 mA, mN, mR;
@@ -135,7 +144,8 @@ void fragment() {
 	col = mix(col, rock, rockw);
 	col *= tint;
 	rough = mix(rough, rrk.r, rockw);
-	ao = mix(ao, rrk.g, rockw);
+	// Darker AO in hollows of the rock on cut banks.
+	ao = mix(ao, rrk.g * (0.72 + 0.28 * rrk.b), rockw);
 	vec3 wn = normalize(n + mix(topN * vec3(0.7, 0.0, 0.7), (rockN - n) * 0.8, rockw));
 	NORMAL = normalize((VIEW_MATRIX * vec4(wn, 0.0)).xyz);
 

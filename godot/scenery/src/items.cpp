@@ -20,14 +20,17 @@ void add_fence_piece(Mesh& m, V2 a, V2 b, double ga, double gb) {
   if (L < 0.05) return;
   V2 dir = e / L, nrm = perp_left(dir);
   Vec3 u = Wdir(dir), w = Wdir(nrm);
-  Col wood{0.52f, 0.44f, 0.34f};
-  Col wood_d{0.42f, 0.35f, 0.27f};
+  double shade = 0.86 + 0.22 * hash01((long long)std::floor(a.x * 7.0), (long long)std::floor(a.y * 5.0), 713);
+  Col wood{0.50f * (float)shade, 0.42f * (float)shade, 0.32f * (float)shade};
+  Col wood_d{0.39f * (float)shade, 0.32f * (float)shade, 0.24f * (float)shade};
   double gm = 0.5 * (ga + gb);
-  // Post at the start of the piece.
-  box(m, W(a, ga + 0.26), u, UP, w, 0.06, 0.96, 0.06, wood_d);
-  // Two rails.
-  box(m, W((a + b) * 0.5, gm + 0.48), u, UP, w, L * 0.5 + 0.06, 0.05, 0.03, wood);
-  box(m, W((a + b) * 0.5, gm + 0.96), u, UP, w, L * 0.5 + 0.06, 0.05, 0.03, wood);
+  // Weathered post with cap and dark foot, plus two split rails.
+  box(m, W(a, ga + 0.07), u, UP, w, 0.085, 0.10, 0.085, mul(wood_d, 0.82));
+  box(m, W(a, ga + 0.58), u, UP, w, 0.065, 0.92, 0.065, wood_d);
+  box(m, W(a, ga + 1.53), u, UP, w, 0.085, 0.035, 0.085, mul(wood, 0.82));
+  box(m, W(a, ga + 0.94), u, UP, w, 0.070, 0.045, 0.070, mul(wood_d, 0.9));
+  box(m, W((a + b) * 0.5, gm + 0.46), u, UP, w, L * 0.5 + 0.075, 0.048, 0.028, wood);
+  box(m, W((a + b) * 0.5, gm + 0.95), u, UP, w, L * 0.5 + 0.075, 0.050, 0.028, mul(wood, 0.94));
 }
 
 void add_guard_piece(Mesh& m, V2 a, V2 b, double ga, double gb) {
@@ -122,12 +125,39 @@ void build_items(Ctx& c) {
     V2 tp, tan, rt;
     c.frame(h.s, tp, tan, rt);
     Vec3 u = Wdir(rt), w = Wdir(tan);
-    // Post and head (Rust: post half 0.075 x 2.5 x 0.075 centred g+1.9, head
-    // half 0.22 x 0.42 x 0.14 centred g+4.2; wide face across the track).
-    box(sm, W(base, gy + 1.9), u, UP, w, 0.075, 2.5, 0.075, Col{0.20f, 0.22f, 0.24f});
-    box(sm, W(base, gy + 4.2), u, UP, w, 0.22, 0.42, 0.14, Col{0.10f, 0.11f, 0.12f});
+    // Real signal assembly: concrete footing, steel post with ladder rungs,
+    // relay cabinet, three-aspect lamp housing with hoods and round lenses.
+    Col steel{0.20f, 0.22f, 0.24f};
+    Col housing{0.075f, 0.080f, 0.088f};
+    Col hood{0.045f, 0.048f, 0.054f};
+    box(sm, W(base, gy + 0.10), u, UP, w, 0.20, 0.10, 0.20, Col{0.50f, 0.49f, 0.47f});
+    box(sm, W(base, gy + 1.95), u, UP, w, 0.070, 1.95, 0.070, steel);
+    box(sm, W(base, gy + 0.55) - u * 0.20, u, UP, w, 0.22, 0.50, 0.15, Col{0.30f, 0.32f, 0.31f});
+    box(sm, W(base, gy + 1.07) - u * 0.20, u, UP, w, 0.24, 0.035, 0.17, Col{0.22f, 0.24f, 0.23f});
+    // Ladder rungs up the far side of the post.
+    for (int r = 0; r < 8; ++r)
+      box(sm, W(base, gy + 1.05 + 0.34 * r) + u * 0.09, u, UP, w, 0.11, 0.016, 0.016, steel);
+    // Mounting bracket and head.
+    box(sm, W(base, gy + 3.58), u, UP, w, 0.10, 0.10, 0.10, steel);
+    box(sm, W(base, gy + 4.34), u, UP, w, 0.235, 0.56, 0.155, housing);
+    box(sm, W(base, gy + 4.93), u, UP, w, 0.265, 0.045, 0.185, housing);
+    box(sm, W(base, gy + 3.76), u, UP, w, 0.245, 0.035, 0.170, housing);
+    // Three lamp lenses on both track-facing faces, with deep hoods above them.
+    const Col lens[3] = {Col{0.98f, 0.075f, 0.045f}, Col{0.36f, 0.19f, 0.035f}, Col{0.035f, 0.30f, 0.11f}};
+    for (int face = -1; face <= 1; face += 2) {
+      Vec3 fo = w * (face * 0.162);
+      Vec3 ho = w * (face * 0.245);
+      for (int k = 0; k < 3; ++k) {
+        double ly = gy + 4.66 - 0.28 * k;
+        box(sm, W(base, ly) + fo, u, UP, w, 0.072, 0.082, 0.022, lens[k]);
+        // Dark rim and projecting hood.
+        box(sm, W(base, ly) + fo, u, UP, w, 0.090, 0.100, 0.010, Col{0.035f, 0.038f, 0.042f});
+        box(sm, W(base, ly + 0.115) + ho, u, UP, w, 0.105, 0.022, 0.070, hood);
+      }
+    }
     // Small white number plate under the head, visible from the track.
-    box(sm, W(base, gy + 3.55), u, UP, w, 0.13, 0.10, 0.02, Col{0.86f, 0.86f, 0.84f});
+    box(sm, W(base, gy + 3.43), u, UP, w, 0.13, 0.10, 0.03, Col{0.86f, 0.86f, 0.84f});
+    box(sm, W(base, gy + 3.43) + w * 0.022, u, UP, w, 0.10, 0.075, 0.012, Col{0.06f, 0.07f, 0.08f});
     c.check_clearance(base, 0.12, "signal");
     c.sc->signal_marks.push_back({base.x, gy, -base.y});
     c.placed_signals.push_back(base);

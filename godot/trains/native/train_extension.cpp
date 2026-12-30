@@ -52,6 +52,7 @@ Basis gb(const tcore::Basis& b) {
 Ref<StandardMaterial3D> make_material(const tcore::MatDef& m) {
     Ref<StandardMaterial3D> mat;
     mat.instantiate();
+    mat->set_name(String(m.name.c_str()));
     if (!m.rgba.empty()) {
         // Textured material: albedo texture, optional emission texture.
         Ref<Image> img;

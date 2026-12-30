@@ -1,7 +1,8 @@
 shader_type spatial;
 render_mode diffuse_burley, specular_schlick_ggx;
-// Ballast: procedural stone albedo, normal and roughness maps. Mesh UV:
-// x = across the prism (0..1), y = arc length / 3 m.
+// Ballast: procedural stone albedo/normal/roughness/height, parallax depth,
+// contact AO around each sleeper and real low-poly stones (vertex alpha > 0.5).
+// Mesh UV: x = across the prism (0..1), y = arc length / 3 m.
 global uniform float refl_plane_y;
 
 uniform sampler2D albedo_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
@@ -14,42 +15,81 @@ uniform float normal_strength = 1.0;
 uniform float roughen = 1.0;
 uniform float wetness = 0.0;
 uniform float snow = 0.0;
+uniform float parallax_depth = 0.030;
+uniform float surface_detail = 1.0;
+uniform float sleeper_spacing_m = 0.65;
+uniform float sleeper_ao_strength = 0.46;
+uniform float sleeper_start_m = 0.30;
 uniform vec3 tint : source_color = vec3(1.0, 1.0, 1.0);
 
 varying vec3 wpos;
 varying vec3 wnrm;
+varying vec4 vcol;
 
 void vertex() {
 	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	wnrm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	vcol = COLOR;
 }
 
 void fragment() {
 	vec3 n = normalize(wnrm);
+	vec3 view_w = normalize(CAMERA_POSITION_WORLD - wpos);
+	bool stone = vcol.a > 0.5;
 	vec2 uva = vec2(UV.x * across_m, UV.y * along_m) * repeats;
 	vec2 uvb = uva * 0.41 + vec2(0.37, 0.61);
+	// Tangent frame from the geometric normal (ballast lies roughly flat).
+	vec3 t = normalize(cross(vec3(0.0, 1.0, 0.0), n) + vec3(0.0001, 0.0, 0.0));
+	vec3 b = cross(n, t);
+	if (surface_detail > 0.5 && parallax_depth > 0.0 && !stone) {
+		vec2 vt = vec2(dot(view_w, t), dot(view_w, b));
+		float h0 = texture(rough_tex, uva).b;
+		vec2 shift = -vt / max(dot(view_w, n) + 0.35, 0.35) * ((h0 - 0.5) * parallax_depth * 0.9);
+		uva += shift;
+		uvb += shift * 0.41;
+	}
 	vec3 alb = mix(texture(albedo_tex, uva).rgb, texture(albedo_tex, uvb).rgb, 0.32);
 	vec3 rgh = mix(texture(rough_tex, uva).rgb, texture(rough_tex, uvb).rgb, 0.32);
 	vec3 nm = mix(texture(normal_tex, uva).xyz, texture(normal_tex, uvb).xyz, 0.45) * 2.0 - 1.0;
-	float macro = texture(albedo_tex, wpos.xz * 0.021).g;
-	alb *= 0.80 + 0.40 * macro;
-	// tangent frame from the geometric normal (ballast lies roughly flat)
-	vec3 t = normalize(cross(vec3(0.0, 1.0, 0.0), n) + vec3(0.0001, 0.0, 0.0));
-	vec3 b = cross(n, t);
-	vec3 wn = normalize(n + (t * nm.x + b * nm.y) * normal_strength);
-	NORMAL = normalize((VIEW_MATRIX * vec4(wn, 0.0)).xyz);
-	alb *= mix(1.0, 0.60, wetness * 0.8);
+	float rough;
+	float ao;
+	vec3 wn;
+	if (stone) {
+		// Real geometry stones: vertex colour is the stone colour, maps add
+		// fine grain and roughness variation.
+		vec3 sc = vcol.rgb * (0.72 + 0.24 * rgh.b);
+		alb = sc * (0.84 + 0.20 * texture(albedo_tex, uva * 2.3).g);
+		rough = clamp(0.84 + 0.14 * rgh.r, 0.62, 0.99);
+		rough = mix(rough, 0.46, wetness * 0.30);
+		ao = mix(0.62, 1.0, rgh.g);
+		wn = normalize(n + (t * nm.x + b * nm.y) * (0.55 * normal_strength));
+	} else {
+		float macro = texture(albedo_tex, wpos.xz * 0.021).g;
+		alb *= 0.80 + 0.40 * macro;
+		rough = clamp(rgh.r * roughen, 0.06, 1.0);
+		ao = rgh.g;
+		wn = normalize(n + (t * nm.x + b * nm.y) * normal_strength);
+		// Contact AO on the ballast around each sleeper (procedural from arc length).
+		float arc = UV.y * along_m;
+		float rel = mod(arc - sleeper_start_m + sleeper_spacing_m * 0.5, sleeper_spacing_m) - sleeper_spacing_m * 0.5;
+		float ed = abs(rel);
+		float halo = smoothstep(0.125, 0.165, ed) * smoothstep(0.285, 0.165, ed);
+		halo *= smoothstep(0.18, 0.26, UV.x) * smoothstep(0.18, 0.26, 1.0 - UV.x);
+		alb *= 1.0 - sleeper_ao_strength * halo;
+		ao *= 1.0 - 0.30 * halo;
+	}
+	alb *= mix(1.0, 0.56, wetness * 0.82);
 	alb = mix(alb, vec3(0.80, 0.84, 0.90), snow * 0.85);
-	float rough = clamp(rgh.r * roughen, 0.06, 1.0);
 	rough = mix(rough, 0.80, snow * 0.8);
-	rough = mix(rough, 0.16, wetness * 0.45);
+	rough = mix(rough, 0.14, wetness * (stone ? 0.0 : 0.46));
+	NORMAL = normalize((VIEW_MATRIX * vec4(wn, 0.0)).xyz);
 	if (CAMERA_POSITION_WORLD.y < refl_plane_y && wpos.y < refl_plane_y) {
 		discard;
 	}
 	ALBEDO = alb * tint;
-	ROUGHNESS = rough;
+	ROUGHNESS = clamp(rough, 0.05, 1.0);
 	METALLIC = 0.0;
-	SPECULAR = 0.28;
-	AO = clamp(rgh.g * 1.15, 0.0, 1.0);
+	SPECULAR = stone ? 0.14 : 0.28;
+	AO = clamp(ao * 1.15, 0.0, 1.0);
 	AO_LIGHT_AFFECT = 0.15;
 }

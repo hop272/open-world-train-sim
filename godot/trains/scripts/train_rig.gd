@@ -5,6 +5,7 @@ extends Node3D
 var core
 var index := 1
 var model
+var train_look
 var cab
 var lead_vehicle: Node3D
 var cab_info := {}
@@ -18,6 +19,8 @@ func setup(core_obj, train_index: int) -> void:
 	index = train_index
 	model = core.build_train(index)
 	add_child(model)
+	train_look = load("res://core/train_look.gd").new()
+	train_look.apply(model)
 	var info: Dictionary = core.train_info(index)
 	lead_vehicle = model.vehicle(0)
 	_bogie_half.clear()
