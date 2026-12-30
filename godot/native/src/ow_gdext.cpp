@@ -82,6 +82,169 @@ Ref<ArrayMesh> make_mesh(const ow::MeshBuf &b) {
     return mesh;
 }
 
+// Large tile meshes (for example thousands of buildings: about 750k vertices
+// in one 500 m tile) take tens of milliseconds to hand to Godot in one go.
+// Split every large mesh into chunks along its triangle list so one frame only
+// pays for one small chunk. Vertices used by a chunk are compacted into that
+// chunk's own buffers.
+constexpr size_t CHUNK_TRIS = 8192;
+std::vector<int32_t> g_chunk_stamp;
+std::vector<int32_t> g_chunk_map;
+int32_t g_chunk_gen = 0;
+
+static size_t chunk_count_for_indices(size_t idx_size) {
+    size_t tris = idx_size / 3;
+    if (tris <= CHUNK_TRIS) return 1;
+    return (tris + CHUNK_TRIS - 1) / CHUNK_TRIS;
+}
+
+static void collect_chunk(const uint32_t *src, size_t n, size_t tris, size_t t0, size_t t1,
+                          std::vector<int32_t> &order, std::vector<int32_t> &lidx) {
+    if (g_chunk_stamp.size() < n) {
+        g_chunk_stamp.assign(n, 0);
+        g_chunk_map.resize(n);
+    }
+    g_chunk_gen++;
+    if (g_chunk_gen <= 0) {
+        std::fill(g_chunk_stamp.begin(), g_chunk_stamp.end(), 0);
+        g_chunk_gen = 1;
+    }
+    (void)tris;
+    const size_t nt = t1 - t0;
+    lidx.resize(nt * 3);
+    order.clear();
+    order.reserve(std::min<size_t>(nt * 3, n));
+    for (size_t t = t0; t < t1; ++t) {
+        for (int k = 0; k < 3; ++k) {
+            uint32_t vi = src[t * 3 + k];
+            const size_t li = (t - t0) * 3 + (size_t)k;
+            if (vi >= n) {
+                lidx[li] = 0;
+                continue;
+            }
+            if (g_chunk_stamp[vi] != g_chunk_gen) {
+                g_chunk_stamp[vi] = g_chunk_gen;
+                g_chunk_map[vi] = (int32_t)order.size();
+                order.push_back((int32_t)vi);
+            }
+            lidx[li] = g_chunk_map[vi];
+        }
+    }
+}
+
+Ref<ArrayMesh> make_mesh_chunk(const ow::MeshBuf &b, int chunk, int chunks) {
+    Ref<ArrayMesh> mesh;
+    mesh.instantiate();
+    if (b.idx.empty()) return mesh;
+    const size_t n = b.pos.size() / 3;
+    const size_t tris = b.idx.size() / 3;
+    const size_t per = (tris + (size_t)chunks - 1) / (size_t)chunks;
+    const size_t t0 = per * (size_t)chunk;
+    const size_t t1 = std::min(tris, t0 + per);
+    if (t0 >= t1) return mesh;
+    std::vector<int32_t> order, lidx;
+    collect_chunk(b.idx.data(), n, tris, t0, t1, order, lidx);
+    const size_t nv = order.size();
+    const size_t nt = t1 - t0;
+    const bool has_nrm = b.nrm.size() >= n * 3;
+    const bool has_uv = b.uv.size() >= n * 2;
+    const bool has_col = b.col.size() == n * 4 && !b.col.empty();
+    PackedVector3Array verts;
+    PackedVector3Array norms;
+    PackedVector2Array uvs;
+    PackedColorArray cols;
+    PackedInt32Array idx;
+    verts.resize((int64_t)nv);
+    if (has_nrm) norms.resize((int64_t)nv);
+    if (has_uv) uvs.resize((int64_t)nv);
+    if (has_col) cols.resize((int64_t)nv);
+    idx.resize((int64_t)(nt * 3));
+    Vector3 *vp = verts.ptrw();
+    Vector3 *np = has_nrm ? norms.ptrw() : nullptr;
+    Vector2 *up = has_uv ? uvs.ptrw() : nullptr;
+    Color *cp = has_col ? cols.ptrw() : nullptr;
+    for (size_t i = 0; i < nv; ++i) {
+        size_t o = (size_t)order[i];
+        vp[i] = Vector3(b.pos[o * 3], b.pos[o * 3 + 1], b.pos[o * 3 + 2]);
+        if (np) np[i] = Vector3(b.nrm[o * 3], b.nrm[o * 3 + 1], b.nrm[o * 3 + 2]);
+        if (up) up[i] = Vector2(b.uv[o * 2], b.uv[o * 2 + 1]);
+        if (cp) cp[i] = Color(b.col[o * 4], b.col[o * 4 + 1], b.col[o * 4 + 2], b.col[o * 4 + 3]);
+    }
+    memcpy(idx.ptrw(), lidx.data(), nt * 3 * sizeof(int32_t));
+    Array arrays;
+    arrays.resize(Mesh::ARRAY_MAX);
+    arrays[Mesh::ARRAY_VERTEX] = verts;
+    arrays[Mesh::ARRAY_NORMAL] = norms;
+    arrays[Mesh::ARRAY_TEX_UV] = uvs;
+    if (has_col) arrays[Mesh::ARRAY_COLOR] = cols;
+    arrays[Mesh::ARRAY_INDEX] = idx;
+    mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
+    return mesh;
+}
+
+Ref<ArrayMesh> make_col_mesh_chunk(const owx::MeshData &b, bool face_up, int chunk, int chunks) {
+    Ref<ArrayMesh> mesh;
+    mesh.instantiate();
+    if (b.idx.empty()) return mesh;
+    const size_t n = b.pos.size() / 3;
+    const size_t tris = b.idx.size() / 3;
+    const size_t per = (tris + (size_t)chunks - 1) / (size_t)chunks;
+    const size_t t0 = per * (size_t)chunk;
+    const size_t t1 = std::min(tris, t0 + per);
+    if (t0 >= t1) return mesh;
+    std::vector<int32_t> order, lidx;
+    collect_chunk(b.idx.data(), n, tris, t0, t1, order, lidx);
+    const size_t nv = order.size();
+    const bool has_nrm = (int64_t)b.nrm.size() >= (int64_t)n * 3;
+    const bool has_col = (int64_t)b.col.size() >= (int64_t)n * 3;
+    const bool col4 = (int64_t)b.col.size() == (int64_t)n * 4;
+    PackedVector3Array verts;
+    PackedVector3Array norms;
+    PackedColorArray cols;
+    PackedInt32Array idx;
+    verts.resize((int64_t)nv);
+    norms.resize((int64_t)nv);
+    cols.resize((int64_t)nv);
+    idx.resize((int64_t)lidx.size());
+    Vector3 *vp = verts.ptrw();
+    Vector3 *np = norms.ptrw();
+    Color *cp = cols.ptrw();
+    for (size_t i = 0; i < nv; ++i) {
+        size_t o = (size_t)order[i];
+        vp[i] = Vector3(b.pos[o * 3], b.pos[o * 3 + 1], b.pos[o * 3 + 2]);
+        if (has_nrm) np[i] = Vector3(b.nrm[o * 3], b.nrm[o * 3 + 1], b.nrm[o * 3 + 2]);
+        else np[i] = Vector3(0, 1, 0);
+        if (col4) cp[i] = Color(b.col[o * 4], b.col[o * 4 + 1], b.col[o * 4 + 2], b.col[o * 4 + 3]);
+        else if (has_col) cp[i] = Color(b.col[o * 3], b.col[o * 3 + 1], b.col[o * 3 + 2], 1.0f);
+        else cp[i] = Color(0.6f, 0.6f, 0.6f, 1.0f);
+    }
+    memcpy(idx.ptrw(), lidx.data(), lidx.size() * sizeof(int32_t));
+    if (face_up) {
+        int32_t *ip = idx.ptrw();
+        const int64_t nt = (int64_t)lidx.size() / 3;
+        for (int64_t t = 0; t < nt; ++t) {
+            int32_t ia = ip[t * 3], ib = ip[t * 3 + 1], ic = ip[t * 3 + 2];
+            if (ia < 0 || ib < 0 || ic < 0 || ia >= (int32_t)nv || ib >= (int32_t)nv || ic >= (int32_t)nv) continue;
+            Vector3 fn = (vp[ib] - vp[ia]).cross(vp[ic] - vp[ia]);
+            if (fn.y > 0.0f) {
+                ip[t * 3 + 1] = ic;
+                ip[t * 3 + 2] = ib;
+            }
+        }
+        for (size_t i = 0; i < nv; ++i) {
+            if (np[i].y < 0.0f) np[i] = -np[i];
+        }
+    }
+    Array arrays;
+    arrays.resize(Mesh::ARRAY_MAX);
+    arrays[Mesh::ARRAY_VERTEX] = verts;
+    arrays[Mesh::ARRAY_NORMAL] = norms;
+    arrays[Mesh::ARRAY_COLOR] = cols;
+    arrays[Mesh::ARRAY_INDEX] = idx;
+    mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
+    return mesh;
+}
+
 // Lineside meshes carry a flat vertex colour (road, deck, platform, ...).
 // face_up: water sheets are flat; turn every triangle to face up (+Y) and keep
 // the vertex normals pointing up, so a single-sided material draws them from above.
@@ -261,6 +424,8 @@ public:
         max_integrate_ms_ = 0.0;
         last_update_ms_ = 0.0;
         last_integrate_ms_ = 0.0;
+        max_stage_ms_ = 0.0;
+        max_stage_index_ = -1;
         peak_loaded_bytes_ = 0;
     }
 
@@ -815,22 +980,20 @@ public:
         }
 
         // 2. Turn ready tile geometry into Godot meshes, a few mesh groups at
-        //    a time under the frame budget. The tile the train is on and the
-        //    next tiles ahead always finish in this frame.
-        const int need_a = tile_at(s + 40.0);
-        const int need_b = tile_at(s + 140.0);
+        //    a time under the frame budget. Every tile obeys the budget, so a
+        //    tile that becomes ready never makes one long frame. Tiles ahead
+        //    integrate first and have hundreds of metres of lead time.
         for (int k : order) {
             int st = slot_state(k);
             if (st != 3 && st != 5) continue;
-            bool must = (k == cur || k == need_a || k == need_b);
-            if (!must && (now_ms() - t0) >= budget_ms_) break;
+            if ((now_ms() - t0) >= budget_ms_) break;
             if (st == 3) start_integration(k);
             double i0 = now_ms();
             bool done = false;
             for (;;) {
                 done = integrate_step(k);
                 if (done) break;
-                if (!must && (now_ms() - t0) >= budget_ms_) break;
+                if ((now_ms() - t0) >= budget_ms_) break;
             }
             double dt = now_ms() - i0;
             last_integrate_ms_ = dt;
@@ -838,11 +1001,9 @@ public:
             if (!done) break; // budget used: continue this tile on the next frame
         }
 
-        // 3. The train must never drive off the loaded world: make sure the
-        //    current tile and the next stretch ahead are loaded right now.
+        // 3. The tile the train is on must never be missing. It was queued
+        //    ahead of the train and integrated first, so this is a safety net.
         enforce_loaded(cur);
-        enforce_loaded(need_a);
-        enforce_loaded(need_b);
 
         // 4. Unload tiles outside the keep window (hysteresis behind/ahead).
         for (int k = 0; k < nt; ++k) {
@@ -979,6 +1140,8 @@ public:
         d["last_update_ms"] = last_update_ms_;
         d["max_update_ms"] = max_update_ms_;
         d["last_integrate_ms"] = last_integrate_ms_;
+        d["max_stage_ms"] = max_stage_ms_;
+        d["max_stage_index"] = max_stage_index_;
         d["max_integrate_ms"] = max_integrate_ms_;
         d["initial_load_ms"] = initial_load_ms_;
         d["first_built_end_s"] = initial_sync_end_s_;
@@ -1036,6 +1199,7 @@ private:
         int bytes = 0;
         double build_ms = 0.0;
         int stage = 0;
+        int sub = 0;
     };
 
     static const char *state_name(int st) {
@@ -1133,11 +1297,13 @@ private:
         if (is_lineside_key(key)) mi->set_material_override(default_material(key));
     }
 
-    void add_buf_mesh(Node3D *root, TileSlot &sl, const char *node_name, const ow::MeshBuf &buf, const char *mat_key) {
+    void add_buf_mesh(Node3D *root, TileSlot &sl, const char *node_name, const ow::MeshBuf &buf, const char *mat_key, int chunk = 0, int chunks = 1) {
         if (buf.idx.empty()) return;
-        Ref<ArrayMesh> mesh = make_mesh(buf);
+        Ref<ArrayMesh> mesh = chunks > 1 ? make_mesh_chunk(buf, chunk, chunks) : make_mesh(buf);
         MeshInstance3D *mi = memnew(MeshInstance3D);
-        mi->set_name(node_name);
+        String nm(node_name);
+        if (chunks > 1) nm += String("_") + String::num_int64(chunk);
+        mi->set_name(nm);
         mi->set_mesh(mesh);
         std::string key(mat_key);
         apply_material(mi, key);
@@ -1150,12 +1316,14 @@ private:
         mat_nodes_[key].push_back(mi);
     }
 
-    void add_col_mesh(Node3D *root, TileSlot &sl, const char *node_name, const owx::MeshData &buf, const char *mat_key) {
+    void add_col_mesh(Node3D *root, TileSlot &sl, const char *node_name, const owx::MeshData &buf, const char *mat_key, int chunk = 0, int chunks = 1) {
         if (buf.idx.empty()) return;
         std::string key(mat_key);
-        Ref<ArrayMesh> mesh = make_col_mesh(buf, key == "sc_water");
+        Ref<ArrayMesh> mesh = chunks > 1 ? make_col_mesh_chunk(buf, key == "sc_water", chunk, chunks) : make_col_mesh(buf, key == "sc_water");
         MeshInstance3D *mi = memnew(MeshInstance3D);
-        mi->set_name(node_name);
+        String nm(node_name);
+        if (chunks > 1) nm += String("_") + String::num_int64(chunk);
+        mi->set_name(nm);
         mi->set_mesh(mesh);
         apply_material(mi, key);
         root->add_child(mi);
@@ -1196,12 +1364,42 @@ private:
     // Each stage makes one Godot mesh (or the station labels) from the tile
     // geometry. Stages run under the per-frame budget, so a tile never causes
     // a long frame just because it became ready.
+    static size_t stage_index_count(int stage, const ow::TileGeom &g) {
+        switch (stage) {
+            case 0: return g.ground.idx.size();
+            case 1: return g.ground_shell.idx.size();
+            case 2: return g.ballast.idx.size();
+            case 3: return g.sleepers.idx.size();
+            case 4: return g.rails.idx.size();
+            case 5: return g.steel.idx.size();
+            case 6: return g.buffers.idx.size();
+            case 7: return g.road.idx.size();
+            case 8: return g.ramp.idx.size();
+            case 9: return g.deck.idx.size();
+            case 10: return g.platform.idx.size();
+            case 11: return g.safety.idx.size();
+            case 12: return g.board.idx.size();
+            case 13: return g.bridge.idx.size();
+            case 14: return g.subway.idx.size();
+            case 15: return g.s_building.idx.size();
+            case 16: return g.s_signal.idx.size();
+            case 17: return g.s_tree.idx.size();
+            case 18: return g.s_bush.idx.size();
+            case 19: return g.s_barrier.idx.size();
+            case 20: return g.s_water.idx.size();
+            case 21: return g.s_road.idx.size();
+            case 22: return g.s_structure.idx.size();
+            default: return 0;
+        }
+    }
+
     void start_integration(int k) {
         std::lock_guard<std::mutex> lk(mu_);
         if (k < 0 || k >= (int)slots_.size()) return;
         if (slots_[k].state == 3) {
             slots_[k].state = 5;
             slots_[k].stage = 0;
+            slots_[k].sub = 0;
         }
     }
 
@@ -1244,6 +1442,7 @@ private:
     bool integrate_step(int k) {
         std::shared_ptr<ow::TileGeom> g;
         int stage = 0;
+        int sub = 0;
         {
             std::lock_guard<std::mutex> lk(mu_);
             if (k < 0 || k >= (int)slots_.size()) return true;
@@ -1251,12 +1450,14 @@ private:
             if (slots_[k].state != 5) return false;
             g = slots_[k].geom;
             stage = slots_[k].stage;
+            sub = slots_[k].sub;
         }
         TileSlot &sl = slots_[k];
         if (!g) {
             std::lock_guard<std::mutex> lk(mu_);
             sl.state = 0;
             sl.stage = 0;
+            sl.sub = 0;
             return true;
         }
         if (sl.node == nullptr) {
@@ -1267,38 +1468,52 @@ private:
             sl.bytes = g->size_bytes();
         }
         Node3D *root = sl.node;
+        const int chunks = (int)chunk_count_for_indices(stage_index_count(stage, *g));
+        double stage_t0 = now_ms();
         switch (stage) {
-            case 0: add_buf_mesh(root, sl, "Ground", g->ground, "ground"); break;
-            case 1: add_buf_mesh(root, sl, "GroundShell", g->ground_shell, "ground"); break;
-            case 2: add_buf_mesh(root, sl, "Ballast", g->ballast, "ballast"); break;
-            case 3: add_buf_mesh(root, sl, "Sleepers", g->sleepers, "sleeper"); break;
-            case 4: add_buf_mesh(root, sl, "Rails", g->rails, "rail"); break;
-            case 5: add_buf_mesh(root, sl, "Steel", g->steel, "steel"); break;
-            case 6: add_buf_mesh(root, sl, "Buffers", g->buffers, "buffer"); break;
-            case 7: add_col_mesh(root, sl, "RoadApproaches", g->road, "road"); break;
-            case 8: add_col_mesh(root, sl, "RoadRamps", g->ramp, "ramp"); break;
-            case 9: add_col_mesh(root, sl, "CrossingDecks", g->deck, "deck"); break;
-            case 10: add_col_mesh(root, sl, "Platforms", g->platform, "platform"); break;
-            case 11: add_col_mesh(root, sl, "SafetyLines", g->safety, "safety"); break;
-            case 12: add_col_mesh(root, sl, "StationBoards", g->board, "board"); break;
-            case 13: add_col_mesh(root, sl, "Footbridges", g->bridge, "bridge"); break;
-            case 14: add_col_mesh(root, sl, "Subways", g->subway, "subway"); break;
+            case 0: add_buf_mesh(root, sl, "Ground", g->ground, "ground", sub, chunks); break;
+            case 1: add_buf_mesh(root, sl, "GroundShell", g->ground_shell, "ground", sub, chunks); break;
+            case 2: add_buf_mesh(root, sl, "Ballast", g->ballast, "ballast", sub, chunks); break;
+            case 3: add_buf_mesh(root, sl, "Sleepers", g->sleepers, "sleeper", sub, chunks); break;
+            case 4: add_buf_mesh(root, sl, "Rails", g->rails, "rail", sub, chunks); break;
+            case 5: add_buf_mesh(root, sl, "Steel", g->steel, "steel", sub, chunks); break;
+            case 6: add_buf_mesh(root, sl, "Buffers", g->buffers, "buffer", sub, chunks); break;
+            case 7: add_col_mesh(root, sl, "RoadApproaches", g->road, "road", sub, chunks); break;
+            case 8: add_col_mesh(root, sl, "RoadRamps", g->ramp, "ramp", sub, chunks); break;
+            case 9: add_col_mesh(root, sl, "CrossingDecks", g->deck, "deck", sub, chunks); break;
+            case 10: add_col_mesh(root, sl, "Platforms", g->platform, "platform", sub, chunks); break;
+            case 11: add_col_mesh(root, sl, "SafetyLines", g->safety, "safety", sub, chunks); break;
+            case 12: add_col_mesh(root, sl, "StationBoards", g->board, "board", sub, chunks); break;
+            case 13: add_col_mesh(root, sl, "Footbridges", g->bridge, "bridge", sub, chunks); break;
+            case 14: add_col_mesh(root, sl, "Subways", g->subway, "subway", sub, chunks); break;
             // Scenery (godot/scenery): buildings, signals, vegetation, barriers, water,
             // roads and rail structures, all vertex coloured, per tile.
-            case 15: add_col_mesh(root, sl, "SceneryBuildings", g->s_building, "sc_building"); break;
-            case 16: add_col_mesh(root, sl, "ScenerySignals", g->s_signal, "sc_signal"); break;
-            case 17: add_col_mesh(root, sl, "SceneryTrees", g->s_tree, "sc_tree"); break;
-            case 18: add_col_mesh(root, sl, "SceneryBushes", g->s_bush, "sc_bush"); break;
-            case 19: add_col_mesh(root, sl, "SceneryBarriers", g->s_barrier, "sc_barrier"); break;
-            case 20: add_col_mesh(root, sl, "SceneryWater", g->s_water, "sc_water"); break;
-            case 21: add_col_mesh(root, sl, "SceneryRoads", g->s_road, "sc_road"); break;
-            case 22: add_col_mesh(root, sl, "SceneryStructures", g->s_structure, "sc_structure"); break;
+            case 15: add_col_mesh(root, sl, "SceneryBuildings", g->s_building, "sc_building", sub, chunks); break;
+            case 16: add_col_mesh(root, sl, "ScenerySignals", g->s_signal, "sc_signal", sub, chunks); break;
+            case 17: add_col_mesh(root, sl, "SceneryTrees", g->s_tree, "sc_tree", sub, chunks); break;
+            case 18: add_col_mesh(root, sl, "SceneryBushes", g->s_bush, "sc_bush", sub, chunks); break;
+            case 19: add_col_mesh(root, sl, "SceneryBarriers", g->s_barrier, "sc_barrier", sub, chunks); break;
+            case 20: add_col_mesh(root, sl, "SceneryWater", g->s_water, "sc_water", sub, chunks); break;
+            case 21: add_col_mesh(root, sl, "SceneryRoads", g->s_road, "sc_road", sub, chunks); break;
+            case 22: add_col_mesh(root, sl, "SceneryStructures", g->s_structure, "sc_structure", sub, chunks); break;
             case 23:
-                for (int bi : g->boards)
-                    if (bi >= 0 && bi < (int)world_.boards.size()) add_board_label(root, world_.boards[bi]);
+                if (sub == 0) {
+                    for (int bi : g->boards)
+                        if (bi >= 0 && bi < (int)world_.boards.size()) add_board_label(root, world_.boards[bi]);
+                }
                 break;
             default: break;
         }
+        double stage_ms = now_ms() - stage_t0;
+        if (stage_ms > max_stage_ms_) {
+            max_stage_ms_ = stage_ms;
+            max_stage_index_ = stage * 100 + sub;
+        }
+        if (sub + 1 < chunks) {
+            sl.sub = sub + 1;
+            return false;
+        }
+        sl.sub = 0;
         stage++;
         if (stage >= 24) {
             {
@@ -1429,6 +1644,7 @@ private:
                 sl.instances.clear();
                 sl.geom.reset();
                 sl.stage = 0;
+                sl.sub = 0;
             }
             slots_.clear();
             stop_ = false;
@@ -1487,6 +1703,8 @@ private:
     double max_update_ms_ = 0.0;
     double last_integrate_ms_ = 0.0;
     double max_integrate_ms_ = 0.0;
+    double max_stage_ms_ = 0.0;
+    int max_stage_index_ = -1;
     double initial_load_ms_ = 0.0;
     bool sync_recorded_ = false;
     double initial_sync_end_s_ = 0.0;  // end of the part built at START DRIVING

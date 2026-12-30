@@ -55,8 +55,8 @@ static func weather_label(v: Variant) -> String:
 
 
 static func default_settings() -> Dictionary:
-	# The 28 Rust Settings fields, plus three Godot-only fields (camera_mode,
-	# show_fps, selected_start) that Rust ignores when it reads the file.
+	# The 28 Rust Settings fields, plus four Godot-only fields (camera_mode,
+	# show_fps, selected_start, fps_limit) that Rust ignores when it reads the file.
 	return {
 		"quality": "Medium",
 		"fsr": false,
@@ -95,6 +95,7 @@ static func default_settings() -> Dictionary:
 		"camera_mode": "Chase",
 		"show_fps": false,
 		"selected_start": "",
+		"fps_limit": 0,
 	}
 
 
@@ -288,6 +289,10 @@ func _sanitize() -> void:
 		settings["speed_unit"] = "Kmh"
 	for k in ["fsr", "sharpen", "show_fps", "use_osm_openworld", "explore_reverse", "enforce_speed_limit", "aws_enabled", "motion_blur", "film_look", "light_shafts"]:
 		settings[k] = bool(settings.get(k, default_settings()[k]))
+	var fps_lim: int = int(settings.get("fps_limit", 0))
+	if not [0, 30, 60, 120, 144].has(fps_lim):
+		fps_lim = 0
+	settings["fps_limit"] = fps_lim
 	if not ["Full", "Reduced", "Off"].has(str(settings.get("particles", "Full"))):
 		settings["particles"] = "Full"
 	settings["drive_mode"] = "Timetable" if str(settings.get("drive_mode", "Explore")).to_lower() == "timetable" else "Explore"
@@ -369,6 +374,7 @@ func encode_settings() -> String:
 	lines.append("    camera_mode: %s," % _quoted(str(settings["camera_mode"])))
 	lines.append("    show_fps: %s," % ("true" if bool(settings["show_fps"]) else "false"))
 	lines.append("    selected_start: %s," % _quoted(str(settings["selected_start"])))
+	lines.append("    fps_limit: %d," % int(settings.get("fps_limit", 0)))
 	lines.append(")")
 	return "\n".join(PackedStringArray(lines)) + "\n"
 

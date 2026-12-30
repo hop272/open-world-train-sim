@@ -530,6 +530,7 @@ const OPT_ROWS := [
 	{"key": "weather", "caption": "Weather"},
 	{"key": "use_osm_openworld", "caption": "Use OSM in Open World"},
 	{"key": "map_source", "caption": "Map source"},
+	{"key": "fps_limit", "caption": "FPS limit"},
 	{"key": "ow_time_mode", "caption": "Time (Live / Fixed / Running)", "right": true},
 	{"key": "ow_fixed_hour", "caption": "Fixed hour (24 hour clock)", "right": true},
 	{"key": "ow_start_hour", "caption": "Running start hour", "right": true},
@@ -538,7 +539,8 @@ const OPT_ROWS := [
 	{"key": "ow_wind_ms", "caption": "Wind", "right": true},
 	{"key": "ow_visibility_m", "caption": "Visibility", "right": true},
 ]
-const OPT_LEFT_COUNT := 17
+const OPT_LEFT_COUNT := 18
+const OPT_FPS_LIMITS := [0, 30, 60, 120, 144]
 const OPT_OW_PRESETS := ["Live", "clear", "partly cloudy", "overcast", "rain", "heavy rain", "snow", "fog", "thunder"]
 
 
@@ -613,6 +615,9 @@ func _opt_value(key: String) -> String:
 			return "%.0f m/s" % float(s.get("ow_wind_ms", 2.0))
 		"ow_visibility_m":
 			return OwConditions.format_visibility(float(s.get("ow_visibility_m", 24000.0)))
+		"fps_limit":
+			var fl: int = int(s.get("fps_limit", 0))
+			return "Off" if fl <= 0 else str(fl)
 	return ""
 
 
@@ -744,6 +749,9 @@ func _opt_step(row: int, delta: int) -> void:
 		"ow_visibility_m":
 			s["ow_weather_mode"] = "Preset"
 			s["ow_visibility_m"] = clampf(float(s.get("ow_visibility_m", 24000.0)) + 500.0 * float(delta), 40.0, 40000.0)
+		"fps_limit":
+			var fi: int = OPT_FPS_LIMITS.find(int(s.get("fps_limit", 0)))
+			s["fps_limit"] = int(OPT_FPS_LIMITS[posmod((fi if fi >= 0 else 0) + delta, OPT_FPS_LIMITS.size())])
 	_store.save_settings()
 	options_changed.emit()
 	sync_from_store()

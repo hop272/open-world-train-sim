@@ -267,6 +267,15 @@ func _draw() -> void:
 	last_draw_us = Time.get_ticks_usec() - t_parent
 
 
+func _draw_route_poly(pts: PackedVector2Array, ahead: bool) -> void:
+	if ahead:
+		_canvas.draw_polyline(pts, Color(0.0, 0.0, 0.0, 0.55), 4.2, true)
+		_canvas.draw_polyline(pts, Color(0.96, 0.97, 1.0, 0.95), 2.0, true)
+	else:
+		_canvas.draw_polyline(pts, Color(0.0, 0.0, 0.0, 0.35), 3.2, true)
+		_canvas.draw_polyline(pts, Color(0.66, 0.70, 0.75, 0.65), 1.4, true)
+
+
 func _short_name(name: String, max_w: float, font: Font, fsize: float) -> String:
 	if font.get_string_size(name, HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(fsize))).x <= max_w:
 		return name
@@ -303,23 +312,29 @@ func _draw_canvas() -> void:
 	var s_max: float = _s + half_m * 1.55
 	var i0: int = maxi(0, _lower_bound(s_min) - 1)
 	var i1: int = mini(_rs.size() - 1, _lower_bound(s_max) + 1)
-	var prev_s: float = 0.0
 	var prev_px := Vector2.ZERO
 	var have_prev := false
+	var split_done := false
+	var chain := PackedVector2Array()
 	for i in range(i0, i1 + 1):
 		var px: Vector2 = _to_px(_rp[i], center, scale)
-		if have_prev:
-			var ahead_seg: bool = float(_rs[i]) >= _s
-			if ahead_seg:
-				_canvas.draw_line(prev_px, px, Color(0.0, 0.0, 0.0, 0.55), 4.2, true)
-				_canvas.draw_line(prev_px, px, Color(0.96, 0.97, 1.0, 0.95), 2.0, true)
-			else:
-				_canvas.draw_line(prev_px, px, Color(0.0, 0.0, 0.0, 0.35), 3.2, true)
-				_canvas.draw_line(prev_px, px, Color(0.66, 0.70, 0.75, 0.65), 1.4, true)
-			last_route_points += 1
-		prev_s = float(_rs[i])
+		if not have_prev:
+			chain.append(px)
+			prev_px = px
+			have_prev = true
+			continue
+		var ahead_seg: bool = float(_rs[i]) >= _s
+		if ahead_seg and not split_done:
+			if chain.size() >= 2:
+				_draw_route_poly(chain, false)
+			chain = PackedVector2Array([prev_px, px])
+			split_done = true
+		else:
+			chain.append(px)
+		last_route_points += 1
 		prev_px = px
-		have_prev = true
+	if chain.size() >= 2:
+		_draw_route_poly(chain, split_done)
 	if not _next_station.is_empty() and _next_station.has("pos") and str(_next_station.get("name", "")) != "":
 		var sp: Vector2 = _to_px(_next_station["pos"], center, scale)
 		last_station_px = sp

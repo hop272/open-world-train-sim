@@ -76,7 +76,21 @@ var _sound_panel: Control
 var _sound_font: Font
 var _held_keys := {}
 var _sim_accum := 0.0
+# Rendered position between two fixed 0.05 s simulation steps: the sim runs at
+# 20 Hz and every rendered frame interpolates between its last two states, so
+# the train and camera move every frame instead of jumping three times a second.
+var _prev_car_s := PackedFloat32Array()
+var _prev_s_front := 0.0
+var _prev_wheel_m := 0.0
+var _render_car_s := PackedFloat32Array()
+var _render_s_front := 0.0
+var _render_wheel_m := 0.0
+var _sim_alpha := 0.0
+var _limit_changes: Array = []
 var _blocker_marks: Array = []
+var _blocker_cells: Dictionary = {}
+var _blocker_built_for = null
+const BLOCKER_CELL := 8.0
 var _blocker_age := 99.0
 # Lightly filtered camera height: route height changes are smooth, and these
 # two filters stop any remaining 1 m step or ground clamp from reaching the
@@ -175,6 +189,8 @@ func setup(core_obj, index: int, track_path, store_obj = null) -> void:
 	add_child(sound)
 	sound.setup(store, info, sim.loco_center_offset())
 	_build_sound_overlay()
+	_build_limit_changes()
+	_sync_render_to_sim()
 	_place()
 	_update_sound(0.0)
 
@@ -193,6 +209,7 @@ func _process(delta: float) -> void:
 	_sim_accum += wall
 	var steps: int = 0
 	while _sim_accum >= SIM_STEP and steps < SIM_MAX_STEPS:
+		_snapshot_prev()
 		_step_sim(SIM_STEP)
 		_sim_accum -= SIM_STEP
 		elapsed_s += SIM_STEP
@@ -201,9 +218,11 @@ func _process(delta: float) -> void:
 			sim.set_s_front(path.length)
 			sim.set_speed_mps(0.0)
 			_sim_accum = 0.0
+			_sync_render_to_sim()
 			break
+	_interpolate_render()
 	_stream_update(false)
-	_place()
+	_place(true)
 	if camera_mode == "free" and input_enabled:
 		_update_free_camera(minf(wall, 0.1))
 	_update_camera(wall)
@@ -213,6 +232,45 @@ func _process(delta: float) -> void:
 
 func _stream_s() -> float:
 	return sim.get_s_front() + float(world.route_first_s())
+
+
+func _sync_render_to_sim() -> void:
+	var n: int = sim.car_count()
+	_prev_car_s.resize(n)
+	_render_car_s.resize(n)
+	for i in range(n):
+		var cs: float = sim.car_s(i)
+		_prev_car_s[i] = cs
+		_render_car_s[i] = cs
+	_prev_s_front = sim.get_s_front()
+	_render_s_front = _prev_s_front
+	_prev_wheel_m = sim.wheel_distance_m()
+	_render_wheel_m = _prev_wheel_m
+	_sim_alpha = 0.0
+
+
+func _snapshot_prev() -> void:
+	var n: int = sim.car_count()
+	if _prev_car_s.size() != n:
+		_prev_car_s.resize(n)
+	for i in range(n):
+		_prev_car_s[i] = sim.car_s(i)
+	_prev_s_front = sim.get_s_front()
+	_prev_wheel_m = sim.wheel_distance_m()
+
+
+func _interpolate_render() -> void:
+	var a: float = clampf(_sim_accum / SIM_STEP, 0.0, 1.0)
+	_sim_alpha = a
+	var n: int = sim.car_count()
+	if _render_car_s.size() != n:
+		_render_car_s.resize(n)
+	for i in range(n):
+		var cur: float = sim.car_s(i)
+		var prev: float = float(_prev_car_s[i]) if i < _prev_car_s.size() else cur
+		_render_car_s[i] = lerpf(prev, cur, a)
+	_render_s_front = lerpf(_prev_s_front, sim.get_s_front(), a)
+	_render_wheel_m = lerpf(_prev_wheel_m, sim.wheel_distance_m(), a)
 
 
 # Tell the world where the train is so it loads tiles ahead and unloads tiles
@@ -235,8 +293,11 @@ func _step_sim(dt: float) -> void:
 	sim.step_cars(dt, grades, path.speed_limit_for(sf, sim.consist_length()))
 
 
-func _place() -> void:
-	rig.place(sim, path)
+func _place(use_render: bool = false) -> void:
+	if use_render and _render_car_s.size() == sim.car_count():
+		rig.place(sim, path, _render_car_s, _render_wheel_m)
+	else:
+		rig.place(sim, path)
 	rig.update_cab(sim)
 	rig.set_cab_visible(camera_mode == "cab")
 	if _headlight != null:
@@ -273,6 +334,7 @@ func refresh_view() -> void:
 	if sim == null:
 		return
 	_stream_update(true)
+	_sync_render_to_sim()
 	_place()
 	if camera_mode == "free":
 		_cam_target_init = false
@@ -679,24 +741,45 @@ func _clamp_eye_ground(eye: Vector3) -> Vector3:
 # the target or lifts over it so it never enters a building.
 func _blocker_refresh() -> void:
 	_blocker_age = 0.0
+	if _blocker_built_for == world:
+		return
 	_blocker_marks.clear()
-	if world != null and world.has_method("scenery_info"):
-		var sc = world.scenery_info()
-		if sc is Dictionary:
-			var bm = (sc as Dictionary).get("building_marks", [])
-			if bm is Array:
-				_blocker_marks = bm
+	_blocker_cells.clear()
+	_blocker_built_for = world
+	if world == null or not world.has_method("scenery_info"):
+		return
+	var sc = world.scenery_info()
+	if not (sc is Dictionary):
+		return
+	var bm = (sc as Dictionary).get("building_marks", [])
+	if not (bm is Array):
+		return
+	_blocker_marks = bm
+	for m in bm:
+		if not (m is Dictionary):
+			continue
+		var key := Vector2i(int(floor(float(m.get("x", 0.0)) / BLOCKER_CELL)), int(floor(float(m.get("z", 0.0)) / BLOCKER_CELL)))
+		if not _blocker_cells.has(key):
+			_blocker_cells[key] = []
+		(_blocker_cells[key] as Array).append(m)
 
 
 func _blocked(p: Vector3) -> bool:
-	for m in _blocker_marks:
-		if not (m is Dictionary):
-			continue
-		var mx: float = float(m.get("x", 0.0))
-		var my: float = float(m.get("y", 0.0))
-		var mz: float = float(m.get("z", 0.0))
-		if absf(p.x - mx) < 6.0 and absf(p.z - mz) < 6.0 and p.y > my - 14.0 and p.y < my + 3.0:
-			return true
+	if _blocker_cells.is_empty():
+		return false
+	var cx: int = int(floor(p.x / BLOCKER_CELL))
+	var cz: int = int(floor(p.z / BLOCKER_CELL))
+	for dx in [-1, 0, 1]:
+		for dz in [-1, 0, 1]:
+			var arr = _blocker_cells.get(Vector2i(cx + dx, cz + dz), null)
+			if arr == null:
+				continue
+			for m in (arr as Array):
+				var mx: float = float(m.get("x", 0.0))
+				var my: float = float(m.get("y", 0.0))
+				var mz: float = float(m.get("z", 0.0))
+				if absf(p.x - mx) < 6.0 and absf(p.z - mz) < 6.0 and p.y > my - 14.0 and p.y < my + 3.0:
+					return true
 	return false
 
 
@@ -849,7 +932,7 @@ func _update_camera(dt: float = 0.016) -> void:
 	if cam != null and not cam.current:
 		cam.make_current()
 	var cam_dt: float = clampf(dt, 0.0, 0.1)
-	_blocker_age += 0.016
+	_blocker_age += cam_dt
 	if _blocker_age > 1.0:
 		_blocker_refresh()
 	var axes: Dictionary = _lead_axes()
@@ -980,7 +1063,14 @@ func _push_ui() -> void:
 	}
 	hud.update_state(d)
 	var pos: Vector3 = smp["pos"]
-	minimap.set_train(Vector2(pos.x, pos.z), float(smp["heading"]), sf, lim, next_station, next_signal)
+	var hdg: float = float(smp["heading"])
+	var ui_s: float = sf
+	if is_processing() and _render_s_front > 0.0:
+		var rmp: Dictionary = path.sample(clampf(_render_s_front, 0.0, path.length))
+		pos = rmp["pos"]
+		hdg = float(rmp["heading"])
+		ui_s = clampf(_render_s_front, 0.0, path.length)
+	minimap.set_train(Vector2(pos.x, pos.z), hdg, ui_s, lim, next_station, next_signal)
 
 
 # Nearest path distance and squared distance (metres) for a world x/z point.
@@ -1101,15 +1191,32 @@ func _next_signal_ahead(sf: float, cur_limit: float) -> Dictionary:
 
 # Next lower limit ahead of the train front on the path: [distance_m, limit_kmh]
 # or null when the line keeps the current limit to the end.
+func _build_limit_changes() -> void:
+	_limit_changes.clear()
+	if path == null:
+		return
+	var n: int = mini(path.s_arr.size(), path.l_arr.size())
+	var prev := INF
+	for i in range(n):
+		var l: float = path.l_arr[i]
+		if prev == INF or absf(l - prev) > 0.5:
+			_limit_changes.append({"i": i, "s": path.s_arr[i], "l": l})
+			prev = l
+
+
 func _next_limit_ahead(sf: float, cur: float) -> Variant:
 	var n: int = path.s_arr.size()
 	if n < 2:
 		return null
+	if _limit_changes.is_empty():
+		_build_limit_changes()
 	var i: int = path._segment_index(clampf(sf, 0.0, path.length))
-	for k in range(i + 1, n):
-		var l: float = path.l_arr[k]
+	for e in _limit_changes:
+		if int(e["i"]) <= i:
+			continue
+		var l: float = float(e["l"])
 		if absf(l - cur) > 0.5:
-			return [maxf(0.0, path.s_arr[k] - sf), l]
+			return [maxf(0.0, float(e["s"]) - sf), l]
 	return null
 
 
@@ -1270,5 +1377,6 @@ func simulate(seconds: float) -> void:
 		_step_sim(0.05)
 		_stream_update(true)
 		_update_sound(0.05)
+	_sync_render_to_sim()
 	_place()
 	_push_ui()
