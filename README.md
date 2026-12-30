@@ -1,165 +1,159 @@
 # Open World Train Sim
 
-Open World Train Sim is a Linux train simulator written in Rust and Bevy. It
-loads OpenRails routes and trains, and it has an Open World mode built from
-open map data.
+Open World Train Sim is a train driving simulation in Godot 4 with a C++ core. It follows OpenRails behaviour and formulas, with our own code.
 
-**Status: work in progress.** Some parts are rough and some are not done
-yet. Expect bugs and changes.
+## What it does
 
-## What it is
-
-- **OpenRails route loading.** Load routes and trains you already have on
-  your computer. The loader reads the `ROUTES` and `TRAINS` folders with no
-  conversion step. It reads track, terrain, scenery, shapes, textures, cab
-  views, sounds, consists and activities.
-- **Open World mode.** Pick any start and end on the railway line and any
-  train. The game builds the world along the line while you drive.
-- **Built-in routes and trains.** Built-in routes and British trains work
-  with no extra files.
-
-**Project status:** this is early work. Today you can drive Open World
-from Network Rail and OpenStreetMap data around the train, with stations,
-terrain and loading of other areas. More work is in progress.
-
-There is no timetable, no account and no server.
-
-## Requirements
-
-- Linux
-- A working Vulkan driver
-- A Rust toolchain (edition 2024, Rust 1.97.1 or newer)
-- X11 or Wayland
-- ALSA for sound
-
-Install the system libraries for your distro.
-
-**Arch / CachyOS:**
-
-```sh
-sudo pacman -S --needed base-devel clang pkgconf libxkbcommon wayland \
-    libx11 libxcursor libxi libxrandr libxinerama alsa-lib systemd-libs
-```
-
-**Ubuntu / Debian:**
-
-```sh
-sudo apt install build-essential pkg-config libasound2-dev libudev-dev \
-    libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev \
-    libxrandr-dev libxinerama-dev libvulkan1 mesa-vulkan-drivers
-```
-
-Without `alsa-lib`, the game runs with no sound.
-
-## Build and run
-
-```sh
-git clone https://github.com/hop272/open-world-train-sim.git
-cd open-world-train-sim
-cargo run --release
-```
-
-On a laptop, start with Low or Medium quality in Options.
-
-If a plain cargo command fails on display libraries, use the headless
-wrapper `tools/proof_display.sh`:
-
-```sh
-tools/proof_display.sh cargo build --release --offline
-```
+- **Open World driving from real map data.** The map screen is the start screen. Search for a station or click the map to set a start and end, choose a train and press **START DRIVING**. The map also shows a route preview with length and track count.
+- **Data sources.** Network Rail (NWR) Track Model ZIP, OpenStreetMap and Copernicus DEM GLO-30 terrain. NWR is imported in Options. The Map source option has All, NWR only and OSM only. An OS Open Zoomstack reader exists in the older Rust code; the Godot C++ core does not read Zoomstack (see Data).
+- **Scenery from OpenStreetMap.** Stations, platforms, signals, bridges, tunnels, roads and buildings are built from OSM data.
+- **Map screen, loading screen and cache.** The map screen picks the start and end. The loading screen downloads missing data for the route and shows progress. Map data, OSM data, DEM data, the NWR index and the world cache live on disk and are reused.
+- **Five built-in trains with cabs.** GBRf Class 66 66752 with eight HOA hoppers; InterCity 125 HST 43159 and 43160; Northern Class 158 two-car DMU; Avanti Class 390 Pendolino nine-car; BR Class 08 shunter 08627.
+- **Per-car physics.** Each vehicle has its own mass, speed, Davis resistance, gravity and brake cylinder. Couplers carry draft and buff force with slack. Brake pipe pressure travels from the front car to the rear. Bogie placement follows the rails on gradients and curves.
+- **Weather, time and display.** Live or preset weather, live, fixed or running time of day, sky and lighting driven by time and weather, HUD and minimap.
+- **Pause and save.** Esc opens the pause menu. F6 saves, F9 loads a saved session, and the game autosaves while driving.
 
 ## Controls
 
+### Map screen and start menu
+
+| Input | Action |
+| --- | --- |
+| Click the map or search a station | Pick the start and end points |
+| Drag / mouse wheel | Pan / zoom the map |
+| Set start, Set end, Swap, Clear | Change the route |
+| Train buttons | Choose one of the five built-in trains |
+| START DRIVING | Start the drive |
+| Options, Key Commands, Quit | Top bar buttons |
+| F2 or Tab | Options in the start menu (on the map screen, click Options) |
+
+### Driving
+
 | Key | Action |
 | --- | --- |
-| `F2` | Settings |
-| `F5` | Rescan content folder |
-| `1` to `6` | Views: cab, chase, side, overhead, trackside, free |
-| `C` | Switch cab / chase |
-| `B` | Browse content folder / snap chase camera |
-| `T` | Next trackside spot |
-| `F6` | Save |
-| `F9` | Resume a save |
-| `F3` | FPS counter |
-| `F4` | Sound list |
-| `F7` / `F8` | Hour step back / forward |
-| `Y` | Next weather |
-| `Z` | Electric supply override |
-| `Esc` | Pause |
-| `F10` | Content report |
-| `W` / `S` | Throttle up / down |
-| `A` / `D` | Brake release / apply |
+| `W` / `S` or `Up` / `Down` | Throttle up / down |
+| `D` / `A` or `Right` / `Left` | Brake apply / release |
 | `R` | Reverser |
-| `Space` | Horn |
-| `H` | Bell |
-| `F1` | Key list |
-| `F12` | Clean view (hide or show the on-screen display) |
-| `U` | Speed units km/h / mph |
+| `Space` | Horn. This is not the brake |
+| `E` | Emergency brake. In free camera it raises the camera |
+| `H` (hold) | Bell |
+| `U` | Headlights |
+| `O` | Mute sound |
+| `-` / `=` | Volume down / up |
+| `F2` or `Tab` | Options in the start menu (on the map screen, click Options) |
+| `F3` | FPS counter |
+| `F6` | Save session |
+| `F9` | Resume a save from the start menu, or load the saved session while driving or paused |
+| `F7` / `F8` | Time back / forward 30 minutes |
+| `Y` | Next weather |
+| `F11` | Minimap off / small / large |
+| `F12` | Hide / show HUD and minimap |
+| `Esc` | Pause. In the pause menu, Esc or Enter continues |
+| `F1` | Key Commands |
+| `F4` | Sound list panel |
+| `F10` | Content report (pause menu) |
+| `Backspace` | Restart the route (pause menu) |
+| `G`, `X`, `Z` | Hooks only. G has no switch branch data, X has no AWS warning source, Z toggles a log flag |
 
-Press `F1` in the game to see the full key list.
+The pause menu has Continue, Save your game, Load saved session, Key Commands, Content report, Restart, Main menu and Quit.
 
-## Load a route
+### Cameras
 
-1. Start the game and press `F2`.
-2. Click **Browse...** in the OpenRails content folder row, or press `B`.
-3. Pick the folder that holds `ROUTES` and `TRAINS`, or a folder with a
-   `.trk` file. Press `Space` to use it.
-4. Press `Esc` to go back. The folder is saved for the next start.
-5. Press `F5` to rescan after you add content.
-6. Pick the route and press **Start driving**.
+| Key | Action |
+| --- | --- |
+| `1` to `6` | Cab, chase, side, overhead, trackside, free |
+| `C` | Toggle cab / chase |
+| `B` | Snap chase camera behind the train |
+| `T` | Next trackside spot |
+| Right mouse drag | Look in the cab or orbit outside |
+| Mouse wheel | Chase zoom or move the free camera |
+| `V` | Reset the cab look straight ahead |
+| `I` / `K` | Free camera: move along the line |
+| `J` / `L` | Free camera: strafe left / right |
+| `Q` / `E` | Free camera: lower / raise |
+| `Shift` | Free camera: move faster |
+| `N` / `M` | Free camera: next station / next speed limit sign |
 
-The self-made sample route is in `assets/openrails/SampleLine`. Pick
-`assets/openrails` in the browser to load it.
+## Build and run on Linux
 
-OpenRails and MSTS content is not shipped with the game. The game reads
-files you already have on your computer.
-
-## Data sources
-
-- **Network Rail Track Model** (Great Britain): real track centrelines and
-  switches. The player picks the zip in Options or puts it in `localdata/nwr/`.
-  The game reads the zip read-only and does not ship it.
-- **OpenStreetMap**: railway lines, stations, platforms, buildings, roads,
-  water and land use. Search uses OpenStreetMap Nominatim.
-- **Copernicus DEM GLO-30**: ground heights.
-- **Natural Earth**: map background.
-- **Open-Meteo**: live weather.
-
-OS Open Zoomstack is no longer used.
-
-Full notices are in [CREDITS.md](CREDITS.md) and
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-
-## Checks
-
-Run these checks before you send a change:
+Needs Linux x86-64, Godot 4.5, a C++17 compiler, CMake, git, Python 3, a Vulkan driver, and the distro `scons` package. `scons` is used once for godot-cpp. The train core uses `template_debug` by default.
 
 ```sh
-cargo fmt --all --check
-tools/proof_display.sh cargo test --release --offline
-tools/proof_display.sh cargo build --release --offline
+# godot-cpp for Godot 4.5, built once.
+git clone --depth 1 --branch 4.5 https://github.com/godotengine/godot-cpp.git godot-cpp
+scons -C godot-cpp platform=linux target=template_debug
+
+# Train core -> godot/trains/native/bin/libtrain_core.linux.template_debug.x86_64.so
+GODOT_CPP=/path/to/godot-cpp bash godot/trains/native/build.sh
+
+# World core -> godot/bin/libow_native.so
+bash godot/tools/build_native.sh
+
+# Register the GDExtensions.
+godot --headless --path godot --import
+
+# Run with a cache folder in /tmp.
+OW_CACHE=/tmp/owcache godot --path godot
 ```
 
-`tools/proof_display.sh` uses a private temp folder and software Vulkan, so
-it also works without a display.
+Fish shell form for the train core:
 
-## Get in touch
+```fish
+env GODOT_CPP=$HOME/godot-cpp bash godot/trains/native/build.sh
+```
 
-Use the GitHub issues for bugs and ideas. For security problems, see
-[SECURITY.md](SECURITY.md).
+`bash godot/tools/build_native.sh` calls `godot/tools/get_godot_cpp.sh`, which clones branch 4.5 into `godot/native/third_party/godot-cpp` when it is missing, then builds with CMake. Built `.so` files and the godot-cpp checkout are not committed.
 
-## Licence
+## Data
 
-Open World Train Sim is released under the Anti-Capitalist Software License
-v1.4. See [LICENSE](LICENSE).
+- **NWR Track Model ZIP.** Not bundled and not in the repo. Add it in Options: click Options on the map screen, then Choose Track Model zip (or press F2 or Tab in the start menu). The game reads the zip in place and writes its index to the cache folder. Without it, Britain uses OpenStreetMap rail.
+- **OpenStreetMap and Copernicus DEM GLO-30.** Missing route data is downloaded on the loading screen. The map screen downloads rail tiles and station search data. All of it is cached on disk.
+- **Cache folder.** Set `OW_CACHE` to choose it. Without `OW_CACHE`, `LINUX_TRAINSIM_OPENWORLD_DIR` is used, then `$XDG_DATA_HOME/open-world-train-sim/cache` or `~/.local/share/open-world-train-sim/cache`. Rail, OSM, DEM and NWR index files go there.
+- **OS Open Zoomstack.** The older Rust code reads an OS Open Zoomstack GeoPackage from `localdata/os/`. The Godot C++ core does not read Zoomstack; its source report says "OS Open Zoomstack has no rail layer in this build". The OS maps data button in Options reports that its download hook is not done. Use NWR or OSM rail for this build.
 
-Third-party parts keep their own licences. See
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and
-[CREDITS.md](CREDITS.md).
+## Options and quality
 
-OpenRails and MSTS content is not included.
+Options is available from the map screen's Options button, or with F2 or Tab in the start menu. Rows include Graphics quality (Low, Medium, High), FSR upscaling (On, Off), RCAS sharpening, Sharpen strength, Motion blur, Particles, Vignette and film grain, Light shafts and lamp beams, Sound volume, Mouse sensitivity, Speed units, Speed limit assist, AWS signal warning, Time of day, Weather, Use OSM in Open World, Map source (All, NWR only, OSM only) and the Open World time and weather controls.
 
-## A note
+Graphics quality Low uses 0.67 bilinear scaling and turns off most post effects. Medium is the default. High uses more effects. FSR upscaling uses 0.77 FSR scaling when quality is not Low; with FSR off the scaling is native 1.0. The Low preset always uses the bilinear 0.67 scaling.
 
-This is a hobby project. I make it because I want a good free train
-simulator for Linux. Things will break and change.
+These environment variables switch off parts of the look at startup:
+
+| Variable | Effect |
+| --- | --- |
+| `OW_REFL_OFF=1` | Turns off planar reflections |
+| `OW_SHADOWS_LOW=1` | Uses low sun shadows |
+| `OW_SURF_LITE=1` | Uses the light surface shader at any quality |
+| `OW_AIR_OFF=1` | Turns off light shafts and lamp beams |
+
+Example:
+
+```sh
+OW_REFL_OFF=1 OW_SHADOWS_LOW=1 OW_SURF_LITE=1 OW_AIR_OFF=1 OW_CACHE=/tmp/owcache godot --path godot
+```
+
+## Known limits
+
+- **NWR only.** Rail and the route come from NWR. Terrain is Copernicus DEM only, and OpenStreetMap rail, land cover and water are off. Stations, platforms, signals and lineside still come from OpenStreetMap.
+- **OSM only.** The proof in `godot/core/nwr_proof.gd` drives OSM only on the Stirling to Dunblane route only.
+- **Switch blades.** The NWR data has no separate switch-blade records. NWR turnout geometry comes from the three links at a node; other turnouts use a Hermite curve. Open World has no switch branch data, so G only logs the reason.
+- **Windows.** The Windows package is untested and contains no DLLs.
+- **GPU cost.** Proof rendering used software Vulkan (Mesa llvmpipe) only. No GPU rendering was tested, and the GPU cost of shadows and effects is not measured.
+
+## Licence and credits
+
+Open World Train Sim is our own code, released under the Anti-Capitalist Software License v1.4, copyright 2026 Struan (hop272). See [LICENSE](LICENSE).
+
+Our code follows OpenRails behaviour and formulas. No OpenRails GPL code is copied or linked, and the project is not derived from OpenRails source. OpenRails and MSTS content is not included. See [CREDITS.md](CREDITS.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+| Part | Licence and notice |
+| --- | --- |
+| godot-cpp 4.5 (`godot/tools/get_godot_cpp.sh` clones branch 4.5) | MIT |
+| nlohmann/json 3.11.3 (`godot/data/third_party/nlohmann/json.hpp`) | MIT |
+| miniz 3.0.0 (`godot/data/third_party/miniz`) | Public domain / Unlicense, with an MIT-style notice in the source |
+| earcut (`godot/data/third_party/earcut/earcut.hpp`) | Vendored header; no licence text is included in the repo |
+| zstd 1.5.6, PROJ 9.5.1, libcurl headers (`godot/data/third_party`) | zstd: BSD-3-Clause or GPLv2; PROJ: MIT; libcurl: curl licence |
+| Liberation Sans 2.1.5 (`godot/ui/fonts/LiberationSans-Regular.ttf`, `godot/ui/fonts/LiberationSans-Bold.ttf`) | SIL Open Font License 1.1. Copyright Google 2010 and Red Hat 2012. Full text in [OFL.txt](godot/ui/fonts/OFL.txt) |
+| Train models, cabs, liveries, textures and scenery | Made for this project by its own code. Liveries are approximate and no logos are included |
+| Sounds (`godot/trains/assets/sounds`) | The eight WAV files from the Rust project, generated by its own `assets/sounds/generate.py` |
+| Map data | OpenStreetMap: ODbL 1.0, copyright OpenStreetMap contributors. Copernicus DEM GLO-30: copyright DLR, Airbus and ESA. Network Rail Track Model: Open Government Licence v3.0, copyright Network Rail. Natural Earth: public domain. Open-Meteo: CC BY 4.0. OS Open Zoomstack: Open Government Licence v3.0, Crown copyright (older Rust reader only) |
