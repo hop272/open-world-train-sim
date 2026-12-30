@@ -59,7 +59,7 @@ static func default_settings() -> Dictionary:
 	# show_fps, selected_start) that Rust ignores when it reads the file.
 	return {
 		"quality": "Medium",
-		"fsr": true,
+		"fsr": false,
 		"sharpen": true,
 		"sharpen_amount": 0.35,
 		"motion_blur": true,

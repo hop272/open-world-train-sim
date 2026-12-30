@@ -1034,8 +1034,8 @@ static func apply_quality(nodes: Dictionary, quality: String) -> void:
 	var q: String = quality if ["Low", "Medium", "High"].has(quality) else "Medium"
 	_last_quality = q
 	# Low turns off the heaviest surface layer (parallax depth + contact AO)
-	# as well as SSAO, SSR, planar reflection, blur and the 3D scaling. OW_SURF_LITE=1
-	# forces the same shader fallback at any quality.
+	# as well as SSAO, SSR, planar reflection and blur. It never changes the 3D
+	# render scale. OW_SURF_LITE=1 forces the same shader fallback at any quality.
 	_detail_on = q != "Low" and OS.get_environment("OW_SURF_LITE") != "1"
 	var df: float = 1.0 if detail_on() else 0.0
 	for m in _mats_registry:
@@ -1071,14 +1071,6 @@ static func apply_quality(nodes: Dictionary, quality: String) -> void:
 		fill.visible = true
 	if sky != null:
 		sky.radiance_size = Sky.RADIANCE_SIZE_128 if q == "Low" else Sky.RADIANCE_SIZE_256
-	if we != null:
-		var vp: Viewport = we.get_viewport()
-		if vp != null:
-			if q == "Low":
-				vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
-				vp.scaling_3d_scale = 0.67
-			else:
-				vp.scaling_3d_scale = 1.0
 	# Regenerate the HDRI at the new size and re-apply the time fog density.
 	nodes["hour"] = -999.0
 	apply_time(nodes, float(nodes.get("cur_hour", 12.0)), true)

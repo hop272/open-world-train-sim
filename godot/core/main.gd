@@ -309,17 +309,14 @@ func _on_map_start_requested(point: Dictionary, train_index: int) -> void:
 		map_screen.on_drive_finished(bool(res.get("ok", false)), str(res.get("note", "")))
 
 
-# 3D scaling: quality Low = 0.67 bilinear; FSR on = FSR upscaling 0.77;
-# otherwise native resolution (bilinear 1.0).
+# 3D scaling: native resolution (bilinear 1.0) by default and on every
+# quality preset. FSR upscaling (0.77) only when the user turns FSR on in
+# Options. Low changes effects and shadows, never the 3D render scale.
 func _apply_view_options() -> void:
 	var vp := get_viewport()
 	if vp == null or store == null:
 		return
-	var q := str(store.settings.get("quality", "Medium"))
-	if q == "Low":
-		vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
-		vp.scaling_3d_scale = 0.67
-	elif bool(store.settings.get("fsr", true)):
+	if bool(store.settings.get("fsr", false)):
 		vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR
 		vp.scaling_3d_scale = 0.77
 	else:
@@ -330,7 +327,7 @@ func _apply_view_options() -> void:
 func _options_summary() -> String:
 	var s: Dictionary = store.settings
 	return "quality=%s fsr=%s sharpen=%s amount=%.2f blur=%s particles=%s film=%s shafts=%s volume=%.2f sens=%.2f speed_unit=%s limit=%s aws=%s time=%s weather=%s osm=%s | time_mode=%s fixed=%.2f start=%.2f speed=%s | weather_mode=%s preset=%s wind=%.1f vis=%.0f" % [
-		str(s.get("quality", "Medium")), str(s.get("fsr", true)), str(s.get("sharpen", true)), float(s.get("sharpen_amount", 0.35)),
+		str(s.get("quality", "Medium")), str(s.get("fsr", false)), str(s.get("sharpen", true)), float(s.get("sharpen_amount", 0.35)),
 		str(s.get("motion_blur", true)), str(s.get("particles", "Full")), str(s.get("film_look", true)), str(s.get("light_shafts", true)),
 		float(s.get("master_volume", 0.8)), float(s.get("mouse_sensitivity", 1.0)), str(s.get("speed_unit", "Kmh")),
 		str(s.get("enforce_speed_limit", true)), str(s.get("aws_enabled", false)), str(s.get("time_of_day", 12.0)), str(s.get("weather", "Clear")), str(s.get("use_osm_openworld", true)),
@@ -2331,11 +2328,12 @@ func _run_proof(dir: String) -> void:
 	menu.open_options()
 	await _frames(2)
 	menu._opt_step(4, 1)  # Sound volume 80 % -> 85 %
-	menu._opt_step(1, 1)  # FSR off (proof of toggle)
+	menu._opt_step(1, 1)  # FSR on (proof of toggle; default is off)
 	await _frames(2)
 	await _save(dir, "01b_options_dialog.png")
 	var stxt: String = FileAccess.get_file_as_string(store.settings_path())
-	print("[proof] options: path=%s master_volume=%.2f fsr=%s; settings.ron has fsr: false -> %s" % [store.settings_path(), float(store.settings["master_volume"]), str(store.settings["fsr"]), str(stxt.contains("fsr: false"))])
+	print("[proof] options: path=%s master_volume=%.2f fsr=%s; settings.ron has fsr: true -> %s" % [store.settings_path(), float(store.settings["master_volume"]), str(store.settings["fsr"]), str(stxt.contains("fsr: true"))])
+	menu._opt_step(1, 1)  # FSR off before the Low check (default)
 	menu._opt_step(0, 1)  # Medium -> High
 	var hi_ok: bool = (_env_nodes["env"].environment as Environment).ssr_enabled and (_env_nodes["env"].environment as Environment).ssr_max_steps == 96
 	menu._opt_step(0, 1)  # High -> Low
@@ -2343,10 +2341,9 @@ func _run_proof(dir: String) -> void:
 	print("[proof] quality High ok=%s; Low: glow=%s ssr=%s ssao=%s shadow_max=%.0f scale=%.2f" % [str(hi_ok), str(low_env.glow_enabled), str(low_env.ssr_enabled), str(low_env.ssao_enabled), (_env_nodes["sun"] as DirectionalLight3D).directional_shadow_max_distance, get_viewport().scaling_3d_scale])
 	menu._opt_step(0, 1)  # Low -> Medium
 	menu._opt_step(4, -1)  # Sound back to 80 %
-	menu._opt_step(1, 1)  # FSR back on
 	menu.close_options()
 	var stxt2: String = FileAccess.get_file_as_string(store.settings_path())
-	print("[proof] options restored: quality=%s master_volume=%.2f fsr=%s; settings.ron has fsr: true -> %s" % [str(store.settings["quality"]), float(store.settings["master_volume"]), str(store.settings["fsr"]), str(stxt2.contains("fsr: true"))])
+	print("[proof] options restored: quality=%s master_volume=%.2f fsr=%s; settings.ron has fsr: false -> %s" % [str(store.settings["quality"]), float(store.settings["master_volume"]), str(store.settings["fsr"]), str(stxt2.contains("fsr: false"))])
 	await _frames(1)
 
 	# Flow check through the menu signal: the default real pin (Stirling - Dunblane).

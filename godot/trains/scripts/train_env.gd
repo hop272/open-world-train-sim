@@ -124,7 +124,8 @@ static func install(parent: Node3D) -> Dictionary:
 # Graphics quality setting (Options dialog): Low / Medium / High. Medium is
 # the normal look (the default) with every look effect on at its cheap setting.
 # Low is the cheap setting: no glow, SSR, SSAO, volumetric fog, planar
-# reflection, motion blur or particles, short hard shadows and 3D at 67 %.
+# reflection, motion blur or particles, and short hard shadows. It keeps the
+# native 3D render scale.
 # High raises the shadow distance and softness, SSAO, SSR steps, volumetric
 # fog, planar reflection size and particle counts.
 static func apply_quality(nodes: Dictionary, quality: String) -> void:
