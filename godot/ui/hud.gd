@@ -1,15 +1,6 @@
 extends Control
-# Driving HUD in the Rust Open World look (Rust game, branch main-rc at
-# 110c67de: ui/hud.rs): one small text column at the top left, no background
-# panel. Regular captions in dim grey, bold values in white with a black 1 px
-# shadow. Rows: SPEED, LIMIT, THROTTLE, BRAKE, DIRECTION, SIGNAL, STATION,
-# GRADE, TIME (LOCAL), WEATHER, STATUS. A red / amber warning line appears
-# under them only when there is something to say. F12 hides it; F3 shows FPS.
-#
-# Open World readouts: speed and limits in mph, local 24-hour clock, the next
-# signal aspect and distance, the next station ahead and distance, the current
-# gradient and the weather. The text scales with the screen height so it stays
-# readable at 1080p.
+
+# Driving HUD: one text column at top left. F12 hides it; F3 shows FPS.
 
 const FONT_REGULAR := "res://ui/fonts/LiberationSans-Regular.ttf"
 const FONT_BOLD := "res://ui/fonts/LiberationSans-Bold.ttf"
@@ -96,12 +87,10 @@ func _draw() -> void:
 	var fb := _f(true)
 	if fr == null or fb == null:
 		return
-	# Scale the text with the window height (1080p base, small range).
 	var ui: float = clampf(size.y / 1080.0, 0.9, 1.15)
 	var cap_size: float = 11.0 * ui
 	var val_size: float = 13.0 * ui
 	var col_w: float = 88.0 * ui
-	# Open World uses mph and the local 24-hour clock.
 	var conv: float = 0.621371
 	var unit_txt := "mph"
 	var speed_kmh: float = float(state.get("speed_kmh", 0.0))
@@ -138,7 +127,6 @@ func _draw() -> void:
 			speed_col = HUD_AMBER
 	values["SPEED"] = "%.0f %s" % [speed, unit_txt]
 	colours["SPEED"] = speed_col
-	# LIMIT: current line limit, then the next change ahead when there is one.
 	var next_txt := ""
 	var next = state.get("next_limit", null)
 	if next is Array and limit > 0.0 and (next as Array).size() >= 2:
@@ -155,7 +143,6 @@ func _draw() -> void:
 	colours["BRAKE"] = HUD_TEXT if brake_notch > 0 else HUD_SUB
 	values["DIRECTION"] = direction
 	colours["DIRECTION"] = HUD_TEXT
-	# SIGNAL: the next signal ahead, with its aspect and distance.
 	var sig: Dictionary = state.get("signal", {}) if state.get("signal", {}) is Dictionary else {}
 	if not sig.is_empty() and bool(sig.get("known", false)):
 		var aspect: String = str(sig.get("aspect", "Green"))
@@ -169,7 +156,6 @@ func _draw() -> void:
 	else:
 		values["SIGNAL"] = "No signal ahead"
 		colours["SIGNAL"] = HUD_SUB
-	# STATION: the next station ahead, with its name and distance.
 	var st: Dictionary = state.get("next_station", {}) if state.get("next_station", {}) is Dictionary else {}
 	if not st.is_empty() and str(st.get("name", "")) != "":
 		values["STATION"] = "%s  %s" % [str(st.get("name", "")), _dist_text(float(st.get("dist_m", 0.0)))]
@@ -177,7 +163,6 @@ func _draw() -> void:
 	else:
 		values["STATION"] = "--"
 		colours["STATION"] = HUD_SUB
-	# GRADE: current gradient along the line, with a plain word.
 	var grade_word := "level"
 	if grade > 0.05:
 		grade_word = "uphill"
@@ -194,7 +179,6 @@ func _draw() -> void:
 	last_values = values.duplicate()
 	last_colours = colours.duplicate()
 
-	# One column at the top left: caption, then the bold value.
 	var x := 12.0 * ui
 	var y := 10.0 * ui
 	var row_h: float = maxf(fr.get_height(cap_size), fb.get_height(val_size)) + 0.5 * ui
@@ -207,7 +191,6 @@ func _draw() -> void:
 		_txt(fb, vp, val, val_size, colours.get(name, HUD_TEXT))
 		y += row_h
 
-	# Warning line: only when there is something to say.
 	var warning := ""
 	var warn_col := HUD_RED
 	if limit > 0.0 and excess > 0.5:
@@ -220,7 +203,6 @@ func _draw() -> void:
 	if warning != "":
 		_txt(fb, Vector2(x, y + fb.get_ascent(val_size)), warning, val_size, warn_col)
 
-	# FPS counter, top right, off by default (F3).
 	if show_fps:
 		var fsize := 12.0 * ui
 		_txt(fr, Vector2(size.x - 12.0 - 90.0 * ui, 12.0 * ui + fr.get_ascent(fsize)), "FPS %.0f" % maxf(_fps, 0.0), fsize, HUD_DIM, HORIZONTAL_ALIGNMENT_RIGHT, 90.0 * ui)

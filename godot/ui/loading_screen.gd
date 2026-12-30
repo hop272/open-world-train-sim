@@ -1,7 +1,7 @@
 extends CanvasLayer
-## Loading screen shown while the world builds on a worker thread.
-## Shows a title, a status line, a progress bar and a spinning ring.
-## API: show_loading(title), update_progress(info), hide_loading().
+
+## Loading screen shown while the world builds. API: show_loading(title),
+## update_progress(info), hide_loading().
 
 var _panel: Control
 var _title := ""
@@ -74,15 +74,12 @@ func _on_draw() -> void:
 	var sz: Vector2 = _panel.size
 	var font: Font = ThemeDB.fallback_font
 	_panel.draw_rect(Rect2(Vector2.ZERO, sz), Color(0.055, 0.07, 0.09, 1.0))
-	# Soft top band and accent line.
 	_panel.draw_rect(Rect2(0.0, 0.0, sz.x, 6.0), Color(0.24, 0.62, 0.86, 1.0))
 	_panel.draw_string(font, Vector2(80.0, 150.0), "OPEN WORLD TRAIN SIM", HORIZONTAL_ALIGNMENT_LEFT, -1, 30, Color(0.86, 0.92, 0.97, 1.0))
 	if _title != "":
 		_panel.draw_string(font, Vector2(80.0, 196.0), _title, HORIZONTAL_ALIGNMENT_LEFT, sz.x - 160.0, 22, Color(0.62, 0.72, 0.80, 1.0))
-	# Status line above the bar.
 	var line := status_text()
 	_panel.draw_string(font, Vector2(80.0, 340.0), line, HORIZONTAL_ALIGNMENT_LEFT, sz.x - 160.0, 20, Color(0.93, 0.95, 0.97, 1.0))
-	# Progress bar.
 	var bx := 80.0
 	var by := 368.0
 	var bw: float = maxf(100.0, sz.x - 160.0)
@@ -90,7 +87,6 @@ func _on_draw() -> void:
 	_panel.draw_rect(Rect2(bx, by, bw, bh), Color(0.14, 0.17, 0.21, 1.0))
 	_panel.draw_rect(Rect2(bx, by, bw * _progress, bh), Color(0.29, 0.70, 0.94, 1.0))
 	_panel.draw_string(font, Vector2(bx + bw - 70.0, by - 12.0), "%d %%" % int(round(_progress * 100.0)), HORIZONTAL_ALIGNMENT_RIGHT, 70.0, 16, Color(0.62, 0.72, 0.80, 1.0))
-	# Spinner ring below the bar.
 	var c := Vector2(sz.x * 0.5, 470.0)
 	for i in range(12):
 		var a: float = _angle + TAU * float(i) / 12.0

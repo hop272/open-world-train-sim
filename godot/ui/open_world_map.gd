@@ -1,7 +1,6 @@
 extends Control
-# Open World Mode map screen, ported from the Rust game (src/openworld/map.rs,
-# ui.rs build_map_screen / update_map_labels / map_frame).
-#
+
+# Open World map screen.
 # Signals: back_requested, start_requested(point: Dictionary, train_index: int)
 # API:     setup(core, store), on_shown(), on_drive_finished(ok, note)
 
@@ -30,7 +29,6 @@ const TILE_DEG := 0.25
 const MAP_W := 1024.0
 const MAP_H := 640.0
 
-# ui.rs colours.
 const BG := Color(0.047, 0.078, 0.110)
 const PANEL := Color(0.075, 0.114, 0.152)
 const PANEL_LINE := Color(0.165, 0.235, 0.300)
@@ -339,7 +337,6 @@ func on_drive_finished(ok: bool, note: String) -> void:
 	queue_redraw()
 
 
-# ------------------------------------------------------------ view maths -----
 func _zoom_to_span(z: float) -> float:
 	return minf(1.0, 4.0 / pow(2.0, clampf(z, 0.0, 18.0)))
 
@@ -444,7 +441,6 @@ func _request_paint() -> void:
 	_paint_wanted = true
 
 
-# ------------------------------------------------------------ cache roots ----
 func _cache_roots() -> Array:
 	var home := OS.get_environment("HOME")
 	var cache_base := OS.get_environment("XDG_CACHE_HOME")
@@ -670,9 +666,6 @@ func _norm_name(s: String) -> String:
 	return out
 
 
-# Match any part of a station name, ignoring case, spaces and punctuation.
-# Scans the station index saved on disk, so it covers every area the map has
-# loaded before, not only the current view.
 func _local_station_search(q: String) -> Array:
 	var needle := _norm_name(q)
 	if needle == "":
@@ -716,7 +709,6 @@ func _apostrophe_variant(q: String) -> String:
 	return " ".join(parts)
 
 
-# ------------------------------------------------------------ search --------
 func _on_search_text_changed(text: String) -> void:
 	_search_query = text
 	queue_redraw()
@@ -841,7 +833,6 @@ func _pick_result(i: int) -> void:
 	queue_redraw()
 
 
-# ------------------------------------------------------------ points --------
 func _set_point(target: String, lat: float, lon: float) -> void:
 	var pt := {"picked_lat": lat, "picked_lon": lon, "snapped_lat": lat, "snapped_lon": lon, "name": "", "snap_m": NAN}
 	if _ow != null:
@@ -874,7 +865,6 @@ func _display_name(pt: Dictionary, fallback: String) -> String:
 	return n if n != "" else fallback
 
 
-# ------------------------------------------------------------ preview -------
 func _route_tiles(a_lat: float, a_lon: float, b_lat: float, b_lon: float) -> Array:
 	var dist := _haversine(a_lat, a_lon, b_lat, b_lon)
 	var steps := clampi(int(ceil(dist / 3000.0)), 1, 400)
@@ -992,7 +982,6 @@ func _start_preview() -> void:
 		_rail_loading = true
 		for t in missing:
 			_enqueue_tile_fetch(t, "preview")
-		# NWR plans from its own links at once; OSM tiles still load for the map view.
 		if _map_source() != "OSM only" and _nwr_ensure():
 			_submit_plan()
 	_request_paint()
@@ -1006,7 +995,6 @@ func _line_tiles_covered() -> bool:
 	return true
 
 
-# NWR Track Model planner: top rail source for Britain (All sources, NWR only).
 func _nwr_ensure() -> bool:
 	if _store == null:
 		return false
@@ -1027,14 +1015,6 @@ func _map_source() -> String:
 	return str(_store.settings.get("map_source", "All")) if _store != null else "All"
 
 
-func _nwr_plan_message() -> String:
-	var msrc := _map_source()
-	var nm := str(_start.get("name", "start"))
-	var ne := str(_end.get("name", "end"))
-	var res: Dictionary = _nwr.plan(float(_start["picked_lat"]), float(_start["picked_lon"]), float(_end["picked_lat"]), float(_end["picked_lon"]), nm, ne)
-	return _nwr_plan_handle(res, msrc)
-
-
 func _nwr_plan_handle(res: Dictionary, msrc: String) -> String:
 	if bool(res.get("ok", false)):
 		return ""
@@ -1051,19 +1031,14 @@ func _submit_plan() -> void:
 	if msrc != "OSM only" and _nwr_ensure():
 		var res: Dictionary = _nwr.plan(float(_start["picked_lat"]), float(_start["picked_lon"]), float(_end["picked_lat"]), float(_end["picked_lon"]), _display_name(_start, "start"), _display_name(_end, "end"))
 		if bool(res.get("ok", false)):
-			var pd: Dictionary = res.get("plan", {})
 			_plan_pending = false
-			print("[map] route planned from NWR Track Model link geometry: %.0f m, %d links, source=NWR" % [float(pd.get("length_m", 0.0)), int(pd.get("links_used", 0))])
 			_on_plan_result(res)
 			return
 		var nmsg := _nwr_plan_handle(res, msrc)
-		print("[map] NWR plan not used: %s" % nmsg)
 		if msrc == "NWR only":
 			_plan_pending = false
 			_on_plan_result({"ok": false, "message": nmsg})
 			return
-		# All sources: fall through to OpenStreetMap rail for the gaps, but only
-		# once the OSM rail tiles along the line are loaded.
 		if not _line_tiles_covered():
 			_plan_pending = false
 			_preview_state = "loading"
@@ -1162,7 +1137,6 @@ func _on_plan_result(pl: Dictionary) -> void:
 	queue_redraw()
 
 
-# ------------------------------------------------------------ tiles --------
 func _enqueue_tile_fetch(t: Dictionary, purpose: String, ring: int = -1) -> void:
 	var key := _tile_key(t)
 	if _fetching_tiles.has(key):
@@ -1293,7 +1267,6 @@ func _tile_finish(ok: bool, err: String) -> void:
 	queue_redraw()
 
 
-# ------------------------------------------------------------ Start Driving --
 func _can_start() -> bool:
 	return _preview_state == "ready" and not _plan.is_empty() and bool(_plan.get("can_drive", false)) and not _trains.is_empty() and _selected_train >= 0 and _selected_train < _trains.size()
 
@@ -1354,8 +1327,6 @@ func _on_start_driving() -> void:
 		_status = ""
 		_start_busy = true
 		var point := _make_drive_point()
-		# The main game shows the loading screen at once, downloads missing
-		# data there and then builds the world.
 		emit_signal("start_requested", point, _selected_train)
 		return
 	if _preview_state == "failed" or _start.is_empty() or _end.is_empty():
@@ -1376,9 +1347,6 @@ func _point_route_pts(point: Dictionary) -> PackedFloat64Array:
 	for i in range(n):
 		out.append(float(lats[i]))
 		out.append(float(lons[i]))
-	# A start point without a route polyline (for example a menu pin) still
-	# needs its own position: cache checks and the download bbox use these
-	# points, so an empty list must not make the elevation check skip it.
 	if out.is_empty() and point.has("lat") and point.has("lon"):
 		out.append(float(point["lat"]))
 		out.append(float(point["lon"]))
@@ -1452,16 +1420,12 @@ func _find_cached_area(pts: PackedFloat64Array) -> Dictionary:
 	return {}
 
 
-# Approximate metres between two lat/lon points (short distances).
 func _approx_m(la0: float, lo0: float, la1: float, lo1: float) -> float:
 	var dy := (la1 - la0) * 111320.0
 	var dx := (lo1 - lo0) * 111320.0 * cos(deg_to_rad(0.5 * (la0 + la1)))
 	return sqrt(dx * dx + dy * dy)
 
 
-# Split the route polyline into ~2.5 km chunks, each with its own corridor
-# box (route points +- ~900 m). A long route is fetched as many small Overpass
-# queries and joined afterwards, so no single query covers the whole route.
 func _corridor_build_chunks(pts: PackedFloat64Array) -> Array:
 	var n := int(pts.size() / 2)
 	var chunks: Array = []
@@ -1495,8 +1459,6 @@ func _corridor_build_chunks(pts: PackedFloat64Array) -> Array:
 	return chunks
 
 
-# The game keeps its own local cache folder, made on first use. OW_CACHE and
-# LINUX_TRAINSIM_OPENWORLD_DIR can still point it somewhere else.
 func _corridor_cache_dir() -> String:
 	var cache := OS.get_environment("OW_CACHE")
 	if cache == "":
@@ -1555,14 +1517,11 @@ func _start_corridor_fetch(point: Dictionary, pts: PackedFloat64Array) -> void:
 	_corridor_point["area"] = _corridor_area
 	_corridor_chunks = _corridor_build_chunks(pts)
 	if _corridor_chunks.is_empty():
-		# No route polyline: fall back to one box around the start point.
 		_corridor_chunks = [{"south": float(point["lat"]) - mlat, "west": float(point["lon"]) - mlon, "north": float(point["lat"]) + mlat, "east": float(point["lon"]) + mlon}]
 	_corridor_chunk_i = 0
 	_corridor_part_paths.clear()
 	_corridor_mirror = 0
 	_corridor_step = "osm"
-	# Real number of files to download for this route: Overpass map chunks
-	# plus Copernicus elevation tiles.
 	var dem_n := 0
 	for la in range(int(floor(float(_corridor_bbox["south"]))), int(floor(float(_corridor_bbox["north"]))) + 1):
 		for lo in range(int(floor(float(_corridor_bbox["west"]))), int(floor(float(_corridor_bbox["east"]))) + 1):
@@ -1644,8 +1603,6 @@ func _on_corridor_done(result: int, code: int, _headers: PackedStringArray, body
 			_corridor_abort(_ow.plain_map_error(errmsg))
 
 
-# Join the chunk replies into the one corridor file the world core reads, then
-# remove the chunk files.
 func _corridor_merge_and_dem() -> void:
 	_corridor_step = "merge"
 	_status = "Joining OpenStreetMap data for this route…"
@@ -1755,12 +1712,10 @@ func _corridor_abort(msg: String) -> void:
 	queue_redraw()
 
 
-# ------------------------------------------------------------ process --------
 func _process(_delta: float) -> void:
 	if _ow == null:
 		return
 	var now := Time.get_ticks_msec()
-	# Finished map paints.
 	var pr: Dictionary = _ow.paint_poll()
 	if not pr.is_empty():
 		if int(pr["gen"]) == _paint_gen:
@@ -1774,7 +1729,6 @@ func _process(_delta: float) -> void:
 					print("[OW_MAP_PROOF] map_ready cache_source=%s map_ready_ms=%d ways=%d stations=%d boxes=%d" % [_cache_source, _first_rail_ms, int(_ow.rail_counts().get("ways", 0)), int(_ow.rail_counts().get("stations", 0)), int(_ow.rail_counts().get("boxes", 0))])
 	if _paint_wanted and not _paint_busy and visible:
 		_submit_paint()
-	# Finished route plans.
 	if _plan_pending:
 		var pl: Dictionary = _ow.plan_poll()
 		if not pl.is_empty() and int(pl["gen"]) == _plan_gen:
@@ -1782,8 +1736,6 @@ func _process(_delta: float) -> void:
 			_on_plan_result(pl)
 	_check_preview()
 	_process_tile_queue()
-	# Map rail tiles for the visible area, loaded in rings outward from the
-	# view centre when the view (pan, zoom or search) is stable.
 	if visible and _zoom >= 9.0 and not _corridor_busy and now - _last_view_change_ms > 250 and now >= _map_tile_retry_ms:
 		var ordered := _view_tiles_ordered()
 		var missing: Array = []
@@ -1836,7 +1788,6 @@ func _submit_paint() -> void:
 	_paint_gen = _ow.paint_submit(_cx, _cy, _zoom, start_arr, end_arr, marker_arr, route, stations)
 
 
-# ------------------------------------------------------------ text ----------
 func _truncate(text: String, max_chars: int) -> String:
 	if text.length() <= max_chars:
 		return text
@@ -1934,21 +1885,8 @@ func _warning_text() -> Array:
 	return ["\n".join(parts), col]
 
 
-func _start_hint() -> String:
-	if _can_start():
-		return "The world is built on this computer while you drive. Data is fetched only for this route and saved in the local cache."
-	if _preview_state == "ready":
-		return "Start Driving is off until both ends are on connected standard gauge track."
-	return "The world is built on this computer while you drive. Data is fetched only for this route and saved in the local cache."
-
-
 func _credits_text() -> String:
 	return "%s\n%s  ·  %s\n%s\n%s" % [OSM_CREDIT, NOMINATIM_CREDIT, NATURAL_EARTH_CREDIT, DEM_CREDIT, WEATHER_CREDIT]
-
-
-# ------------------------------------------------------------ layout --------
-func _line_h(font: Font, sz: float) -> float:
-	return font.get_height(int(round(sz)))
 
 
 func _text_w(font: Font, text: String, sz: float) -> float:
@@ -1987,7 +1925,6 @@ func _layout() -> void:
 	_map_rect = Rect2(8.0, top_h + 8.0, W - 8.0 - 8.0 - 8.0 - 398.0, H - top_h - 16.0)
 	_panel_rect = Rect2(W - 8.0 - 398.0, top_h + 8.0, 398.0, H - top_h - 16.0)
 
-	# Top bar.
 	_cmds.append({"t": "rect", "rect": Rect2(0, 0, W, top_h), "bg": TOP_BAR, "border": Color(0, 0, 0, 0)})
 	_cmds.append({"t": "rect", "rect": Rect2(0, top_h - 1.0, W, 1.0), "bg": PANEL_LINE, "border": Color(0, 0, 0, 0)})
 	var fb := _f(true)
@@ -2003,24 +1940,20 @@ func _layout() -> void:
 	_add_button(keys_rect, "Key Commands", "key_commands", null, false, BTN, 12.0, false)
 	_add_button(quit_rect, "Quit", "quit", null, false, BTN, 12.0, false)
 
-	# Map view.
 	if _map_tex != null:
 		_cmds.append({"t": "tex", "rect": _map_rect, "tex": _map_tex})
 	else:
 		_cmds.append({"t": "rect", "rect": _map_rect, "bg": BG, "border": Color(0, 0, 0, 0)})
 	_cmds.append({"t": "frame", "rect": _map_rect, "col": PANEL_LINE})
-	# Hint line.
 	var hint_h := fr.get_height(10.5)
 	var hint_w := _text_w(fr, HINT_LINE, 10.5)
 	var hint_rect := Rect2(_map_rect.position.x + 10.0, _map_rect.end.y - 8.0 - hint_h - 4.0, hint_w + 8.0, hint_h + 4.0)
 	_cmds.append({"t": "rect", "rect": hint_rect, "bg": HINT_BG, "border": Color(0, 0, 0, 0)})
 	_cmds.append({"t": "text", "pos": Vector2(hint_rect.position.x + 4.0, hint_rect.position.y + 2.0 + fr.get_ascent(10.5)), "text": HINT_LINE, "size": 10.5, "col": HINT_TEXT, "bold": false, "width": -1.0, "wrap": false})
-	# Zoom buttons.
 	var zx := _map_rect.end.x - 8.0 - 30.0
 	var zy := _map_rect.position.y + 8.0
 	_add_button(Rect2(zx, zy, 30.0, 28.0), "+", "zoom_in", null, false, BTN, 16.0, true)
 	_add_button(Rect2(zx, zy + 32.0, 30.0, 28.0), "–", "zoom_out", null, false, BTN, 16.0, true)
-	# Small unobtrusive marker while a rail ring is still loading.
 	if _rail_loading and not _corridor_busy:
 		var ring_i := _ring_last
 		var left := maxi(_ring_left, _tile_queue.size() + (1 if _tile_current_active else 0))
@@ -2032,7 +1965,6 @@ func _layout() -> void:
 		_cmds.append({"t": "rect", "rect": mr, "bg": HINT_BG, "border": Color(0, 0, 0, 0)})
 		_cmds.append({"t": "text", "pos": Vector2(mr.position.x + 7.0, mr.position.y + 3.0 + fr.get_ascent(10.0)), "text": mark, "size": 10.0, "col": HINT_TEXT, "bold": false, "width": -1.0, "wrap": false})
 
-	# Right panel.
 	_cmds.append({"t": "rect", "rect": _panel_rect, "bg": PANEL, "border": Color(0, 0, 0, 0)})
 	_cmds.append({"t": "frame", "rect": _panel_rect, "col": PANEL_LINE})
 	var x := _panel_rect.position.x + 10.0
@@ -2040,12 +1972,10 @@ func _layout() -> void:
 	var y := _panel_rect.position.y + 10.0
 	var bottom := _panel_rect.end.y - 8.0
 
-	# Caption ROUTE.
 	y += 3.0
 	y += _add_text(x, y, pw, "ROUTE", 10.5, TEXT_DIM, true) + 4.0
 	y += _add_text(x, y, pw, _start_text(), 12.0, TEXT) + 4.0
 	y += _add_text(x, y, pw, _end_text(), 12.0, TEXT) + 4.0
-	# Route buttons row.
 	_add_button(Rect2(x, y, 86.0, 25.0), "Set start", "set_start", null, _pick == "start", BTN_ACTIVE if _pick == "start" else BTN, 12.0, false)
 	_add_button(Rect2(x + 91.0, y, 80.0, 25.0), "Set end", "set_end", null, _pick == "end", BTN_ACTIVE if _pick == "end" else BTN, 12.0, false)
 	_add_button(Rect2(x + 176.0, y, 56.0, 25.0), "Swap", "swap", null, false, BTN, 12.0, false)
@@ -2053,7 +1983,6 @@ func _layout() -> void:
 	y += 25.0 + 4.0
 	y += _add_text(x, y, pw, _pick_hint(), 11.0, TEXT_WARN) + 4.0
 
-	# SEARCH.
 	y += 3.0
 	y += _add_text(x, y, pw, "SEARCH (RAILWAY STATIONS)", 10.5, TEXT_DIM, true) + 4.0
 	var field_w := pw - 66.0 - 5.0
@@ -2092,7 +2021,6 @@ func _layout() -> void:
 			_add_button(Rect2(x, y, pw, 23.0), _truncate(label, 64), "search_result", i, false, BTN, 11.0, false)
 			y += 23.0 + 4.0
 
-	# ROUTE PREVIEW.
 	y += 3.0
 	y += _add_text(x, y, pw, "ROUTE PREVIEW", 10.5, TEXT_DIM, true) + 4.0
 	var pt := _preview_text()
@@ -2103,7 +2031,6 @@ func _layout() -> void:
 	_add_button(Rect2(x, y, 78.0, 24.0), "Retry", "retry", null, false, BTN, 11.5, false)
 	y += 24.0 + 4.0
 
-	# SHORTCUTS.
 	y += 3.0
 	y += _add_text(x, y, pw, "SHORTCUTS", 10.5, TEXT_DIM, true) + 4.0
 	var pin_items: Array = []
@@ -2111,7 +2038,6 @@ func _layout() -> void:
 		pin_items.append({"text": str(_pins[i].get("name", "")), "arg": i, "active": false})
 	y = _flow_buttons(x, y, pw, pin_items, "shortcut", 24.0, 11.5, false, 5.0, 4.0, false)
 
-	# TRAIN.
 	y += 3.0
 	y += _add_text(x, y, pw, "TRAIN", 10.5, TEXT_DIM, true) + 4.0
 	var items: Array = []
@@ -2119,15 +2045,11 @@ func _layout() -> void:
 		items.append({"text": _truncate(str(_trains[i].get("name", "")), 26), "arg": i, "active": i == _selected_train})
 	y = _flow_buttons(x, y, pw, items, "train", 23.0, 11.0, false, 4.0, 3.0, true)
 
-	# START DRIVING.
 	y += 4.0
 	var ready := _can_start()
 	_add_button(Rect2(x, y, pw, 34.0), "START DRIVING", "start_driving", null, ready, BTN_START if ready else BTN_OFF, 14.5, true)
 	y += 34.0 + 4.0
-	# No text line under the START DRIVING button. Status and errors are shown
-	# in the warning area above, and downloads run on the loading screen.
 
-	# Credits at the bottom of the panel.
 	var cred := _credits_text()
 	var cred_h := fr.get_multiline_string_size(cred, HORIZONTAL_ALIGNMENT_LEFT, pw, 10).y
 	var cred_y := maxf(y + 2.0, bottom - cred_h)
@@ -2182,7 +2104,6 @@ func _draw() -> void:
 			draw_string(f2, Vector2(rect.position.x + 4.0, baseline), str(cmd["text"]), HORIZONTAL_ALIGNMENT_CENTER, rect.size.x - 8.0, sz, TEXT)
 
 
-# ------------------------------------------------------------ input ---------
 func _hit(pos: Vector2) -> Dictionary:
 	for i in range(_btns.size() - 1, -1, -1):
 		var b: Dictionary = _btns[i]

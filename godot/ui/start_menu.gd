@@ -1,16 +1,6 @@
 extends Control
-# Start menu ported 1:1 from the Rust Open World mode main form (Rust game,
-# branch main-rc at 110c67de: ui/menu_ui.rs build_main, ui/menu_combo.rs,
-# ui/menu_actions.rs, ui/ui_theme.rs).
-#
-# Windows Forms grey form (#F0F0F0), seven drop-down style fields on the
-# left (Route, Activity, Locomotive / consist, Starting at, Heading to, Time,
-# Weather), a white details panel on the right, the brand and the main
-# buttons along the bottom, and the key hint line at the very bottom.
-#
-# Only real world start points are listed (OpenStreetMap + Copernicus DEM);
-# there are no built-in demo routes.
-#
+
+# Open World start menu and Options dialog.
 # Signals: start_requested(train_index: int, point_id: String), back_requested,
 #          options_changed, resume_requested
 # API:     setup(core, points, route_points, store), select_train(i), select_point(i),
@@ -26,13 +16,11 @@ signal open_world_requested
 const FONT_REGULAR := "res://ui/fonts/LiberationSans-Regular.ttf"
 const FONT_BOLD := "res://ui/fonts/LiberationSans-Bold.ttf"
 
-# ui_theme.rs colours.
 const BG := Color(0.941, 0.941, 0.941)
 const LIST_BG := Color(1.0, 1.0, 1.0)
 const FIELD_BG := Color(1.0, 1.0, 1.0)
 const BUTTON := Color(0.882, 0.882, 0.882)
 const BUTTON_HOVER := Color(0.898, 0.945, 0.984)
-const BUTTON_PRESSED := Color(0.80, 0.894, 0.969)
 const SELECTED := Color(0.0, 0.471, 0.843)
 const SELECTED_HOVER := Color(0.125, 0.549, 0.922)
 const TEXT_MAIN := Color(0.0, 0.0, 0.0)
@@ -87,7 +75,6 @@ var _options_open := false
 var options_only := false
 var _opt_row := 0
 var _opt_hover := ""
-var _opt_rect := Rect2()
 var _browser_open := false
 var _browser_path := ""
 var _browser_entries: Array = []
@@ -100,7 +87,6 @@ var _nwr_status := "NWR Track Model: not set."
 var _nwr_lines: Array = []
 var _nwr = null
 var _browser_mode := "folder"
-# layout cache
 var _fields := {}
 var _buttons: Array = []
 var _list_rect := Rect2()
@@ -153,7 +139,6 @@ func setup(core_obj, points: Array, route_points: Dictionary = {}, store_obj = n
 	_points = points
 	_route_points = route_points
 	if _store != null:
-		# Last train, route and start point from settings.ron.
 		_train_idx = int(_store.settings.get("selected_train", _train_idx))
 		var want_start: String = str(_store.settings.get("selected_start", ""))
 		var route_i: int = int(_store.settings.get("selected_route", 0))
@@ -189,7 +174,6 @@ func setup(core_obj, points: Array, route_points: Dictionary = {}, store_obj = n
 	queue_redraw()
 
 
-# NWR Track Model: open the remembered zip (or clear) and build the status lines.
 func _nwr_sync() -> void:
 	if not ClassDB.class_exists("OWNwr"):
 		_nwr = null
@@ -214,18 +198,15 @@ func _nwr_sync() -> void:
 		var ndi := int(info.get("diamonds", 0))
 		_nwr_status = "NWR Track Model: %d links, %d nodes (%d switch, %d diamond)%s; %s; index %s at %s; %s" % [nlinks, nnodes, nsw, ndi, ", links carry heights" if bool(info.get("has_z", false)) else ", no link heights (DEM profile)", z, "reused" if bool(info.get("index_hit", false)) else "built", str(info.get("index_path", "")), ownwr_credit()]
 		_nwr_lines = ["NWR Track Model: %d links, %d nodes (%d switch, %d diamond) - %s" % [nlinks, nnodes, nsw, ndi, "links carry heights" if bool(info.get("has_z", false)) else "DEM profile (no link heights)"], "File: %s  |  index %s (%d ms)" % [z, "reused" if bool(info.get("index_hit", false)) else "built", int(round(float(info.get("open_ms", 0.0))))]]
-		print("[options] %s" % _nwr_status)
 	else:
 		_nwr_status = str(info.get("error", "NWR: could not read the zip"))
 		_nwr_lines = ["NWR Track Model error: %s" % _nwr_status, "File: %s" % z]
-		print("[options] NWR import failed: %s" % _nwr_status)
 
 
 func ownwr_credit() -> String:
 	return "Network Rail Track Model (c) Network Rail, Open Government Licence v3.0."
 
 
-# Keep the last train, route and start point in settings.ron.
 func _remember() -> void:
 	if _store == null:
 		return
@@ -238,7 +219,6 @@ func _remember() -> void:
 	_store.save_settings()
 
 
-# Read Time and Weather back from settings (F7/F8/Y, Open World controls).
 func sync_from_store() -> void:
 	if _store == null:
 		return
@@ -297,11 +277,6 @@ func _subtext() -> String:
 	return "No saved session yet."
 
 
-func set_route_points(point_id: String, geometry) -> void:
-	_route_points[point_id] = geometry
-	queue_redraw()
-
-
 func select_train(i: int) -> void:
 	if _trains.is_empty():
 		return
@@ -348,7 +323,6 @@ func press_start() -> bool:
 	return true
 
 
-# ------------------------------------------------------------- model --------
 func _clean_name(n: String) -> String:
 	return n.replace(" (OpenRails)", "").strip_edges()
 
@@ -482,7 +456,6 @@ func _type_jump(ch: String) -> void:
 	queue_redraw()
 
 
-# ------------------------------------------------------------- layout -------
 func _layout() -> void:
 	_w = size.x
 	_h = size.y
@@ -505,7 +478,6 @@ func _layout() -> void:
 		}
 		y += cap_h + 2.0 + 24.0 + 7.0
 
-	# Open list.
 	if _open_field != "" and _fields.has(_open_field):
 		var r: Rect2 = _fields[_open_field]["rect"]
 		var n: int = mini(COMBO_ROWS, _choices(_open_field).size())
@@ -513,7 +485,6 @@ func _layout() -> void:
 	else:
 		_list_rect = Rect2()
 
-	# Bottom bar buttons: brand left, buttons right, aligned to the bottom.
 	_buttons.clear()
 	var defs := [
 		{"id": "help", "label": "Key Commands", "primary": false},
@@ -540,10 +511,7 @@ func _layout() -> void:
 		bx += bw + 8.0
 
 
-# ------------------------------------------------------------- input --------
-# --- Options dialog (Rust Options look: title, white list, - value + rows) ---
 const OPT_QUALITIES := ["Low", "Medium", "High"]
-const OPT_CAMERAS := ["Chase", "Cab", "Side"]
 const OPT_ROWS := [
 	{"key": "quality", "caption": "Graphics quality"},
 	{"key": "fsr", "caption": "FSR upscaling"},
@@ -727,7 +695,6 @@ func _opt_step(row: int, delta: int) -> void:
 			var msrc := ["All", "NWR only", "OSM only"]
 			var mi2: int = msrc.find(str(s.get("map_source", "All")))
 			s["map_source"] = msrc[posmod((mi2 if mi2 >= 0 else 0) + delta, 3)]
-			print("[options] map source: %s" % str(s["map_source"]))
 		"ow_time_mode":
 			var modes := ["Live", "Fixed", "Running"]
 			var mi: int = modes.find(str(s.get("ow_time_mode", "Live")))
@@ -788,7 +755,6 @@ func _options_panel() -> Rect2:
 	return Rect2((_w - pw) * 0.5, (_h - ph) * 0.5, pw, ph)
 
 
-# All Options rects: rows 0..15 left, Open World rows right, buttons, folder block.
 func _opt_geom() -> Dictionary:
 	var p := _options_panel()
 	var lx: float = p.position.x + 18.0
@@ -834,11 +800,6 @@ func _opt_geom() -> Dictionary:
 	btns["nwr_zip"] = Rect2(rx + 116.0, nwr_y + 26.0, 172.0, 22.0)
 	btns["back"] = Rect2(p.end.x - 18.0 - 88.0, p.end.y - 14.0 - 28.0, 88.0, 28.0)
 	return {"panel": p, "rows": rows, "buttons": btns, "lb": lb, "rt": rt, "tafter": tafter, "wt": wt, "wafter": wafter, "nwr_y": nwr_y, "lx": lx, "rx": rx, "lw": lw, "rw": rw, "top": top}
-
-
-func _opt_row_rects(row: int) -> Dictionary:
-	var g := _opt_geom()
-	return (g["rows"] as Array)[clampi(row, 0, OPT_ROWS.size() - 1)]
 
 
 func _opt_hit(pos: Vector2) -> Dictionary:
@@ -941,7 +902,6 @@ func _browser_enter(index: int) -> void:
 	var e: Dictionary = _browser_entries[index]
 	var p := str(e["path"])
 	if not bool(e.get("dir", true)):
-		# A chosen .zip file in the NWR zip picker: import it now.
 		if _browser_mode == "nwr_zip" and p.to_lower().ends_with(".zip"):
 			_browser_path = p
 			_browser_use()
@@ -970,13 +930,11 @@ func _browser_use() -> void:
 		_store.settings["openrails_folder"] = _browser_path
 		_store.save_settings()
 		_scan_openrails_folder()
-		print("[options] OpenRails folder set: %s; %s" % [_browser_path, _folder_status])
 		options_changed.emit()
 	_browser_open = false
 	queue_redraw()
 
 
-# Test hook: import a chosen zip directly (also used by the proof script).
 func nwr_import_zip(path: String) -> Dictionary:
 	if _store == null:
 		return {"ok": false, "error": "no settings store"}
@@ -1034,13 +992,10 @@ func _opt_button(id: String) -> void:
 			_browser_open_at()
 		"folder_reload":
 			_scan_openrails_folder()
-			print("[options] OpenRails folder reload: %s" % _folder_status)
 			options_changed.emit()
 		"os_data":
 			_os_status = "OS maps data: download hook for a later job (not downloaded)."
-			print("[options] %s" % _os_status)
 		"nwr_site":
-			print("[options] NWR Track Model data site: https://www.networkrail.co.uk/industry-and-commercial/information-for-industry/operational-data/ (open in your browser; no browser opened here)")
 			_nwr_lines[0] = "Data site: networkrail.co.uk -> operational data -> Track Model (open in your browser)."
 		"nwr_zip":
 			_browser_open_at("nwr_zip")
@@ -1060,7 +1015,6 @@ func _opt_button(id: String) -> void:
 
 
 func _hit(pos: Vector2) -> Dictionary:
-	# Open list rows first (they sit above everything).
 	if _open_field != "" and _list_rect.size.y > 0.0:
 		var inner := Rect2(_list_rect.position.x + 3.0, _list_rect.position.y + 3.0, _list_rect.size.x - 6.0, _list_rect.size.y - 6.0)
 		if inner.has_point(pos):
@@ -1299,15 +1253,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 				_step_menu_weather(1)
 
 
-# ------------------------------------------------------------- drawing ------
 func _text(font: Font, x: float, y_top: float, s: String, fsize: float, col: Color, width: float = -1.0, align: int = HORIZONTAL_ALIGNMENT_LEFT) -> void:
 	draw_string(font, Vector2(x, y_top + font.get_ascent(fsize)), s, align, width, int(round(fsize)), col)
-
-
-func _wrap_height(font: Font, s: String, fsize: float, width: float) -> float:
-	if s == "":
-		return 0.0
-	return font.get_multiline_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, width, int(round(fsize))).y
 
 
 func _draw_control(r: Rect2, fill: Color, border: Color) -> void:
@@ -1322,27 +1269,21 @@ func _draw() -> void:
 	var fb := _f(true)
 	draw_rect(Rect2(0, 0, _w, _h), BG, true)
 
-	# ---- Left column: seven fields ----
 	for f in ROW_ORDER:
 		var cap: Vector2 = _fields[f]["caption"]
 		var r: Rect2 = _fields[f]["rect"]
 		_text(fr, cap.x, cap.y, str(CAPTIONS[f]), 12.0, TEXT_MAIN)
 		_draw_control(r, FIELD_BG, FIELD_BORDER)
-		# Current choice on the left, 5 px margin.
 		_text(fr, r.position.x + 6.0, r.position.y + (r.size.y - fr.get_height(12.0)) * 0.5, _field_label(f), 12.0, TEXT_MAIN, r.size.x - 6.0 - 19.0)
-		# Arrow button on the right: 19 px wide, grey, left border.
 		var ar := Rect2(r.end.x - 1.0 - 19.0, r.position.y + 1.0, 19.0, r.size.y - 2.0)
 		draw_rect(ar, BUTTON, true)
 		draw_line(Vector2(ar.position.x, ar.position.y), Vector2(ar.position.x, ar.end.y), BUTTON_BORDER, 1.0)
-		# Small down triangle (the Windows combo arrow); the font has no "▾" glyph.
 		var ac := ar.position + ar.size * 0.5
 		draw_colored_polygon(PackedVector2Array([ac + Vector2(-3.5, -1.5), ac + Vector2(3.5, -1.5), ac + Vector2(0.0, 2.5)]), TEXT_MAIN)
-	# Hint text under the fields (margin-top 6, 11 px, dim).
 	var last: Rect2 = _fields["weather"]["rect"]
 	var hint_y: float = last.end.y + 7.0 + 6.0
 	draw_multiline_string(fr, Vector2(18.0, hint_y + fr.get_ascent(11.0)), HINT, HORIZONTAL_ALIGNMENT_LEFT, 340.0, 11, -1, TEXT_DIM)
 
-	# ---- Right column: white details panel ----
 	var d := _details_rect
 	_draw_control(d, LIST_BG, BORDER)
 	var dx: float = d.position.x + 11.0
@@ -1378,7 +1319,6 @@ func _draw() -> void:
 		if txt == "":
 			dy += ff.get_height(sz) + 2.0
 			continue
-		# Each line in the Rust panel is its own text block; wrap long ones to the panel width.
 		if txt.contains("\n"):
 			draw_multiline_string(ff, Vector2(dx, dy + ff.get_ascent(sz)), txt, HORIZONTAL_ALIGNMENT_LEFT, dw, int(round(sz)), -1, TEXT_MAIN)
 			dy += ff.get_multiline_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, dw, int(round(sz))).y + 2.0
@@ -1394,7 +1334,6 @@ func _draw() -> void:
 		var sy: float = d.end.y - 12.0 - fr.get_height(12.0)
 		draw_multiline_string(fr, Vector2(dx, sy + fr.get_ascent(12.0)), _status, HORIZONTAL_ALIGNMENT_LEFT, dw, 12, -1, TEXT_ERROR)
 
-	# ---- Bottom bar: brand and buttons ----
 	var brand_y: float = _bar_y + 36.0 - fb.get_height(18.0) - 1.0 - fr.get_height(10.5)
 	_text(fb, 18.0, brand_y, "Open World Train Sim", 18.0, BRAND_COL)
 	_text(fr, 18.0, brand_y + fb.get_height(18.0) + 1.0, _subtext(), 10.5, TEXT_DIM)
@@ -1411,11 +1350,9 @@ func _draw() -> void:
 		var ty: float = r.position.y + (r.size.y - ff.get_height(sz)) * 0.5
 		_text(ff, tx, ty, str(b["label"]), sz, TEXT_MAIN)
 
-	# ---- Footer hint ----
 	var foot_y: float = _bar_y + 36.0 + 10.0
 	_text(fr, 18.0, foot_y, FOOTER, 10.5, TEXT_DIM)
 
-	# ---- Open drop-down list (above everything, 100% field width) ----
 	if _open_field != "" and _list_rect.size.y > 0.0:
 		var lr := _list_rect
 		_draw_control(lr, LIST_BG, FIELD_BORDER)
@@ -1438,7 +1375,6 @@ func _draw() -> void:
 				lbl = lbl.substr(0, 55) + "…"
 			_text(fr, rr.position.x + 6.0, rr.position.y + (ROW_H - fr.get_height(12.5)) * 0.5, lbl, 12.5, WHITE if sel else TEXT_MAIN, rr.size.x - 12.0)
 
-	# ---- Key commands panel (F1 / Key Commands) ----
 	if _help_open:
 		draw_rect(Rect2(0, 0, _w, _h), Color(0, 0, 0, 0.25), true)
 		var hw := 800.0
@@ -1449,9 +1385,7 @@ func _draw() -> void:
 		var help := "DRIVING  W / Up throttle up   S / Down throttle down   D / Right brake apply   A / Left brake release\n         R reverser   Space horn   H bell (hold)   O mute   - / = volume   F4 sound list\n         X cancel AWS warning *   G switch points *   Z electric override *\n         F6 save   F9 load   F3 FPS   F7 / F8 time -/+ 30 min   Y next weather\n         E emergency brake (Godot extra)   U headlights (Godot extra)   V cab look reset\nVIEWS    1 Cab   2 Chase   3 Side   4 Overhead   5 Trackside   6 Free   C cab / chase\n         B snap chase behind   T next trackside spot (Trackside view)   Right mouse look / orbit\n         Mouse wheel: zoom chase, move free camera\nFREE     I / K along line   J / L strafe   Q / E lower / raise   Shift faster   N station   M speed limit\nCAB      Hold right mouse button to look around;  V look ahead.\nPAUSE    Esc / Enter continue   F6 save   F9 load   F1 Key Commands   F10 content report\n         Backspace restart   F12 hide HUD\nMENU     Enter Start   F2 Options   F1 Key Commands   F9 Resume   Left/Right route   Up/Down train\n         Click a box to open its list; Up/Down move, Enter pick, Esc close\nNOTES    * G, X and Z do nothing harmful yet: this build has no switch branch data, no\n         signal aspect model and no electric supply warning source; they log and change nothing.\n         In Free view E raises the camera and L strafes (not brake / headlights).\nClick anywhere to close."
 		draw_multiline_string(fr, Vector2(hr.position.x + 14.0, hr.position.y + 38.0 + fr.get_ascent(12.0)), help, HORIZONTAL_ALIGNMENT_LEFT, hw - 28.0, 12.0, -1, TEXT_MAIN)
 
-	# ---- Options dialog (F2 / Options...) ----
 	if options_only:
-		# Options from the map: cover the launcher so only the options panel shows.
 		draw_rect(Rect2(0, 0, _w, _h), Color(0.02, 0.03, 0.05, 1.0), true)
 	if _options_open:
 		draw_rect(Rect2(0, 0, _w, _h), Color(0, 0, 0, 0.32), true)
@@ -1495,7 +1429,6 @@ func _draw() -> void:
 		_text(fr, osb.position.x, osb.position.y + (osb.size.y - fr.get_height(10.5)) * 0.5, "Check maps data", 10.5, TEXT_MAIN, osb.size.x, HORIZONTAL_ALIGNMENT_CENTER)
 		_text(fr, lx + 6.0, lb + 104.0, _os_status, 10.5, TEXT_DIM, lw - 12.0)
 		_text(fr, lx + 6.0, lb + 136.0, "Help: every row changes the next drive and is saved in settings.ron.  Time (menu) and Weather (menu) set the Open World time and weather to Fixed or Preset.  While driving: F7 = 30 min back, F8 = 30 min on, Y = next weather preset.", 10.5, TEXT_DIM, lw - 12.0)
-		# Right column: Open World time and weather
 		var rt: float = g["rt"]
 		_text(fb, rx + 6.0, rt + 2.0, "Open World time", 13.5, TEXT_MAIN)
 		var tafter: float = g["tafter"]
@@ -1526,7 +1459,6 @@ func _draw() -> void:
 		_draw_control(bk, BUTTON_HOVER if _opt_hover == "button:back" else BUTTON, BUTTON_BORDER)
 		_text(fr, bk.position.x, bk.position.y + (bk.size.y - fr.get_height(13.0)) * 0.5, "Back", 13.0, TEXT_MAIN, bk.size.x, HORIZONTAL_ALIGNMENT_CENTER)
 		_text(fr, p.position.x + 18.0, bk.position.y + (bk.size.y - fr.get_height(10.0)) * 0.5, "Up/Down: row.  Left/Right: change.  F7/F8: time.  Y: weather.  Esc: close.", 10.0, TEXT_DIM)
-		# Folder browser overlay
 		if _browser_open:
 			draw_rect(Rect2(0, 0, _w, _h), Color(0, 0, 0, 0.35), true)
 			var bp := Rect2((_w - 760.0) * 0.5, (_h - 460.0) * 0.5, 760.0, 460.0)
