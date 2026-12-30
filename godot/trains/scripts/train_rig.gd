@@ -45,16 +45,20 @@ func setup(core_obj, train_index: int) -> void:
 # Put every vehicle on the line at its own position along the path. Each
 # body is fitted through its front and rear bogie rail heights, so it pitches
 # on gradients and follows the chord of a curve without floating or sinking.
-func place(sim, path) -> void:
+func place(sim, path, car_s_override = null, wheel_m_override = null) -> void:
 	var n: int = model.vehicle_count()
+	var use_override: bool = car_s_override is PackedFloat32Array and (car_s_override as PackedFloat32Array).size() >= n
 	for i in range(n):
 		var v: Node3D = model.vehicle(i)
-		var cs: float = sim.car_s(i)
+		var cs: float = float(car_s_override[i]) if use_override else sim.car_s(i)
 		var half: float = float(_bogie_half[i]) if i < _bogie_half.size() else 0.0
 		v.global_transform = path.transform_vehicle(cs, half)
 		if sim.has_method("set_car_tilt_rad"):
 			sim.set_car_tilt_rad(i, path.bogie_tilt(cs, half))
-	model.set_wheel_distance(sim.wheel_distance_m())
+	var wheel_m: float = sim.wheel_distance_m()
+	if wheel_m_override != null:
+		wheel_m = float(wheel_m_override)
+	model.set_wheel_distance(wheel_m)
 
 
 func update_cab(sim) -> void:

@@ -69,6 +69,7 @@ func _ready() -> void:
 		return
 	core = ClassDB.instantiate("TrainCore")
 	store = AppStore.new()
+	_apply_fps_limit()
 	var stream_dir := OS.get_environment("OW_STREAM_PROOF")
 	if stream_dir != "":
 		var proof = load("res://stream/stream_proof.gd").new()
@@ -316,6 +317,11 @@ func _on_map_start_requested(point: Dictionary, train_index: int) -> void:
 # 3D scaling: native resolution (bilinear 1.0) by default and on every
 # quality preset. FSR upscaling (0.77) only when the user turns FSR on in
 # Options. Low changes effects and shadows, never the 3D render scale.
+func _apply_fps_limit() -> void:
+	var cap: int = int(store.settings.get("fps_limit", 0)) if store != null else 0
+	Engine.max_fps = cap if cap > 0 else 0
+
+
 func _apply_view_options() -> void:
 	var vp := get_viewport()
 	if vp == null or store == null:
@@ -350,6 +356,7 @@ func _on_options_changed() -> void:
 		return
 	TrainEnv.apply_quality(_env_nodes, str(store.settings.get("quality", "Medium")))
 	_apply_view_options()
+	_apply_fps_limit()
 	if _fx != null:
 		_fx.set_quality(str(store.settings.get("quality", "Medium")))
 		_fx.apply_options()
