@@ -39,8 +39,8 @@ void fragment() {
 	vec3 n = normalize(wnrm);
 	vec3 view_w = normalize(CAMERA_POSITION_WORLD - wpos);
 	float dist = length(CAMERA_POSITION_WORLD - wpos);
-	float near_fade = 1.0 - smoothstep(70.0, 180.0, dist);
-	float ns = normal_strength * mix(0.30, 1.0, near_fade);
+	float near_fade = 1.0 - smoothstep(55.0, 150.0, dist);
+	float ns = normal_strength * near_fade;
 	bool stone = vcol.a > 0.5;
 	vec2 uva = vec2(UV.x * across_m, UV.y * along_m) * repeats;
 	vec2 uvb = uva * 0.41 + vec2(0.37, 0.61);

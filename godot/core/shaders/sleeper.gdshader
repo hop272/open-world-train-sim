@@ -33,8 +33,8 @@ void fragment() {
 	vec2 uv = UV * 0.48;
 	vec2 uvc = UV * 0.9;
 	float dist = length(CAMERA_POSITION_WORLD - wpos);
-	float near_fade = 1.0 - smoothstep(40.0, 130.0, dist);
-	float ns = normal_strength * mix(0.30, 1.0, near_fade);
+	float near_fade = 1.0 - smoothstep(30.0, 110.0, dist);
+	float ns = normal_strength * near_fade;
 	vec3 tA = texture(timber_albedo, uv).rgb;
 	vec3 tR = texture(timber_rough, uv).rgb;
 	vec3 tN = texture(timber_normal, uv).xyz * 2.0 - 1.0;

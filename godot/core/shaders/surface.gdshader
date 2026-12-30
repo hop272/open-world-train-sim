@@ -112,8 +112,8 @@ void fragment() {
 	// Strong detail normals shimmer at distance. Fade them out smoothly so
 	// walls and roofs stay steady while the camera moves. Texture coordinates
 	// stay purely in world space: no view-dependent offset.
-	float far_fade = 1.0 - smoothstep(90.0, 260.0, dist);
-	float ns = normal_strength * mix(0.45, 1.0, far_fade);
+	float far_fade = 1.0 - smoothstep(70.0, 220.0, dist);
+	float ns = normal_strength * far_fade;
 	vec3 p = wpos;
 	vec3 alb;
 	vec3 rgh;

@@ -571,7 +571,7 @@ func _opt_value(key: String) -> String:
 		"sharpen":
 			return "On" if bool(s.get("sharpen", true)) else "Off"
 		"sharpen_amount":
-			return "%.2f" % float(s.get("sharpen_amount", 0.35))
+			return "%.2f" % float(s.get("sharpen_amount", 0.15))
 		"motion_blur":
 			return "On" if bool(s.get("motion_blur", true)) else "Off"
 		"particles":
@@ -657,7 +657,7 @@ func _opt_step(row: int, delta: int) -> void:
 		"sharpen":
 			s["sharpen"] = not bool(s.get("sharpen", true))
 		"sharpen_amount":
-			var sa: float = snappedf(float(s.get("sharpen_amount", 0.35)) + 0.05 * float(delta), 0.01)
+			var sa: float = snappedf(float(s.get("sharpen_amount", 0.15)) + 0.05 * float(delta), 0.01)
 			s["sharpen_amount"] = clampf(sa, 0.0, 1.0)
 		"motion_blur":
 			s["motion_blur"] = not bool(s.get("motion_blur", true))
