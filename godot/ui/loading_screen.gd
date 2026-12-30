@@ -1,14 +1,14 @@
 extends CanvasLayer
-## Loading screen shown while the world builds on a worker thread.
-## Shows a title, a status line, a progress bar and a spinning ring.
-## API: show_loading(title), update_progress(info), hide_loading().
+# Loading screen shown while the world builds on a worker thread.
+# API: show_loading(title), update_progress(info), hide_loading(), status_text().
+
+const UI = preload("res://ui/ui_theme.gd")
 
 var _panel: Control
 var _title := ""
 var _stage := "Starting"
 var _detail := ""
 var _progress := 0.0
-var _angle := 0.0
 var _tiles_done := 0
 var _tiles_total := 0
 var _steps_done := 0
@@ -23,7 +23,6 @@ func _ready() -> void:
 	add_child(_panel)
 	_panel.draw.connect(_on_draw)
 	visible = false
-	set_process(false)
 
 
 func show_loading(title: String) -> void:
@@ -35,9 +34,7 @@ func show_loading(title: String) -> void:
 	_tiles_total = 0
 	_steps_done = 0
 	_steps_total = 0
-	_angle = 0.0
 	visible = true
-	set_process(true)
 	_panel.queue_redraw()
 
 
@@ -54,45 +51,40 @@ func update_progress(info: Dictionary) -> void:
 
 func hide_loading() -> void:
 	visible = false
-	set_process(false)
 
 
 func status_text() -> String:
 	if _steps_total > 0:
-		return "%s (%d / %d)" % [_stage, _steps_done, _steps_total]
+		return "%s (%d of %d)" % [_stage, _steps_done, _steps_total]
 	if _detail != "" and _detail != _stage:
-		return "%s  -  %s" % [_stage, _detail]
+		return "%s. %s" % [_stage, _detail]
 	return _stage
-
-
-func _process(delta: float) -> void:
-	_angle = fmod(_angle + delta * 5.0, TAU)
-	_panel.queue_redraw()
 
 
 func _on_draw() -> void:
 	var sz: Vector2 = _panel.size
-	var font: Font = ThemeDB.fallback_font
-	_panel.draw_rect(Rect2(Vector2.ZERO, sz), Color(0.055, 0.07, 0.09, 1.0))
-	# Soft top band and accent line.
-	_panel.draw_rect(Rect2(0.0, 0.0, sz.x, 6.0), Color(0.24, 0.62, 0.86, 1.0))
-	_panel.draw_string(font, Vector2(80.0, 150.0), "OPEN WORLD TRAIN SIM", HORIZONTAL_ALIGNMENT_LEFT, -1, 30, Color(0.86, 0.92, 0.97, 1.0))
+	var fd := UI.display(false)
+	var fdb := UI.display(true)
+	var fb := UI.body()
+	var ft := UI.tabular(fb)
+	_panel.draw_rect(Rect2(Vector2.ZERO, sz), UI.PAGE, true)
+	var cw: float = minf(760.0, sz.x - 96.0)
+	var ch := 300.0
+	var card := Rect2((sz.x - cw) * 0.5, maxf(48.0, (sz.y - ch) * 0.5), cw, ch)
+	UI.draw_box(_panel, card, UI.CARD, UI.RADIUS_XL, UI.BORDER, 1)
+	var x := card.position.x + 36.0
+	var w := card.size.x - 72.0
+	UI.draw_box(_panel, Rect2(x, card.position.y + 36.0, 36.0, 4.0), UI.ACCENT, UI.RADIUS_SM)
+	UI.text(_panel, fdb, x, card.position.y + 52.0, "Open World Train Sim", 30.0, UI.TEXT)
 	if _title != "":
-		_panel.draw_string(font, Vector2(80.0, 196.0), _title, HORIZONTAL_ALIGNMENT_LEFT, sz.x - 160.0, 22, Color(0.62, 0.72, 0.80, 1.0))
-	# Status line above the bar.
+		UI.text(_panel, fd, x, card.position.y + 96.0, _title, 19.0, UI.MUTED, w)
 	var line := status_text()
-	_panel.draw_string(font, Vector2(80.0, 340.0), line, HORIZONTAL_ALIGNMENT_LEFT, sz.x - 160.0, 20, Color(0.93, 0.95, 0.97, 1.0))
-	# Progress bar.
-	var bx := 80.0
-	var by := 368.0
-	var bw: float = maxf(100.0, sz.x - 160.0)
-	var bh := 16.0
-	_panel.draw_rect(Rect2(bx, by, bw, bh), Color(0.14, 0.17, 0.21, 1.0))
-	_panel.draw_rect(Rect2(bx, by, bw * _progress, bh), Color(0.29, 0.70, 0.94, 1.0))
-	_panel.draw_string(font, Vector2(bx + bw - 70.0, by - 12.0), "%d %%" % int(round(_progress * 100.0)), HORIZONTAL_ALIGNMENT_RIGHT, 70.0, 16, Color(0.62, 0.72, 0.80, 1.0))
-	# Spinner ring below the bar.
-	var c := Vector2(sz.x * 0.5, 470.0)
-	for i in range(12):
-		var a: float = _angle + TAU * float(i) / 12.0
-		var alpha: float = 0.15 + 0.85 * float(i) / 12.0
-		_panel.draw_circle(c + Vector2(cos(a), sin(a)) * 24.0, 4.5, Color(0.78, 0.90, 1.0, alpha))
+	UI.text(_panel, fb, x, card.position.y + 148.0, line, 14.0, UI.TEXT, w - 70.0)
+	UI.text(_panel, ft, x, card.position.y + 148.0, "%d %%" % int(round(_progress * 100.0)), 14.0, UI.MUTED, w, HORIZONTAL_ALIGNMENT_RIGHT)
+	var bar := Rect2(x, card.position.y + 182.0, w, 10.0)
+	UI.draw_box(_panel, bar, UI.BORDER, UI.RADIUS_SM)
+	if _progress > 0.0:
+		UI.draw_box(_panel, Rect2(bar.position.x, bar.position.y, maxf(bar.size.x * _progress, 6.0), bar.size.y), UI.ACCENT, UI.RADIUS_SM)
+	if _detail != "" and _detail != _stage:
+		UI.text(_panel, fb, x, card.position.y + 210.0, _detail, 12.5, UI.MUTED, w)
+	UI.text(_panel, fb, x, card.end.y - 40.0, "The line is built on this computer while the view loads. Data already saved in the local cache is not fetched again.", 12.5, UI.MUTED, w)

@@ -23,26 +23,7 @@ signal options_changed
 signal resume_requested
 signal open_world_requested
 
-const FONT_REGULAR := "res://ui/fonts/LiberationSans-Regular.ttf"
-const FONT_BOLD := "res://ui/fonts/LiberationSans-Bold.ttf"
-
-# ui_theme.rs colours.
-const BG := Color(0.941, 0.941, 0.941)
-const LIST_BG := Color(1.0, 1.0, 1.0)
-const FIELD_BG := Color(1.0, 1.0, 1.0)
-const BUTTON := Color(0.882, 0.882, 0.882)
-const BUTTON_HOVER := Color(0.898, 0.945, 0.984)
-const BUTTON_PRESSED := Color(0.80, 0.894, 0.969)
-const SELECTED := Color(0.0, 0.471, 0.843)
-const SELECTED_HOVER := Color(0.125, 0.549, 0.922)
-const TEXT_MAIN := Color(0.0, 0.0, 0.0)
-const TEXT_DIM := Color(0.35, 0.35, 0.35)
-const TEXT_ERROR := Color(0.75, 0.0, 0.0)
-const BORDER := Color(0.49, 0.49, 0.49)
-const BUTTON_BORDER := Color(0.678, 0.678, 0.678)
-const FIELD_BORDER := Color(0.50, 0.62, 0.75)
-const BRAND_COL := Color(0.50, 0.50, 0.50)
-const WHITE := Color(1.0, 1.0, 1.0)
+const UI = preload("res://ui/ui_theme.gd")
 
 const COMBO_ROWS := 8
 const ROW_H := 24.0
@@ -62,8 +43,6 @@ const WEATHER_KEYS := ["Clear", "Rain", "Fog", "Snow"]
 const HINT := "Click a box to open its list.  Up/Down: move.  Enter: pick.  Esc: close.  Type a letter: jump.  Left/Right: route.  M: activity.  [ / ]: start.  V: direction."
 const FOOTER := "Enter: Start   F2: Options   F1: Key Commands   F9: Resume/ Replay...   Esc: Quit"
 
-var _regular: Font = null
-var _bold: Font = null
 var _core = null
 var _trains: Array = []
 var _points: Array = []
@@ -113,28 +92,10 @@ var _h := 720.0
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_STOP
-	_regular = _load_font(FONT_REGULAR)
-	_bold = _load_font(FONT_BOLD)
 	if _core == null and ClassDB.class_exists("TrainCore"):
 		_core = ClassDB.instantiate("TrainCore")
 		_load_catalog()
 	queue_redraw()
-
-
-func _load_font(path: String) -> Font:
-	if FileAccess.file_exists(path):
-		var f := FontFile.new()
-		if f.load_dynamic_font(path) == OK:
-			return f
-	return null
-
-
-func _f(bold: bool) -> Font:
-	if bold and _bold != null:
-		return _bold
-	if _regular != null:
-		return _regular
-	return get_theme_default_font()
 
 
 func _load_catalog() -> void:
@@ -489,7 +450,7 @@ func _layout() -> void:
 	if _w < 100.0 or _h < 100.0:
 		_w = 1280.0
 		_h = 720.0
-	var fr := _f(false)
+	var fr := UI.body()
 	var cap_h: float = fr.get_height(12.0)
 	var foot_h: float = fr.get_height(10.5)
 	var body_h: float = _h - 16.0 - 10.0 - 36.0 - 10.0 - foot_h - 16.0
@@ -1301,7 +1262,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 
 # ------------------------------------------------------------- drawing ------
 func _text(font: Font, x: float, y_top: float, s: String, fsize: float, col: Color, width: float = -1.0, align: int = HORIZONTAL_ALIGNMENT_LEFT) -> void:
-	draw_string(font, Vector2(x, y_top + font.get_ascent(fsize)), s, align, width, int(round(fsize)), col)
+	UI.text(self, font, x, y_top, s, fsize, col, width, align)
 
 
 func _wrap_height(font: Font, s: String, fsize: float, width: float) -> float:
@@ -1310,44 +1271,37 @@ func _wrap_height(font: Font, s: String, fsize: float, width: float) -> float:
 	return font.get_multiline_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, width, int(round(fsize))).y
 
 
-func _draw_control(r: Rect2, fill: Color, border: Color) -> void:
-	draw_rect(r, fill, true)
-	if border.a > 0.0:
-		draw_rect(Rect2(r.position.x + 0.5, r.position.y + 0.5, r.size.x - 1.0, r.size.y - 1.0), border, false, 1.0)
+func _draw_control(r: Rect2, fill: Color, border: Color, radius: int = UI.RADIUS_MD) -> void:
+	UI.draw_box(self, r, fill, radius, border, 1 if border.a > 0.0 else 0)
 
 
 func _draw() -> void:
 	_layout()
-	var fr := _f(false)
-	var fb := _f(true)
-	draw_rect(Rect2(0, 0, _w, _h), BG, true)
+	var fr := UI.body()
+	var fb := UI.display(true)
+	var ft := UI.tabular(fr)
+	draw_rect(Rect2(0, 0, _w, _h), UI.PAGE, true)
 
 	# ---- Left column: seven fields ----
 	for f in ROW_ORDER:
 		var cap: Vector2 = _fields[f]["caption"]
 		var r: Rect2 = _fields[f]["rect"]
-		_text(fr, cap.x, cap.y, str(CAPTIONS[f]), 12.0, TEXT_MAIN)
-		_draw_control(r, FIELD_BG, FIELD_BORDER)
-		# Current choice on the left, 5 px margin.
-		_text(fr, r.position.x + 6.0, r.position.y + (r.size.y - fr.get_height(12.0)) * 0.5, _field_label(f), 12.0, TEXT_MAIN, r.size.x - 6.0 - 19.0)
-		# Arrow button on the right: 19 px wide, grey, left border.
-		var ar := Rect2(r.end.x - 1.0 - 19.0, r.position.y + 1.0, 19.0, r.size.y - 2.0)
-		draw_rect(ar, BUTTON, true)
-		draw_line(Vector2(ar.position.x, ar.position.y), Vector2(ar.position.x, ar.end.y), BUTTON_BORDER, 1.0)
-		# Small down triangle (the Windows combo arrow); the font has no "▾" glyph.
-		var ac := ar.position + ar.size * 0.5
-		draw_colored_polygon(PackedVector2Array([ac + Vector2(-3.5, -1.5), ac + Vector2(3.5, -1.5), ac + Vector2(0.0, 2.5)]), TEXT_MAIN)
+		_text(fr, cap.x, cap.y, str(CAPTIONS[f]), 12.0, UI.TEXT)
+		_draw_control(r, UI.CARD, UI.ACCENT if _focused == f else UI.BORDER_STRONG)
+		_text(fr, r.position.x + 10.0, r.position.y + (r.size.y - fr.get_height(12.0)) * 0.5, _field_label(f), 12.0, UI.TEXT, r.size.x - 12.0 - 22.0)
+		var ac := Vector2(r.end.x - 16.0, r.position.y + r.size.y * 0.5)
+		draw_colored_polygon(PackedVector2Array([ac + Vector2(-4.0, -2.0), ac + Vector2(4.0, -2.0), ac + Vector2(0.0, 3.0)]), UI.TEXT)
 	# Hint text under the fields (margin-top 6, 11 px, dim).
 	var last: Rect2 = _fields["weather"]["rect"]
 	var hint_y: float = last.end.y + 7.0 + 6.0
-	draw_multiline_string(fr, Vector2(18.0, hint_y + fr.get_ascent(11.0)), HINT, HORIZONTAL_ALIGNMENT_LEFT, 340.0, 11, -1, TEXT_DIM)
+	draw_multiline_string(fr, Vector2(18.0, hint_y + fr.get_ascent(11.0)), HINT, HORIZONTAL_ALIGNMENT_LEFT, 340.0, 11, -1, UI.MUTED)
 
 	# ---- Right column: white details panel ----
 	var d := _details_rect
-	_draw_control(d, LIST_BG, BORDER)
-	var dx: float = d.position.x + 11.0
-	var dw: float = d.size.x - 22.0
-	var dy: float = d.position.y + 11.0
+	_draw_control(d, UI.CARD, UI.BORDER, UI.RADIUS_LG)
+	var dx: float = d.position.x + 22.0
+	var dw: float = d.size.x - 44.0
+	var dy: float = d.position.y + 18.0
 	var pt := get_selected_point()
 	var tr: Dictionary = _trains[_train_idx] if _train_idx >= 0 and _train_idx < _trains.size() else {}
 	var route_name: String = str(pt.get("name", "")) if not pt.is_empty() else ""
@@ -1360,14 +1314,14 @@ func _draw() -> void:
 		str(tr.get("number", "")), veh.size(), length_m, float(tr.get("max_speed_kmh", 0.0))]
 	var path_line := "Starting at: %s\nHeading to: %s" % [start_label, heading_label]
 	var lines := [
-		{"t": ("Route: %s" % route_name) if route_name != "" else "Route: (none)", "bold": true, "size": 13.0},
-		{"t": str(pt.get("description", "")), "bold": false, "size": 12.5},
-		{"t": "Activity: Explore Route", "bold": true, "size": 13.0},
-		{"t": "Free drive. Pick a start point and direction. No schedule is forced.", "bold": false, "size": 12.5},
-		{"t": ("Locomotive / consist: %s" % train_name) if train_name != "" else "Locomotive / consist: (none)", "bold": true, "size": 13.0},
-		{"t": str(tr.get("description", "")), "bold": false, "size": 12.5},
-		{"t": specs, "bold": false, "size": 12.5},
-		{"t": path_line, "bold": false, "size": 12.5},
+		{"t": ("Route: %s" % route_name) if route_name != "" else "Route: (none)", "bold": true, "size": 16.0},
+		{"t": str(pt.get("description", "")), "bold": false, "size": 13.0},
+		{"t": "Activity: Explore Route", "bold": true, "size": 16.0},
+		{"t": "Free drive. Pick a start point and direction. No schedule is forced.", "bold": false, "size": 13.0},
+		{"t": ("Locomotive / consist: %s" % train_name) if train_name != "" else "Locomotive / consist: (none)", "bold": true, "size": 16.0},
+		{"t": str(tr.get("description", "")), "bold": false, "size": 13.0},
+		{"t": specs, "bold": false, "size": 13.0},
+		{"t": path_line, "bold": false, "size": 13.0},
 		{"t": ("Content: OpenStreetMap + Copernicus DEM" if not pt.is_empty() else ""), "bold": false, "size": 12.0},
 	]
 	for ln in lines:
@@ -1376,89 +1330,89 @@ func _draw() -> void:
 		var sz: float = float(ln["size"])
 		var ff := fb if b else fr
 		if txt == "":
-			dy += ff.get_height(sz) + 2.0
+			dy += ff.get_height(sz) + 6.0
 			continue
 		# Each line in the Rust panel is its own text block; wrap long ones to the panel width.
 		if txt.contains("\n"):
-			draw_multiline_string(ff, Vector2(dx, dy + ff.get_ascent(sz)), txt, HORIZONTAL_ALIGNMENT_LEFT, dw, int(round(sz)), -1, TEXT_MAIN)
+			draw_multiline_string(ff, Vector2(dx, dy + ff.get_ascent(sz)), txt, HORIZONTAL_ALIGNMENT_LEFT, dw, int(round(sz)), -1, UI.TEXT)
 			dy += ff.get_multiline_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, dw, int(round(sz))).y + 2.0
 		else:
 			var th: float = ff.get_height(sz)
 			if ff.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(sz))).x > dw:
-				draw_multiline_string(ff, Vector2(dx, dy + ff.get_ascent(sz)), txt, HORIZONTAL_ALIGNMENT_LEFT, dw, int(round(sz)), -1, TEXT_MAIN)
+				draw_multiline_string(ff, Vector2(dx, dy + ff.get_ascent(sz)), txt, HORIZONTAL_ALIGNMENT_LEFT, dw, int(round(sz)), -1, UI.TEXT)
 				dy += ff.get_multiline_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, dw, int(round(sz))).y + 2.0
 			else:
-				_text(ff, dx, dy, txt, sz, TEXT_MAIN, dw)
-				dy += th + 2.0
+				_text(ff, dx, dy, txt, sz, UI.TEXT, dw)
+				dy += th + (6.0 if b else 2.0)
 	if _status != "":
 		var sy: float = d.end.y - 12.0 - fr.get_height(12.0)
-		draw_multiline_string(fr, Vector2(dx, sy + fr.get_ascent(12.0)), _status, HORIZONTAL_ALIGNMENT_LEFT, dw, 12, -1, TEXT_ERROR)
+		draw_multiline_string(fr, Vector2(dx, sy + fr.get_ascent(12.0)), _status, HORIZONTAL_ALIGNMENT_LEFT, dw, 12, -1, UI.ERROR)
 
 	# ---- Bottom bar: brand and buttons ----
-	var brand_y: float = _bar_y + 36.0 - fb.get_height(18.0) - 1.0 - fr.get_height(10.5)
-	_text(fb, 18.0, brand_y, "Open World Train Sim", 18.0, BRAND_COL)
-	_text(fr, 18.0, brand_y + fb.get_height(18.0) + 1.0, _subtext(), 10.5, TEXT_DIM)
+	var brand_y: float = _bar_y + 36.0 - fb.get_height(22.0) - 2.0 - fr.get_height(11.0)
+	_text(fb, 18.0, brand_y, "Open World Train Sim", 22.0, UI.TEXT)
+	_text(fr, 18.0, brand_y + fb.get_height(22.0) + 2.0, _subtext(), 11.0, UI.MUTED)
 	for b in _buttons:
 		var r: Rect2 = b["rect"]
 		var primary: bool = bool(b["primary"])
 		var hovered: bool = _hover == "button:" + str(b["id"])
-		var fill: Color = BUTTON_HOVER if hovered else BUTTON
-		_draw_control(r, fill, BUTTON_BORDER)
+		var fill: Color = (UI.ACCENT_HOVER if hovered else UI.ACCENT) if primary else (UI.ACCENT_SOFT if hovered else UI.CARD)
+		_draw_control(r, fill, UI.ACCENT if primary else (UI.ACCENT if hovered else UI.BORDER_STRONG))
 		var ff := fb if primary else fr
-		var sz: float = 13.0
-		var tw: float = ff.get_string_size(str(b["label"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
+		var sz: float = 14.0 if primary else 12.5
+		var tw: float = ff.get_string_size(str(b["label"]), HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(sz))).x
 		var tx: float = r.position.x + (r.size.x - tw) * 0.5
 		var ty: float = r.position.y + (r.size.y - ff.get_height(sz)) * 0.5
-		_text(ff, tx, ty, str(b["label"]), sz, TEXT_MAIN)
+		_text(ff, tx, ty, str(b["label"]), sz, UI.ON_ACCENT if primary else (UI.ACCENT if hovered else UI.TEXT))
 
 	# ---- Footer hint ----
 	var foot_y: float = _bar_y + 36.0 + 10.0
-	_text(fr, 18.0, foot_y, FOOTER, 10.5, TEXT_DIM)
+	_text(fr, 18.0, foot_y, FOOTER, 10.5, UI.MUTED)
 
 	# ---- Open drop-down list (above everything, 100% field width) ----
 	if _open_field != "" and _list_rect.size.y > 0.0:
 		var lr := _list_rect
-		_draw_control(lr, LIST_BG, FIELD_BORDER)
+		_draw_control(lr, UI.CARD, UI.BORDER_STRONG, UI.RADIUS_MD)
 		var items := _choices(_open_field)
 		var start: int = _scroll
 		var end: int = mini(start + COMBO_ROWS, items.size())
 		var inner := Rect2(lr.position.x + 3.0, lr.position.y + 3.0, lr.size.x - 6.0, lr.size.y - 6.0)
 		if items.is_empty():
-			_text(fr, inner.position.x + 6.0, inner.position.y + 3.0, "No choices", 12.0, TEXT_DIM)
+			_text(fr, inner.position.x + 6.0, inner.position.y + 3.0, "No choices", 12.0, UI.MUTED)
 		for i in range(start, end):
 			var rr := Rect2(inner.position.x, inner.position.y + (i - start) * ROW_H, inner.size.x, ROW_H)
 			var sel: bool = i == _selected
 			var hov: bool = _hover == "row:%d" % i
 			if sel:
-				draw_rect(rr, SELECTED_HOVER if hov else SELECTED, true)
+				UI.draw_box(self, rr, UI.ACCENT_HOVER if hov else UI.ACCENT, UI.RADIUS_SM)
 			elif hov:
-				draw_rect(rr, BUTTON_HOVER, true)
+				UI.draw_box(self, rr, UI.ACCENT_SOFT, UI.RADIUS_SM)
 			var lbl: String = str(items[i])
 			if lbl.length() > 56:
-				lbl = lbl.substr(0, 55) + "…"
-			_text(fr, rr.position.x + 6.0, rr.position.y + (ROW_H - fr.get_height(12.5)) * 0.5, lbl, 12.5, WHITE if sel else TEXT_MAIN, rr.size.x - 12.0)
+				lbl = lbl.substr(0, 55) + "..."
+			_text(fr, rr.position.x + 6.0, rr.position.y + (ROW_H - fr.get_height(12.5)) * 0.5, lbl, 12.5, UI.ON_ACCENT if sel else UI.TEXT, rr.size.x - 12.0)
 
 	# ---- Key commands panel (F1 / Key Commands) ----
 	if _help_open:
-		draw_rect(Rect2(0, 0, _w, _h), Color(0, 0, 0, 0.25), true)
-		var hw := 800.0
-		var hh := 590.0
+		draw_rect(Rect2(0, 0, _w, _h), UI.OVERLAY, true)
+		var hw := 880.0
+		var hh := 610.0
 		var hr := Rect2((_w - hw) * 0.5, maxf(8.0, (_h - hh) * 0.5), hw, hh)
-		_draw_control(hr, BG, BORDER)
-		_text(fb, hr.position.x + 14.0, hr.position.y + 10.0, "Key Commands", 14.0, TEXT_MAIN)
+		_draw_control(hr, UI.CARD, UI.BORDER, UI.RADIUS_XL)
+		_text(fb, hr.position.x + 22.0, hr.position.y + 16.0, "Key Commands", 20.0, UI.TEXT)
 		var help := "DRIVING  W / Up throttle up   S / Down throttle down   D / Right brake apply   A / Left brake release\n         R reverser   Space horn   H bell (hold)   O mute   - / = volume   F4 sound list\n         X cancel AWS warning *   G switch points *   Z electric override *\n         F6 save   F9 load   F3 FPS   F7 / F8 time -/+ 30 min   Y next weather\n         E emergency brake (Godot extra)   U headlights (Godot extra)   V cab look reset\nVIEWS    1 Cab   2 Chase   3 Side   4 Overhead   5 Trackside   6 Free   C cab / chase\n         B snap chase behind   T next trackside spot (Trackside view)   Right mouse look / orbit\n         Mouse wheel: zoom chase, move free camera\nFREE     I / K along line   J / L strafe   Q / E lower / raise   Shift faster   N station   M speed limit\nCAB      Hold right mouse button to look around;  V look ahead.\nPAUSE    Esc / Enter continue   F6 save   F9 load   F1 Key Commands   F10 content report\n         Backspace restart   F12 hide HUD\nMENU     Enter Start   F2 Options   F1 Key Commands   F9 Resume   Left/Right route   Up/Down train\n         Click a box to open its list; Up/Down move, Enter pick, Esc close\nNOTES    * G, X and Z do nothing harmful yet: this build has no switch branch data, no\n         signal aspect model and no electric supply warning source; they log and change nothing.\n         In Free view E raises the camera and L strafes (not brake / headlights).\nClick anywhere to close."
-		draw_multiline_string(fr, Vector2(hr.position.x + 14.0, hr.position.y + 38.0 + fr.get_ascent(12.0)), help, HORIZONTAL_ALIGNMENT_LEFT, hw - 28.0, 12.0, -1, TEXT_MAIN)
+		draw_multiline_string(UI.tabular(fr), Vector2(hr.position.x + 22.0, hr.position.y + 54.0 + fr.get_ascent(12.0)), help, HORIZONTAL_ALIGNMENT_LEFT, hw - 44.0, 12.0, -1, UI.TEXT)
 
 	# ---- Options dialog (F2 / Options...) ----
 	if options_only:
-		# Options from the map: cover the launcher so only the options panel shows.
-		draw_rect(Rect2(0, 0, _w, _h), Color(0.02, 0.03, 0.05, 1.0), true)
+		draw_rect(Rect2(0, 0, _w, _h), UI.PAGE, true)
 	if _options_open:
-		draw_rect(Rect2(0, 0, _w, _h), Color(0, 0, 0, 0.32), true)
+		if not options_only:
+			draw_rect(Rect2(0, 0, _w, _h), UI.OVERLAY, true)
 		var g := _opt_geom()
 		var p: Rect2 = g["panel"]
-		_draw_control(p, BG, BORDER)
-		_text(fb, p.position.x + 18.0, p.position.y + 12.0, "Options", 17.0, TEXT_MAIN)
+		_draw_control(p, UI.CARD, UI.BORDER, UI.RADIUS_XL)
+		_text(fb, p.position.x + 22.0, p.position.y + 14.0, "Options", 24.0, UI.TEXT)
 		var rows: Array = g["rows"]
 		var btns: Dictionary = g["buttons"]
 		var lx: float = g["lx"]
@@ -1469,84 +1423,84 @@ func _draw() -> void:
 			var rr: Dictionary = rows[i]
 			var row_r: Rect2 = rr["row"]
 			if i == _opt_row:
-				draw_rect(row_r, Color(0.898, 0.945, 0.984), true)
-			_text(fr, float(rr["caption_x"]), row_r.position.y + (row_r.size.y - fr.get_height(11.5)) * 0.5, str(OPT_ROWS[i]["caption"]), 11.5, TEXT_MAIN)
+				UI.draw_box(self, row_r, UI.ACCENT_SOFT, UI.RADIUS_SM)
+			_text(fr, float(rr["caption_x"]), row_r.position.y + (row_r.size.y - fr.get_height(11.5)) * 0.5, str(OPT_ROWS[i]["caption"]), 12.0, UI.TEXT)
 			for which in ["minus", "plus"]:
 				var br: Rect2 = rr[which]
 				var hov: bool = _opt_hover == ("opt_minus:%d" % i if which == "minus" else "opt_plus:%d" % i)
-				_draw_control(br, BUTTON_HOVER if hov else BUTTON, BUTTON_BORDER)
-				_text(fr, br.position.x, br.position.y + (br.size.y - fr.get_height(11.5)) * 0.5, "-" if which == "minus" else "+", 11.5, TEXT_MAIN, br.size.x, HORIZONTAL_ALIGNMENT_CENTER)
+				_draw_control(br, UI.ACCENT_SOFT if hov else UI.CARD, UI.BORDER_STRONG)
+				_text(fr, br.position.x, br.position.y + (br.size.y - fr.get_height(11.5)) * 0.5, "-" if which == "minus" else "+", 11.5, UI.TEXT, br.size.x, HORIZONTAL_ALIGNMENT_CENTER)
 			var vr: Rect2 = rr["value"]
-			_text(fr, vr.position.x, vr.position.y + (vr.size.y - fr.get_height(11.5)) * 0.5, _opt_value(str(OPT_ROWS[i]["key"])), 11.5, TEXT_MAIN, vr.size.x, HORIZONTAL_ALIGNMENT_CENTER)
+			_text(ft, vr.position.x, vr.position.y + (vr.size.y - ft.get_height(11.5)) * 0.5, _opt_value(str(OPT_ROWS[i]["key"])), 12.0, UI.TEXT, vr.size.x, HORIZONTAL_ALIGNMENT_CENTER)
 			if i + 1 < rows.size() and not bool(OPT_ROWS[i + 1].get("right", false)):
-				draw_line(Vector2(lx + 6.0, row_r.end.y), Vector2(lx + lw - 6.0, row_r.end.y), Color(0.88, 0.88, 0.88), 1.0)
+				draw_line(Vector2(lx + 6.0, row_r.end.y), Vector2(lx + lw - 6.0, row_r.end.y), UI.BORDER, 1.0)
 			elif i + 1 < rows.size() and bool(OPT_ROWS[i + 1].get("right", false)):
-				draw_line(Vector2(lx + 6.0, row_r.end.y), Vector2(lx + lw - 6.0, row_r.end.y), Color(0.88, 0.88, 0.88), 1.0)
+				draw_line(Vector2(lx + 6.0, row_r.end.y), Vector2(lx + lw - 6.0, row_r.end.y), UI.BORDER, 1.0)
 		var lb: float = g["lb"]
-		_text(fr, lx + 6.0, lb + 18.0, "OpenRails folder", 12.0, TEXT_MAIN)
+		_text(fr, lx + 6.0, lb + 18.0, "OpenRails folder", 12.0, UI.TEXT)
 		for bid in ["folder_browse", "folder_reload"]:
 			var fb2: Rect2 = btns[bid]
-			_draw_control(fb2, BUTTON_HOVER if _opt_hover == ("button:" + str(bid)) else BUTTON, BUTTON_BORDER)
-			_text(fr, fb2.position.x, fb2.position.y + (fb2.size.y - fr.get_height(11.0)) * 0.5, "Browse..." if bid == "folder_browse" else "Reload", 11.0, TEXT_MAIN, fb2.size.x, HORIZONTAL_ALIGNMENT_CENTER)
-		_text(fr, lx + 6.0, lb + 44.0, _folder_status, 10.5, TEXT_DIM, lw - 12.0)
-		_text(fr, lx + 6.0, lb + 64.0, "OS maps data", 12.0, TEXT_MAIN)
+			_draw_control(fb2, UI.ACCENT_SOFT if _opt_hover == ("button:" + str(bid)) else UI.CARD, UI.BORDER_STRONG)
+			_text(fr, fb2.position.x, fb2.position.y + (fb2.size.y - fr.get_height(11.5)) * 0.5, "Browse..." if bid == "folder_browse" else "Reload", 11.5, UI.TEXT, fb2.size.x, HORIZONTAL_ALIGNMENT_CENTER)
+		_text(fr, lx + 6.0, lb + 44.0, _folder_status, 10.5, UI.MUTED, lw - 12.0)
+		_text(fr, lx + 6.0, lb + 64.0, "OS maps data", 12.0, UI.TEXT)
 		var osb: Rect2 = btns["os_data"]
-		_draw_control(osb, BUTTON, BUTTON_BORDER)
-		_text(fr, osb.position.x, osb.position.y + (osb.size.y - fr.get_height(10.5)) * 0.5, "Check maps data", 10.5, TEXT_MAIN, osb.size.x, HORIZONTAL_ALIGNMENT_CENTER)
-		_text(fr, lx + 6.0, lb + 104.0, _os_status, 10.5, TEXT_DIM, lw - 12.0)
-		_text(fr, lx + 6.0, lb + 136.0, "Help: every row changes the next drive and is saved in settings.ron.  Time (menu) and Weather (menu) set the Open World time and weather to Fixed or Preset.  While driving: F7 = 30 min back, F8 = 30 min on, Y = next weather preset.", 10.5, TEXT_DIM, lw - 12.0)
+		_draw_control(osb, UI.CARD, UI.BORDER_STRONG)
+		_text(fr, osb.position.x, osb.position.y + (osb.size.y - fr.get_height(10.5)) * 0.5, "Check maps data", 10.5, UI.TEXT, osb.size.x, HORIZONTAL_ALIGNMENT_CENTER)
+		_text(fr, lx + 6.0, lb + 104.0, _os_status, 10.5, UI.MUTED, lw - 12.0)
+		_text(fr, lx + 6.0, lb + 136.0, "Help: every row changes the next drive and is saved in settings.ron.  Time (menu) and Weather (menu) set the Open World time and weather to Fixed or Preset.  While driving: F7 = 30 min back, F8 = 30 min on, Y = next weather preset.", 10.5, UI.MUTED, lw - 12.0)
 		# Right column: Open World time and weather
 		var rt: float = g["rt"]
-		_text(fb, rx + 6.0, rt + 2.0, "Open World time", 13.5, TEXT_MAIN)
+		_text(fb, rx + 6.0, rt + 2.0, "Open World time", 13.5, UI.TEXT)
 		var tafter: float = g["tafter"]
-		_text(fr, rx + 6.0, tafter + 30.0, _ow_time_now_text(), 10.5, TEXT_DIM, rw - 12.0)
+		_text(fr, rx + 6.0, tafter + 30.0, _ow_time_now_text(), 10.5, UI.MUTED, rw - 12.0)
 		var tlb: Rect2 = btns["time_live"]
-		_draw_control(tlb, BUTTON_HOVER if _opt_hover == "button:time_live" else BUTTON, BUTTON_BORDER)
-		_text(fr, tlb.position.x, tlb.position.y + (tlb.size.y - fr.get_height(10.5)) * 0.5, "Use live time", 10.5, TEXT_MAIN, tlb.size.x, HORIZONTAL_ALIGNMENT_CENTER)
+		_draw_control(tlb, UI.ACCENT_SOFT if _opt_hover == "button:time_live" else UI.CARD, UI.BORDER_STRONG)
+		_text(fr, tlb.position.x, tlb.position.y + (tlb.size.y - fr.get_height(10.5)) * 0.5, "Use live time", 10.5, UI.TEXT, tlb.size.x, HORIZONTAL_ALIGNMENT_CENTER)
 		var wt: float = g["wt"]
-		_text(fb, rx + 6.0, wt + 2.0, "Open World weather", 13.5, TEXT_MAIN)
+		_text(fb, rx + 6.0, wt + 2.0, "Open World weather", 13.5, UI.TEXT)
 		var wafter: float = g["wafter"]
-		_text(fr, rx + 6.0, wafter + 30.0, _ow_weather_now_text(), 10.5, TEXT_DIM, rw - 12.0)
+		_text(fr, rx + 6.0, wafter + 30.0, _ow_weather_now_text(), 10.5, UI.MUTED, rw - 12.0)
 		var wlb: Rect2 = btns["weather_live"]
-		_draw_control(wlb, BUTTON_HOVER if _opt_hover == "button:weather_live" else BUTTON, BUTTON_BORDER)
-		_text(fr, wlb.position.x, wlb.position.y + (wlb.size.y - fr.get_height(10.5)) * 0.5, "Use live weather", 10.5, TEXT_MAIN, wlb.size.x, HORIZONTAL_ALIGNMENT_CENTER)
-		_text(fr, rx + 6.0, wafter + 68.0, "Live time and live weather fetch Open-Meteo for the selected point and cache the last report in weather/last.json.", 10.0, TEXT_DIM, rw - 12.0)
+		_draw_control(wlb, UI.ACCENT_SOFT if _opt_hover == "button:weather_live" else UI.CARD, UI.BORDER_STRONG)
+		_text(fr, wlb.position.x, wlb.position.y + (wlb.size.y - fr.get_height(10.5)) * 0.5, "Use live weather", 10.5, UI.TEXT, wlb.size.x, HORIZONTAL_ALIGNMENT_CENTER)
+		_text(fr, rx + 6.0, wafter + 68.0, "Live time and live weather fetch Open-Meteo for the selected point and cache the last report in weather/last.json.", 10.0, UI.MUTED, rw - 12.0)
 		var nwr_y: float = g["nwr_y"]
-		draw_line(Vector2(rx + 6.0, nwr_y), Vector2(rx + rw - 6.0, nwr_y), Color(0.88, 0.88, 0.88), 1.0)
-		_text(fb, rx + 6.0, nwr_y + 8.0, "Rail data site (NWR Track Model)", 12.0, TEXT_MAIN)
+		draw_line(Vector2(rx + 6.0, nwr_y), Vector2(rx + rw - 6.0, nwr_y), UI.BORDER, 1.0)
+		_text(fb, rx + 6.0, nwr_y + 8.0, "Rail data site (NWR Track Model)", 12.0, UI.TEXT)
 		for bid2 in ["nwr_site", "nwr_zip"]:
 			var nb: Rect2 = btns[bid2]
-			_draw_control(nb, BUTTON, BUTTON_BORDER)
-			_text(fr, nb.position.x, nb.position.y + (nb.size.y - fr.get_height(10.5)) * 0.5, "Rail data site" if bid2 == "nwr_site" else "Choose Track Model zip", 10.5, TEXT_MAIN, nb.size.x, HORIZONTAL_ALIGNMENT_CENTER)
+			_draw_control(nb, UI.CARD, UI.BORDER_STRONG)
+			_text(fr, nb.position.x, nb.position.y + (nb.size.y - fr.get_height(10.5)) * 0.5, "Rail data site" if bid2 == "nwr_site" else "Choose Track Model zip", 10.5, UI.TEXT, nb.size.x, HORIZONTAL_ALIGNMENT_CENTER)
 		var nwr_l0: String = str(_nwr_lines[0]) if _nwr_lines.size() > 0 else _nwr_status
 		var nwr_l1: String = str(_nwr_lines[1]) if _nwr_lines.size() > 1 else ""
-		_text(fr, rx + 6.0, nwr_y + 64.0, nwr_l0, 9.5, TEXT_DIM, rw - 12.0)
-		_text(fr, rx + 6.0, nwr_y + 78.0, nwr_l1, 9.5, TEXT_DIM, rw - 12.0)
+		_text(fr, rx + 6.0, nwr_y + 64.0, nwr_l0, 9.5, UI.MUTED, rw - 12.0)
+		_text(fr, rx + 6.0, nwr_y + 78.0, nwr_l1, 9.5, UI.MUTED, rw - 12.0)
 		var bk: Rect2 = btns["back"]
-		_draw_control(bk, BUTTON_HOVER if _opt_hover == "button:back" else BUTTON, BUTTON_BORDER)
-		_text(fr, bk.position.x, bk.position.y + (bk.size.y - fr.get_height(13.0)) * 0.5, "Back", 13.0, TEXT_MAIN, bk.size.x, HORIZONTAL_ALIGNMENT_CENTER)
-		_text(fr, p.position.x + 18.0, bk.position.y + (bk.size.y - fr.get_height(10.0)) * 0.5, "Up/Down: row.  Left/Right: change.  F7/F8: time.  Y: weather.  Esc: close.", 10.0, TEXT_DIM)
+		_draw_control(bk, UI.ACCENT_HOVER if _opt_hover == "button:back" else UI.ACCENT, UI.ACCENT)
+		_text(fb, bk.position.x, bk.position.y + (bk.size.y - fb.get_height(14.0)) * 0.5, "Back", 14.0, UI.ON_ACCENT, bk.size.x, HORIZONTAL_ALIGNMENT_CENTER)
+		_text(fr, p.position.x + 18.0, bk.position.y + (bk.size.y - fr.get_height(10.0)) * 0.5, "Up/Down: row.  Left/Right: change.  F7/F8: time.  Y: weather.  Esc: close.", 10.0, UI.MUTED)
 		# Folder browser overlay
 		if _browser_open:
-			draw_rect(Rect2(0, 0, _w, _h), Color(0, 0, 0, 0.35), true)
+			draw_rect(Rect2(0, 0, _w, _h), UI.OVERLAY, true)
 			var bp := Rect2((_w - 760.0) * 0.5, (_h - 460.0) * 0.5, 760.0, 460.0)
-			_draw_control(bp, BG, BORDER)
-			_text(fb, bp.position.x + 16.0, bp.position.y + 12.0, "OpenRails folder" if _browser_mode != "nwr_zip" else "Choose NWR Track Model zip", 17.0, TEXT_MAIN)
-			_text(fr, bp.position.x + 14.0, bp.position.y + 40.0, _browser_path, 11.0, TEXT_MAIN, bp.size.x - 28.0)
-			_text(fr, bp.position.x + 14.0, bp.position.y + 58.0, _browser_message, 10.5, TEXT_DIM, bp.size.x - 28.0)
+			_draw_control(bp, UI.CARD, UI.BORDER, UI.RADIUS_XL)
+			_text(fb, bp.position.x + 22.0, bp.position.y + 14.0, "OpenRails folder" if _browser_mode != "nwr_zip" else "Choose NWR Track Model zip", 19.0, UI.TEXT)
+			_text(fr, bp.position.x + 14.0, bp.position.y + 40.0, _browser_path, 11.0, UI.TEXT, bp.size.x - 28.0)
+			_text(fr, bp.position.x + 14.0, bp.position.y + 58.0, _browser_message, 10.5, UI.MUTED, bp.size.x - 28.0)
 			var list := Rect2(bp.position.x + 14.0, bp.position.y + 76.0, bp.size.x - 28.0, 300.0)
-			_draw_control(list, LIST_BG, FIELD_BORDER)
+			_draw_control(list, UI.CARD, UI.BORDER_STRONG)
 			for n in range(12):
 				var idx: int = _browser_scroll + n
 				if idx >= _browser_entries.size():
 					break
 				var er := Rect2(list.position.x + 3.0, list.position.y + 4.0 + float(n) * 24.0, list.size.x - 6.0, 23.0)
 				if idx == _browser_sel:
-					draw_rect(er, Color(0.898, 0.945, 0.984), true)
-				_text(fr, er.position.x + 8.0, er.position.y + (er.size.y - fr.get_height(11.5)) * 0.5, str(_browser_entries[idx]["name"]), 11.5, TEXT_MAIN)
+					UI.draw_box(self, er, UI.ACCENT_SOFT, UI.RADIUS_SM)
+				_text(fr, er.position.x + 8.0, er.position.y + (er.size.y - fr.get_height(11.5)) * 0.5, str(_browser_entries[idx]["name"]), 11.5, UI.TEXT)
 			var b_up := Rect2(bp.end.x - 14.0 - 110.0 - 130.0 - 130.0 - 24.0, bp.end.y - 14.0 - 28.0, 110.0, 28.0)
 			var b_use := Rect2(bp.end.x - 14.0 - 130.0 - 130.0, bp.end.y - 14.0 - 28.0, 130.0, 28.0)
 			var b_can := Rect2(bp.end.x - 14.0 - 130.0, bp.end.y - 14.0 - 28.0, 130.0, 28.0)
 			for bd in [[b_up, "Up one level", "browser_up"], [b_use, "Use this zip" if _browser_mode == "nwr_zip" else "Use this folder", "browser_use"], [b_can, "Cancel", "browser_cancel"]]:
-				_draw_control(bd[0], BUTTON, BUTTON_BORDER)
-				_text(fr, (bd[0] as Rect2).position.x, (bd[0] as Rect2).position.y + ((bd[0] as Rect2).size.y - fr.get_height(12.0)) * 0.5, str(bd[1]), 12.0, TEXT_MAIN, (bd[0] as Rect2).size.x, HORIZONTAL_ALIGNMENT_CENTER)
+				_draw_control(bd[0], UI.CARD, UI.BORDER_STRONG)
+				_text(fr, (bd[0] as Rect2).position.x, (bd[0] as Rect2).position.y + ((bd[0] as Rect2).size.y - fr.get_height(12.0)) * 0.5, str(bd[1]), 12.0, UI.TEXT, (bd[0] as Rect2).size.x, HORIZONTAL_ALIGNMENT_CENTER)

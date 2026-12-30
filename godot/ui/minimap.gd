@@ -13,22 +13,15 @@ extends Control
 # sampled once (~12 m) and the drawn window is sliced with a binary search, so
 # one frame costs a few hundred line segments, not the whole route.
 
-const FONT_REGULAR := "res://ui/fonts/LiberationSans-Regular.ttf"
-const FONT_BOLD := "res://ui/fonts/LiberationSans-Bold.ttf"
+const UI = preload("res://ui/ui_theme.gd")
 
-const HUD_TEXT := Color(1.0, 1.0, 1.0)
-const HUD_DIM := Color(0.82, 0.82, 0.82)
-const HUD_SUB := Color(0.68, 0.71, 0.75)
-const HUD_AMBER := Color(1.0, 0.72, 0.20)
-const HUD_GREEN := Color(0.46, 0.95, 0.58)
-const HUD_RED := Color(1.0, 0.42, 0.36)
-const SHADOW := Color(0.0, 0.0, 0.0, 0.85)
-const STATION_COL := Color(0.62, 0.82, 1.0)
+const STATION_COL := Color("b45309")
+const SIGNAL_GREEN := Color("166534")
 
 const MODE_NAMES := ["off", "small", "large"]
 const MODE_CFG := {
-	1: {"map_w": 204.0, "map_h": 126.0, "half_m": 2200.0, "header_h": 22.0, "footer_h": 30.0, "font": 11.0, "label": 10.0},
-	2: {"map_w": 380.0, "map_h": 230.0, "half_m": 4200.0, "header_h": 24.0, "footer_h": 34.0, "font": 12.0, "label": 11.0},
+	1: {"map_w": 204.0, "map_h": 126.0, "half_m": 2200.0, "header_h": 22.0, "footer_h": 40.0, "font": 11.0, "label": 10.0},
+	2: {"map_w": 380.0, "map_h": 230.0, "half_m": 4200.0, "header_h": 24.0, "footer_h": 46.0, "font": 12.0, "label": 11.0},
 }
 const SIDE_PAD := 6.0
 const GAP := 3.0
@@ -40,8 +33,6 @@ var mode := 1
 var _hud_shown := true
 var _cfg: Dictionary = MODE_CFG[1]
 var _canvas: Control
-var _regular: Font = null
-var _bold: Font = null
 # Route geometry, sampled once.
 var _rs := PackedFloat32Array()
 var _rp := PackedVector2Array()
@@ -73,8 +64,6 @@ var _map_origin := Vector2.ZERO
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_regular = _load_font(FONT_REGULAR)
-	_bold = _load_font(FONT_BOLD)
 	_canvas = Control.new()
 	_canvas.name = "MapCanvas"
 	_canvas.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -82,22 +71,6 @@ func _ready() -> void:
 	add_child(_canvas)
 	_canvas.draw.connect(_draw_canvas)
 	_apply_mode()
-
-
-func _load_font(path: String) -> Font:
-	if FileAccess.file_exists(path):
-		var f := FontFile.new()
-		if f.load_dynamic_font(path) == OK:
-			return f
-	return null
-
-
-func _f(bold: bool) -> Font:
-	if bold and _bold != null:
-		return _bold
-	if _regular != null:
-		return _regular
-	return get_theme_default_font()
 
 
 func mode_name() -> String:
@@ -202,13 +175,10 @@ func _redraw() -> void:
 
 
 func _txt(font: Font, pos: Vector2, s: String, fsize: float, col: Color, align: int = HORIZONTAL_ALIGNMENT_LEFT, width: float = -1.0, shadow: bool = true) -> void:
-	if shadow:
-		draw_string(font, pos + Vector2(1.0, 1.0), s, align, width, int(round(fsize)), SHADOW)
 	draw_string(font, pos, s, align, width, int(round(fsize)), col)
 
 
 func _canvas_txt(font: Font, pos: Vector2, s: String, fsize: float, col: Color, align: int = HORIZONTAL_ALIGNMENT_LEFT, width: float = -1.0) -> void:
-	_canvas.draw_string(font, pos + Vector2(1.0, 1.0), s, align, width, int(round(fsize)), SHADOW)
 	_canvas.draw_string(font, pos, s, align, width, int(round(fsize)), col)
 
 
@@ -222,10 +192,10 @@ func _dist_text(m: float) -> String:
 
 func _aspect_col(aspect: String) -> Color:
 	if aspect == "Caution":
-		return HUD_AMBER
+		return UI.ACCENT
 	if aspect == "Red":
-		return HUD_RED
-	return HUD_GREEN
+		return UI.ERROR
+	return SIGNAL_GREEN
 
 
 # First index with s >= value (binary search over the sampled route).
@@ -253,46 +223,46 @@ func _draw() -> void:
 	if mode == 0:
 		last_draw_us = 0
 		return
-	var fr := _f(false)
-	if fr == null or _canvas == null:
+	if _canvas == null:
 		return
+	var fb := UI.body()
+	var fd := UI.display(false)
 	var mw: float = float(_cfg["map_w"])
 	var header_h: float = float(_cfg["header_h"])
 	var footer_h: float = float(_cfg["footer_h"])
 	var width: float = mw + SIDE_PAD * 2.0
+	var height: float = header_h + GAP + float(_cfg["map_h"]) + footer_h
 	var fsize: float = float(_cfg["font"])
 	var lsize: float = float(_cfg["label"])
-	var text_y: float = (header_h - fr.get_height(fsize)) * 0.5 + fr.get_ascent(fsize)
-	# ---- header row ----
-	_txt(fr, Vector2(SIDE_PAD, text_y), "ROUTE MAP", fsize, HUD_TEXT)
-	var cx: float = width - SIDE_PAD - 12.0
+	UI.draw_box(self, Rect2(0.0, 0.0, width, height), UI.CARD, UI.RADIUS_LG, UI.BORDER, 1)
+	var text_y: float = (header_h - fd.get_height(fsize)) * 0.5 + fd.get_ascent(fsize)
+	_txt(fd, Vector2(SIDE_PAD + 2.0, text_y), "Route map", fsize, UI.TEXT)
+	var cx: float = width - SIDE_PAD - 14.0
 	var cy: float = header_h * 0.5
-	draw_arc(Vector2(cx, cy), 11.5, 0.0, TAU, 32, Color(0.82, 0.82, 0.82, 0.55), 1.0, true)
+	draw_arc(Vector2(cx, cy), 10.5, 0.0, TAU, 32, UI.BORDER, 1.0, true)
 	var bearing: float = wrapf(PI - _heading, -PI, PI)
 	var ndir := Vector2(sin(bearing), -cos(bearing))
-	draw_line(Vector2(cx, cy) - ndir * 9.0, Vector2(cx, cy) + ndir * 9.0, HUD_AMBER, 2.0)
-	_txt(fr, Vector2(cx - 11.5 + 9.0, cy - 12.0 + fr.get_ascent(7.0)), "N", 7.0, HUD_TEXT, HORIZONTAL_ALIGNMENT_LEFT, -1.0, false)
+	draw_line(Vector2(cx, cy) - ndir * 8.0, Vector2(cx, cy) + ndir * 8.0, UI.ACCENT, 2.0)
+	_txt(fb, Vector2(cx - 11.5 + 8.0, cy - 11.0 + fb.get_ascent(8.0)), "N", 8.0, UI.TEXT, HORIZONTAL_ALIGNMENT_LEFT, -1.0, false)
 	var bearing_deg: float = fposmod(rad_to_deg(bearing), 360.0)
 	var ci: int = int(floor((bearing_deg + 22.5) / 45.0)) % 8
 	var hdg_txt := "HDG %03d %s" % [int(round(bearing_deg)) % 360, str(COMPASS_DIRS[ci])]
-	var hdg_w: float = fr.get_string_size(hdg_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(fsize))).x
-	_txt(fr, Vector2(cx - 12.0 - 6.0 - hdg_w, text_y), hdg_txt, fsize, HUD_DIM)
-
-	# ---- footer: next signal and next station ----
-	var fy: float = header_h + GAP + float(_cfg["map_h"]) + 3.0 + fr.get_ascent(lsize)
-	var sig_txt := "SIGNAL  no signal ahead"
-	var sig_col := HUD_SUB
+	var hdg_w: float = UI.tabular(fb).get_string_size(hdg_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(lsize))).x
+	_txt(UI.tabular(fb), Vector2(cx - 12.0 - 6.0 - hdg_w, (header_h - fb.get_height(lsize)) * 0.5 + fb.get_ascent(lsize)), hdg_txt, lsize, UI.MUTED)
+	var fy: float = header_h + GAP + float(_cfg["map_h"]) + 4.0 + fb.get_ascent(lsize)
+	var sig_txt := "Signal: no signal ahead"
+	var sig_col := UI.MUTED
 	if not _next_signal.is_empty() and bool(_next_signal.get("known", false)):
 		var aspect := str(_next_signal.get("aspect", "Green"))
-		sig_txt = "SIGNAL  %s %s" % [aspect, _dist_text(float(_next_signal.get("dist_m", 0.0)))]
+		sig_txt = "Signal: %s %s" % [aspect, _dist_text(float(_next_signal.get("dist_m", 0.0)))]
 		sig_col = _aspect_col(aspect)
-	var st_txt := "NEXT  --"
+	var st_txt := "Next: --"
 	if not _next_station.is_empty() and str(_next_station.get("name", "")) != "":
-		st_txt = "NEXT  %s %s" % [_short_name(str(_next_station.get("name", "")), width - SIDE_PAD * 2.0 - 34.0, fr, lsize), _dist_text(float(_next_station.get("dist_m", 0.0)))]
+		st_txt = "Next: %s %s" % [_short_name(str(_next_station.get("name", "")), width - SIDE_PAD * 2.0 - 40.0, fb, lsize), _dist_text(float(_next_station.get("dist_m", 0.0)))]
 	last_signal_text = sig_txt
 	last_station_text = st_txt
-	_txt(fr, Vector2(SIDE_PAD, fy), sig_txt, lsize, sig_col)
-	_txt(fr, Vector2(SIDE_PAD, fy + fr.get_height(lsize) + 1.0), st_txt, lsize, HUD_DIM)
+	_txt(fb, Vector2(SIDE_PAD + 2.0, fy), sig_txt, lsize, sig_col)
+	_txt(fb, Vector2(SIDE_PAD + 2.0, fy + fb.get_height(lsize) + 1.0), st_txt, lsize, UI.TEXT)
 	last_draw_us = Time.get_ticks_usec() - t_parent
 
 
@@ -310,50 +280,35 @@ func _draw_canvas() -> void:
 	var mw: float = float(_cfg["map_w"])
 	var mh: float = float(_cfg["map_h"])
 	var half_m: float = float(_cfg["half_m"])
-	var fr := _f(false)
-	var fb := _f(true)
-	# Background: a quiet translucent panel so the line reads against any sky.
-	_canvas.draw_rect(Rect2(Vector2.ZERO, Vector2(mw, mh)), Color(0.025, 0.045, 0.065, 0.62), true)
-	_canvas.draw_rect(Rect2(Vector2.ZERO, Vector2(mw, mh)), Color(0.55, 0.60, 0.66, 0.35), false, 1.0)
+	var fb := UI.body()
+	UI.draw_box(_canvas, Rect2(Vector2.ZERO, Vector2(mw, mh)), UI.PAGE, 0, UI.BORDER, 1)
 	last_route_points = 0
 	last_station_px = Vector2(-1.0, -1.0)
 	last_signal_px = Vector2(-1.0, -1.0)
-	if fr == null or fb == null:
-		last_draw_us = Time.get_ticks_usec() - t0
-		return
 	if not _has_train or _rs.size() < 2:
 		last_draw_us = Time.get_ticks_usec() - t0
 		return
-	# The map centre sits a little ahead of the train so the route ahead fills
-	# more of the window: about 2.9 km ahead in small mode, 5.5 km in large.
 	var ahead_dir := Vector2(sin(_heading), cos(_heading))
 	var scale: float = minf(mw / (2.0 * half_m), mh / (2.0 * half_m))
 	var center: Vector2 = _train + ahead_dir * (half_m * AHEAD_SHIFT)
 	last_center = center
 	last_scale = scale
-	# Draw the sampled route in the window: behind in grey, ahead in white.
 	var s_min: float = _s - half_m * 0.80
 	var s_max: float = _s + half_m * 1.55
 	var i0: int = maxi(0, _lower_bound(s_min) - 1)
 	var i1: int = mini(_rs.size() - 1, _lower_bound(s_max) + 1)
-	var prev_s: float = 0.0
 	var prev_px := Vector2.ZERO
 	var have_prev := false
 	for i in range(i0, i1 + 1):
 		var px: Vector2 = _to_px(_rp[i], center, scale)
 		if have_prev:
-			var ahead_seg: bool = float(_rs[i]) >= _s
-			if ahead_seg:
-				_canvas.draw_line(prev_px, px, Color(0.0, 0.0, 0.0, 0.55), 4.2, true)
-				_canvas.draw_line(prev_px, px, Color(0.96, 0.97, 1.0, 0.95), 2.0, true)
+			if float(_rs[i]) >= _s:
+				_canvas.draw_line(prev_px, px, UI.TEXT, 2.2, true)
 			else:
-				_canvas.draw_line(prev_px, px, Color(0.0, 0.0, 0.0, 0.35), 3.2, true)
-				_canvas.draw_line(prev_px, px, Color(0.66, 0.70, 0.75, 0.65), 1.4, true)
+				_canvas.draw_line(prev_px, px, UI.BORDER_STRONG, 1.4, true)
 			last_route_points += 1
-		prev_s = float(_rs[i])
 		prev_px = px
 		have_prev = true
-	# Next station marker: pale blue diamond with a short name label.
 	if not _next_station.is_empty() and _next_station.has("pos") and str(_next_station.get("name", "")) != "":
 		var sp: Vector2 = _to_px(_next_station["pos"], center, scale)
 		last_station_px = sp
@@ -361,20 +316,18 @@ func _draw_canvas() -> void:
 			var r := 4.5
 			var diamond := PackedVector2Array([sp + Vector2(0.0, -r), sp + Vector2(r, 0.0), sp + Vector2(0.0, r), sp + Vector2(-r, 0.0)])
 			_canvas.draw_colored_polygon(diamond, STATION_COL)
-			_canvas.draw_polyline(PackedVector2Array([diamond[0], diamond[1], diamond[2], diamond[3], diamond[0]]), Color(0.0, 0.0, 0.0, 0.7), 1.0, true)
 			var lsize: float = float(_cfg["label"])
 			var label: String = _short_name(str(_next_station.get("name", "")), mw * 0.55, fb, lsize)
 			var lx: float = clampf(sp.x + 7.0, 2.0, mw - fb.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(lsize))).x - 4.0)
 			var ly: float = clampf(sp.y + fb.get_ascent(lsize), fb.get_ascent(lsize) + 1.0, mh - 3.0)
-			_canvas_txt(fb, Vector2(lx, ly), label, lsize, STATION_COL)
-	# Next signal marker: dot in the aspect colour with its distance.
+			_canvas_txt(fb, Vector2(lx, ly), label, lsize, UI.TEXT)
 	if not _next_signal.is_empty() and bool(_next_signal.get("known", false)) and _next_signal.has("pos"):
 		var gp: Vector2 = _to_px(_next_signal["pos"], center, scale)
 		last_signal_px = gp
 		if gp.x >= 0.0 and gp.x <= mw and gp.y >= 0.0 and gp.y <= mh:
 			var aspect := str(_next_signal.get("aspect", "Green"))
 			var scol := _aspect_col(aspect)
-			_canvas.draw_circle(gp, 5.2, Color(0.0, 0.0, 0.0, 0.75))
+			_canvas.draw_circle(gp, 5.0, UI.CARD)
 			_canvas.draw_circle(gp, 3.4, scol)
 			var lsize2: float = float(_cfg["label"])
 			var stxt := "%s %s" % [aspect, _dist_text(float(_next_signal.get("dist_m", 0.0)))]
@@ -382,17 +335,15 @@ func _draw_canvas() -> void:
 			var sx: float = clampf(gp.x - sw * 0.5, 2.0, mw - sw - 4.0)
 			var sy: float = clampf(gp.y - 8.0, fb.get_ascent(lsize2) + 1.0, mh - 3.0)
 			_canvas_txt(fb, Vector2(sx, sy), stxt, lsize2, scol)
-	# Train marker: amber arrow that turns with the heading.
 	var tp: Vector2 = _to_px(_train, center, scale)
 	last_train_px = tp
 	last_train = _train
 	last_s = _s
-	var fwd := ahead_dir  # screen x: sin(h), screen y: cos(h) (z down, north up)
+	var fwd := ahead_dir
 	var right := Vector2(fwd.y, -fwd.x)
 	var tip: Vector2 = tp + fwd * 8.5
 	var bl: Vector2 = tp - fwd * 5.0 - right * 4.8
 	var br: Vector2 = tp - fwd * 5.0 + right * 4.8
 	var tri := PackedVector2Array([tip, br, tp - fwd * 1.5, bl])
-	_canvas.draw_colored_polygon(PackedVector2Array([tip + Vector2(1.0, 1.0), br + Vector2(1.0, 1.0), tp - fwd * 1.5 + Vector2(1.0, 1.0), bl + Vector2(1.0, 1.0)]), Color(0.0, 0.0, 0.0, 0.55))
-	_canvas.draw_colored_polygon(tri, HUD_AMBER)
+	_canvas.draw_colored_polygon(tri, UI.ACCENT)
 	last_draw_us = Time.get_ticks_usec() - t0

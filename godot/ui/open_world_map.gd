@@ -11,8 +11,7 @@ signal options_requested
 signal key_commands_requested
 signal quit_requested
 
-const FONT_REGULAR := "res://ui/fonts/LiberationSans-Regular.ttf"
-const FONT_BOLD := "res://ui/fonts/LiberationSans-Bold.ttf"
+const UI = preload("res://ui/ui_theme.gd")
 
 const USER_AGENT := "OpenWorldTrainSim/0.2.0 (Open World Mode; https://github.com/hop272/open-world-train-sim)"
 const OVERPASS_MIRRORS := [
@@ -30,40 +29,38 @@ const TILE_DEG := 0.25
 const MAP_W := 1024.0
 const MAP_H := 640.0
 
-# ui.rs colours.
-const BG := Color(0.047, 0.078, 0.110)
-const PANEL := Color(0.075, 0.114, 0.152)
-const PANEL_LINE := Color(0.165, 0.235, 0.300)
-const TOP_BAR := Color(0.063, 0.100, 0.137)
-const FIELD := Color(0.035, 0.063, 0.090)
-const BTN := Color(0.118, 0.180, 0.235)
-const BTN_ACTIVE := Color(0.090, 0.420, 0.620)
-const BTN_START := Color(0.110, 0.560, 0.330)
-const BTN_OFF := Color(0.130, 0.160, 0.190)
-const TEXT := Color(0.902, 0.933, 0.961)
-const TEXT_DIM := Color(0.560, 0.640, 0.720)
-const TEXT_WARN := Color(1.0, 0.760, 0.360)
-const TEXT_ERROR := Color(1.0, 0.440, 0.400)
-const BTN_BORDER_ACTIVE := Color(0.35, 0.75, 0.95)
-const HINT_TEXT := Color(0.85, 0.90, 0.95)
-const HINT_BG := Color(0.02, 0.04, 0.06, 0.72)
+const BG := UI.PAGE
+const PANEL := UI.CARD
+const PANEL_LINE := UI.BORDER
+const TOP_BAR := UI.CARD
+const FIELD := UI.CARD
+const BTN := UI.CARD
+const BTN_ACTIVE := UI.ACCENT
+const BTN_START := UI.ACCENT
+const BTN_OFF := UI.DISABLED_BG
+const TEXT := UI.TEXT
+const TEXT_DIM := UI.MUTED
+const TEXT_WARN := UI.ACCENT
+const TEXT_ERROR := UI.ERROR
+const BTN_BORDER_ACTIVE := UI.ACCENT
+const HINT_TEXT := UI.TEXT
+const HINT_BG := UI.CARD
 
 const OSM_CREDIT := "Map data © OpenStreetMap contributors, ODbL 1.0"
 const NOMINATIM_CREDIT := "Station search: OpenStreetMap railway station data"
 const NATURAL_EARTH_CREDIT := "Basemap: Natural Earth (public domain)"
 const DEM_CREDIT := "Elevation: Copernicus DEM GLO-30 © DLR e.V. 2010-2014, Airbus DS GmbH, ESA"
 const WEATHER_CREDIT := "Weather data by Open-Meteo.com (CC BY 4.0)"
-const HINT_LINE := "Drag to pan · wheel to zoom · search or click the map to set start and end"
-const SUBTITLE := "Real map · real railway · built live while you drive"
+const HINT_LINE := "Drag to pan. Use the wheel to zoom. Search or click the map to set start and end."
+const SUBTITLE := "Real railway map, built while you drive"
 const DEFAULT_PIN := {
-	"name": "Stirling – Dunblane",
+	"name": "Stirling to Dunblane",
 	"start_lat": 56.11965, "start_lon": -3.93430,
 	"end_lat": 56.18584, "end_lon": -3.96571,
 	"start_name": "Stirling", "end_name": "Dunblane",
 }
 
-var _regular: Font = null
-var _bold: Font = null
+var _hover_btn := ""
 var _core = null
 var _store = null
 var _ow = null
@@ -177,8 +174,6 @@ func _ready() -> void:
 	_created_ms = Time.get_ticks_msec()
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_STOP
-	_regular = _load_font(FONT_REGULAR)
-	_bold = _load_font(FONT_BOLD)
 	_proof_log = OS.get_environment("OW_MAP_FIRST_PROOF").strip_edges() != ""
 	_pins = [DEFAULT_PIN.duplicate(true)]
 	if ClassDB.class_exists("OWMap"):
@@ -194,22 +189,6 @@ func _exit_tree() -> void:
 		if h != null:
 			h.cancel_request()
 	_ow = null
-
-
-func _load_font(path: String) -> Font:
-	if FileAccess.file_exists(path):
-		var f := FontFile.new()
-		if f.load_dynamic_font(path) == OK:
-			return f
-	return null
-
-
-func _f(bold: bool) -> Font:
-	if bold and _bold != null:
-		return _bold
-	if _regular != null:
-		return _regular
-	return get_theme_default_font()
 
 
 func _build_http() -> void:
@@ -237,26 +216,36 @@ func _build_http() -> void:
 
 func _build_search_edit() -> void:
 	_search_edit = LineEdit.new()
-	_search_edit.placeholder_text = "Type here…"
+	_search_edit.placeholder_text = "Station name"
 	_search_edit.max_length = 64
 	_search_edit.mouse_filter = Control.MOUSE_FILTER_STOP
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = FIELD
-	sb.border_color = PANEL_LINE
+	sb.bg_color = UI.CARD
+	sb.border_color = UI.BORDER_STRONG
 	sb.set_border_width_all(1)
-	sb.content_margin_left = 7
-	sb.content_margin_right = 7
+	sb.set_corner_radius_all(UI.RADIUS_MD)
+	sb.content_margin_left = 10
+	sb.content_margin_right = 10
 	sb.content_margin_top = 2
 	sb.content_margin_bottom = 2
+	var sf := StyleBoxFlat.new()
+	sf.bg_color = UI.CARD
+	sf.border_color = UI.ACCENT
+	sf.set_border_width_all(2)
+	sf.set_corner_radius_all(UI.RADIUS_MD)
+	sf.content_margin_left = 9
+	sf.content_margin_right = 9
+	sf.content_margin_top = 1
+	sf.content_margin_bottom = 1
 	_search_edit.add_theme_stylebox_override("normal", sb)
-	_search_edit.add_theme_stylebox_override("focus", sb)
+	_search_edit.add_theme_stylebox_override("focus", sf)
 	_search_edit.add_theme_stylebox_override("read_only", sb)
-	_search_edit.add_theme_color_override("font_color", TEXT)
-	_search_edit.add_theme_color_override("font_placeholder_color", TEXT_DIM)
-	_search_edit.add_theme_color_override("font_selected_color", Color(1, 1, 1))
-	_search_edit.add_theme_color_override("caret_color", TEXT)
-	if _regular != null:
-		_search_edit.add_theme_font_override("font", _regular)
+	_search_edit.add_theme_color_override("font_color", UI.TEXT)
+	_search_edit.add_theme_color_override("font_placeholder_color", UI.MUTED)
+	_search_edit.add_theme_color_override("font_selected_color", UI.ON_ACCENT)
+	_search_edit.add_theme_color_override("selection_color", UI.ACCENT)
+	_search_edit.add_theme_color_override("caret_color", UI.TEXT)
+	_search_edit.add_theme_font_override("font", UI.body())
 	_search_edit.add_theme_font_size_override("font_size", 12)
 	add_child(_search_edit)
 	_search_edit.text_changed.connect(_on_search_text_changed)
@@ -971,7 +960,7 @@ func _start_preview() -> void:
 	_preview_state = "loading"
 	_preview_error = ""
 	_preview_no_rail = false
-	_preview_stage = "Planning route from cached rail data…"
+	_preview_stage = "Planning route from cached rail data..."
 	_preview_started_ms = Time.get_ticks_msec()
 	_preview_rest_phase = false
 	_preview_waiting_tiles.clear()
@@ -1075,7 +1064,7 @@ func _submit_plan() -> void:
 	_preview_state = "loading"
 	_preview_error = ""
 	_preview_no_rail = false
-	_preview_stage = "Planning route from cached rail data…"
+	_preview_stage = "Planning route from cached rail data..."
 	_preview_started_ms = Time.get_ticks_msec()
 	_plan_gen = _ow.plan_submit(float(_start["picked_lat"]), float(_start["picked_lon"]), float(_end["picked_lat"]), float(_end["picked_lon"]), _display_name(_start, "start"), _display_name(_end, "end"))
 	queue_redraw()
@@ -1320,7 +1309,7 @@ func _make_drive_point() -> Dictionary:
 	var e_name := _display_name(_end, "End")
 	return {
 		"id": "map_route",
-		"name": "%s – %s" % [s_name, e_name],
+		"name": "%s to %s" % [s_name, e_name],
 		"start_name": s_name,
 		"end_name": e_name,
 		"kind": "world",
@@ -1582,7 +1571,7 @@ func _corridor_osm_request() -> void:
 		_corridor_abort(_ow.plain_map_error("all mirrors failed"))
 		return
 	var bb: Dictionary = _corridor_chunks[_corridor_chunk_i]
-	_status = "Getting OpenStreetMap data for this route… (%d of %d)" % [_corridor_chunk_i + 1, _corridor_chunks.size()]
+	_status = "Getting OpenStreetMap data for this route... (%d of %d)" % [_corridor_chunk_i + 1, _corridor_chunks.size()]
 	_dl_update("Downloading map data", _dl_done, _dl_total)
 	if _proof_log:
 		print("[OW_MAP_PROOF] download_step stage=map done=%d total=%d item=%d/%d" % [_dl_done, _dl_total, _corridor_chunk_i + 1, _corridor_chunks.size()])
@@ -1648,7 +1637,7 @@ func _on_corridor_done(result: int, code: int, _headers: PackedStringArray, body
 # remove the chunk files.
 func _corridor_merge_and_dem() -> void:
 	_corridor_step = "merge"
-	_status = "Joining OpenStreetMap data for this route…"
+	_status = "Joining OpenStreetMap data for this route..."
 	_dl_update("Joining map data", _dl_done, _dl_total)
 	queue_redraw()
 	await get_tree().process_frame
@@ -1693,7 +1682,7 @@ func _corridor_dem_next() -> void:
 					print("[OW_MAP_PROOF] download_step stage=dem done=%d total=%d cached=%s" % [_dl_done, _dl_total, name])
 				continue
 		var url := "https://copernicus-dem-30m.s3.amazonaws.com/%s/%s.tif" % [name, name]
-		_status = "Getting elevation data (%d of %d)…" % [_corridor_dem_i + 1, _corridor_dem_list.size()]
+		_status = "Getting elevation data (%d of %d)..." % [_corridor_dem_i + 1, _corridor_dem_list.size()]
 		_dl_update("Downloading elevation data", _dl_done, _dl_total)
 		if _proof_log:
 			print("[OW_MAP_PROOF] download_step stage=dem done=%d total=%d item=%d/%d" % [_dl_done, _dl_total, _corridor_dem_i + 1, _corridor_dem_list.size()])
@@ -1729,7 +1718,7 @@ func _on_dem_done(result: int, code: int, _headers: PackedStringArray, body: Pac
 func _corridor_finish() -> void:
 	_corridor_busy = false
 	_corridor_step = ""
-	_status = "Building the world around the start…"
+	_status = "Building the world around the start..."
 	_dl_update("Download complete", _dl_done, maxi(_dl_total, _dl_done))
 	_dl["active"] = false
 	_dl["done"] = true
@@ -1840,15 +1829,15 @@ func _submit_paint() -> void:
 func _truncate(text: String, max_chars: int) -> String:
 	if text.length() <= max_chars:
 		return text
-	return text.substr(0, max_chars - 1) + "…"
+	return text.substr(0, max_chars - 1) + "..."
 
 
 func _start_text() -> String:
 	if _start.is_empty():
-		return "Start: not set — click Set start, then click the map"
+		return "Start: not set. Click Set start, then click the map."
 	var p := _start
 	if _pick == "start":
-		return "Start: %s — click the map to move it" % _display_name(p, "start")
+		return "Start: %s. Click the map to move it." % _display_name(p, "start")
 	if str(p.get("name", "")) == "":
 		return "Start: map point (%.4f, %.4f)" % [float(p["picked_lat"]), float(p["picked_lon"])]
 	return "Start: %s" % _display_name(p, "start")
@@ -1856,10 +1845,10 @@ func _start_text() -> String:
 
 func _end_text() -> String:
 	if _end.is_empty():
-		return "End: not set — click Set end, then click the map"
+		return "End: not set. Click Set end, then click the map."
 	var p := _end
 	if _pick == "end":
-		return "End: %s — click the map to move it" % _display_name(p, "end")
+		return "End: %s. Click the map to move it." % _display_name(p, "end")
 	if str(p.get("name", "")) == "":
 		return "End: map point (%.4f, %.4f)" % [float(p["picked_lat"]), float(p["picked_lon"])]
 	return "End: %s" % _display_name(p, "end")
@@ -1879,7 +1868,7 @@ func _search_hint() -> Array:
 	if _search_note != "":
 		return [_search_note, TEXT_WARN]
 	if _search_loading:
-		return ["Searching railway stations…", TEXT_DIM]
+		return ["Searching railway stations...", TEXT_DIM]
 	if not _search_results.is_empty():
 		return ["Click a station to move the map and set the next point.", TEXT_DIM]
 	return ["Type a station name, then press Enter or Search.", TEXT_DIM]
@@ -1889,7 +1878,7 @@ func _preview_text() -> Array:
 	if _preview_state == "idle":
 		return ["Set a start and an end to see the real railway route between them.", TEXT_DIM]
 	if _preview_state == "loading":
-		var stage := _preview_stage if _preview_stage != "" else "Planning route from cached rail data…"
+		var stage := _preview_stage if _preview_stage != "" else "Planning route from cached rail data..."
 		var elapsed := float(Time.get_ticks_msec() - _preview_started_ms) / 1000.0
 		return ["%s %.1f s" % [stage, maxf(0.0, elapsed)], TEXT_DIM]
 	if _preview_state == "failed":
@@ -1899,17 +1888,17 @@ func _preview_text() -> Array:
 	if _plan.is_empty():
 		return ["Set a start and an end to see the real railway route between them.", TEXT_DIM]
 	var stations: Array = _plan.get("stations", [])
-	var st_text := "none tagged nearby" if stations.is_empty() else "  →  ".join(stations)
+	var st_text := "none tagged nearby" if stations.is_empty() else ", ".join(stations)
 	var speed := "not tagged"
 	if bool(_plan.get("has_maxspeed", false)):
 		speed = "%.0f km/h" % float(_plan.get("maxspeed_kmh", 0.0))
 	var lines: Array = []
 	if str(_plan.get("source", "")) == "NWR":
-		lines.append("Length: %.2f km by rail  ·  %d track(s)  ·  %d NWR link(s) (NWR Track Model)" % [float(_plan.get("length_m", 0.0)) / 1000.0, int(_plan.get("tracks_max", 1)), int(_plan.get("links_used", _plan.get("way_count", 0)))])
+		lines.append("Length: %.2f km by rail, %d track(s), %d NWR link(s) (NWR Track Model)" % [float(_plan.get("length_m", 0.0)) / 1000.0, int(_plan.get("tracks_max", 1)), int(_plan.get("links_used", _plan.get("way_count", 0)))])
 	else:
-		lines.append("Length: %.2f km by rail  ·  %d track(s)  ·  %d OSM way(s)" % [float(_plan.get("length_m", 0.0)) / 1000.0, int(_plan.get("tracks_max", 1)), int(_plan.get("way_count", 0))])
+		lines.append("Length: %.2f km by rail, %d track(s), %d OSM way(s)" % [float(_plan.get("length_m", 0.0)) / 1000.0, int(_plan.get("tracks_max", 1)), int(_plan.get("way_count", 0))])
 	lines.append("Stations: %s" % st_text)
-	lines.append("Snap: start %.0f m, end %.0f m  ·  speed tag: %s" % [float(_plan.get("start_snap_m", 0.0)), float(_plan.get("end_snap_m", 0.0)), speed])
+	lines.append("Snap: start %.0f m, end %.0f m, speed tag: %s" % [float(_plan.get("start_snap_m", 0.0)), float(_plan.get("end_snap_m", 0.0)), speed])
 	var el := "yes" if bool(_plan.get("electrified", false)) else "partly or no"
 	lines.append("Electrified: %s (%.0f%%)" % [el, float(_plan.get("electrified_fraction", 0.0)) * 100.0])
 	if not bool(_plan.get("can_drive", false)):
@@ -1943,7 +1932,7 @@ func _start_hint() -> String:
 
 
 func _credits_text() -> String:
-	return "%s\n%s  ·  %s\n%s\n%s" % [OSM_CREDIT, NOMINATIM_CREDIT, NATURAL_EARTH_CREDIT, DEM_CREDIT, WEATHER_CREDIT]
+	return "%s\n%s, %s\n%s\n%s" % [OSM_CREDIT, NOMINATIM_CREDIT, NATURAL_EARTH_CREDIT, DEM_CREDIT, WEATHER_CREDIT]
 
 
 # ------------------------------------------------------------ layout --------
@@ -1956,7 +1945,7 @@ func _text_w(font: Font, text: String, sz: float) -> float:
 
 
 func _add_text(x: float, y: float, width: float, text: String, sz: float, col: Color, bold: bool = false, wrap: bool = true) -> float:
-	var font := _f(bold)
+	var font := UI.display(true) if bold else UI.body()
 	if text == "":
 		return 0.0
 	var isz := int(round(sz))
@@ -1971,8 +1960,8 @@ func _add_text(x: float, y: float, width: float, text: String, sz: float, col: C
 
 
 func _add_button(rect: Rect2, label: String, action: String, arg, active: bool, bg: Color, sz: float, bold: bool = false) -> void:
-	var border := BTN_BORDER_ACTIVE if active else PANEL_LINE
-	_cmds.append({"t": "button", "rect": rect, "text": label, "bg": bg, "border": border, "size": sz, "bold": bold})
+	var border := UI.ACCENT if (active or bg == UI.ACCENT) else UI.BORDER_STRONG
+	_cmds.append({"t": "button", "rect": rect, "text": label, "bg": bg, "border": border, "size": sz, "bold": bold, "action": action})
 	_btns.append({"rect": rect, "action": action, "arg": arg})
 
 
@@ -1990,15 +1979,15 @@ func _layout() -> void:
 	# Top bar.
 	_cmds.append({"t": "rect", "rect": Rect2(0, 0, W, top_h), "bg": TOP_BAR, "border": Color(0, 0, 0, 0)})
 	_cmds.append({"t": "rect", "rect": Rect2(0, top_h - 1.0, W, 1.0), "bg": PANEL_LINE, "border": Color(0, 0, 0, 0)})
-	var fb := _f(true)
-	var fr := _f(false)
-	var title := "OPEN WORLD MODE"
-	var title_w := _text_w(fb, title, 16.0)
-	_cmds.append({"t": "text", "pos": Vector2(12.0, (top_h + fb.get_ascent(16.0) - fb.get_descent(16.0)) * 0.5), "text": title, "size": 16.0, "col": TEXT, "bold": true, "width": -1.0, "wrap": false})
-	_cmds.append({"t": "text", "pos": Vector2(12.0 + title_w + 16.0, (top_h + fr.get_ascent(11.0) - fr.get_descent(11.0)) * 0.5), "text": SUBTITLE, "size": 11.0, "col": TEXT_DIM, "bold": false, "width": -1.0, "wrap": false})
-	var quit_rect := Rect2(W - 12.0 - 64.0, (top_h - 26.0) * 0.5, 64.0, 26.0)
-	var keys_rect := Rect2(quit_rect.position.x - 8.0 - 112.0, (top_h - 26.0) * 0.5, 112.0, 26.0)
-	var opt_rect := Rect2(keys_rect.position.x - 8.0 - 80.0, (top_h - 26.0) * 0.5, 80.0, 26.0)
+	var fb := UI.display(true)
+	var fr := UI.body()
+	var title := "Open World route"
+	var title_w := _text_w(fb, title, 19.0)
+	_cmds.append({"t": "text", "pos": Vector2(16.0, (top_h + fb.get_ascent(19.0) - fb.get_descent(19.0)) * 0.5), "text": title, "size": 19.0, "col": TEXT, "bold": true, "width": -1.0, "wrap": false})
+	_cmds.append({"t": "text", "pos": Vector2(16.0 + title_w + 14.0, (top_h + fr.get_ascent(12.0) - fr.get_descent(12.0)) * 0.5), "text": SUBTITLE, "size": 12.0, "col": TEXT_DIM, "bold": false, "width": -1.0, "wrap": false})
+	var quit_rect := Rect2(W - 14.0 - 64.0, (top_h - 28.0) * 0.5, 64.0, 28.0)
+	var keys_rect := Rect2(quit_rect.position.x - 8.0 - 124.0, (top_h - 28.0) * 0.5, 124.0, 28.0)
+	var opt_rect := Rect2(keys_rect.position.x - 8.0 - 88.0, (top_h - 28.0) * 0.5, 88.0, 28.0)
 	_add_button(opt_rect, "Options", "options", null, false, BTN, 12.0, false)
 	_add_button(keys_rect, "Key Commands", "key_commands", null, false, BTN, 12.0, false)
 	_add_button(quit_rect, "Quit", "quit", null, false, BTN, 12.0, false)
@@ -2009,6 +1998,7 @@ func _layout() -> void:
 	else:
 		_cmds.append({"t": "rect", "rect": _map_rect, "bg": BG, "border": Color(0, 0, 0, 0)})
 	_cmds.append({"t": "frame", "rect": _map_rect, "col": PANEL_LINE})
+	_cmds.append({"t": "rect", "rect": _map_rect, "bg": Color(0, 0, 0, 0), "border": PANEL_LINE, "radius": UI.RADIUS_LG})
 	# Hint line.
 	var hint_h := fr.get_height(10.5)
 	var hint_w := _text_w(fr, HINT_LINE, 10.5)
@@ -2019,22 +2009,22 @@ func _layout() -> void:
 	var zx := _map_rect.end.x - 8.0 - 30.0
 	var zy := _map_rect.position.y + 8.0
 	_add_button(Rect2(zx, zy, 30.0, 28.0), "+", "zoom_in", null, false, BTN, 16.0, true)
-	_add_button(Rect2(zx, zy + 32.0, 30.0, 28.0), "–", "zoom_out", null, false, BTN, 16.0, true)
+	_add_button(Rect2(zx, zy + 32.0, 30.0, 28.0), "-", "zoom_out", null, false, BTN, 16.0, true)
 	# Small unobtrusive marker while a rail ring is still loading.
 	if _rail_loading and not _corridor_busy:
 		var ring_i := _ring_last
 		var left := maxi(_ring_left, _tile_queue.size() + (1 if _tile_current_active else 0))
 		var mark := "Loading nearby rail..."
 		if ring_i >= 0:
-			mark = "Loading nearby rail  ·  ring %d  ·  %d left" % [ring_i, left]
+			mark = "Loading nearby rail, ring %d, %d left" % [ring_i, left]
 		var mw := _text_w(fr, mark, 10.0) + 14.0
 		var mr := Rect2(_map_rect.position.x + 8.0, _map_rect.position.y + 8.0, mw, 22.0)
 		_cmds.append({"t": "rect", "rect": mr, "bg": HINT_BG, "border": Color(0, 0, 0, 0)})
 		_cmds.append({"t": "text", "pos": Vector2(mr.position.x + 7.0, mr.position.y + 3.0 + fr.get_ascent(10.0)), "text": mark, "size": 10.0, "col": HINT_TEXT, "bold": false, "width": -1.0, "wrap": false})
 
 	# Right panel.
-	_cmds.append({"t": "rect", "rect": _panel_rect, "bg": PANEL, "border": Color(0, 0, 0, 0)})
-	_cmds.append({"t": "frame", "rect": _panel_rect, "col": PANEL_LINE})
+	_cmds.append({"t": "rect", "rect": _panel_rect, "bg": PANEL, "border": Color(0, 0, 0, 0), "radius": UI.RADIUS_LG})
+	_cmds.append({"t": "frame", "rect": _panel_rect, "col": PANEL_LINE, "radius": UI.RADIUS_LG})
 	var x := _panel_rect.position.x + 10.0
 	var pw := _panel_rect.size.x - 20.0
 	var y := _panel_rect.position.y + 10.0
@@ -2042,7 +2032,7 @@ func _layout() -> void:
 
 	# Caption ROUTE.
 	y += 3.0
-	y += _add_text(x, y, pw, "ROUTE", 10.5, TEXT_DIM, true) + 4.0
+	y += _add_text(x, y, pw, "Route", 13.0, TEXT, true) + 4.0
 	y += _add_text(x, y, pw, _start_text(), 12.0, TEXT) + 4.0
 	y += _add_text(x, y, pw, _end_text(), 12.0, TEXT) + 4.0
 	# Route buttons row.
@@ -2055,7 +2045,7 @@ func _layout() -> void:
 
 	# SEARCH.
 	y += 3.0
-	y += _add_text(x, y, pw, "SEARCH (RAILWAY STATIONS)", 10.5, TEXT_DIM, true) + 4.0
+	y += _add_text(x, y, pw, "Search railway stations", 13.0, TEXT, true) + 4.0
 	var field_w := pw - 66.0 - 5.0
 	var field_rect := Rect2(x, y, field_w, 26.0)
 	_cmds.append({"t": "rect", "rect": field_rect, "bg": FIELD, "border": Color(0, 0, 0, 0)})
@@ -2086,15 +2076,15 @@ func _layout() -> void:
 				dist_s = "%.1f km" % (d_m / 1000.0)
 			var label := str(r.get("name", ""))
 			if area != "":
-				label += " — " + _truncate(area, 34) + " — " + dist_s
+				label += ", " + _truncate(area, 34) + ", " + dist_s
 			else:
-				label += " — " + dist_s
+				label += ", " + dist_s
 			_add_button(Rect2(x, y, pw, 23.0), _truncate(label, 64), "search_result", i, false, BTN, 11.0, false)
 			y += 23.0 + 4.0
 
 	# ROUTE PREVIEW.
 	y += 3.0
-	y += _add_text(x, y, pw, "ROUTE PREVIEW", 10.5, TEXT_DIM, true) + 4.0
+	y += _add_text(x, y, pw, "Route preview", 13.0, TEXT, true) + 4.0
 	var pt := _preview_text()
 	y += _add_text(x, y, pw, str(pt[0]), 11.5, pt[1]) + 4.0
 	var wt := _warning_text()
@@ -2105,7 +2095,7 @@ func _layout() -> void:
 
 	# SHORTCUTS.
 	y += 3.0
-	y += _add_text(x, y, pw, "SHORTCUTS", 10.5, TEXT_DIM, true) + 4.0
+	y += _add_text(x, y, pw, "Shortcuts", 13.0, TEXT, true) + 4.0
 	var pin_items: Array = []
 	for i in range(mini(4, _pins.size())):
 		pin_items.append({"text": str(_pins[i].get("name", "")), "arg": i, "active": false})
@@ -2113,7 +2103,7 @@ func _layout() -> void:
 
 	# TRAIN.
 	y += 3.0
-	y += _add_text(x, y, pw, "TRAIN", 10.5, TEXT_DIM, true) + 4.0
+	y += _add_text(x, y, pw, "Train", 13.0, TEXT, true) + 4.0
 	var items: Array = []
 	for i in range(_trains.size()):
 		items.append({"text": _truncate(str(_trains[i].get("name", "")), 26), "arg": i, "active": i == _selected_train})
@@ -2122,7 +2112,8 @@ func _layout() -> void:
 	# START DRIVING.
 	y += 4.0
 	var ready := _can_start()
-	_add_button(Rect2(x, y, pw, 34.0), "START DRIVING", "start_driving", null, ready, BTN_START if ready else BTN_OFF, 14.5, true)
+	_add_button(Rect2(x, y, pw, 36.0), "Start driving", "start_driving", null, ready, BTN_START if ready else BTN_OFF, 16.0, true)
+	y += 2.0
 	y += 34.0 + 4.0
 	# No text line under the START DRIVING button. Status and errors are shown
 	# in the warning area above, and downloads run on the loading screen.
@@ -2135,7 +2126,7 @@ func _layout() -> void:
 
 
 func _flow_buttons(x: float, y: float, pw: float, items: Array, action: String, height: float, sz: float, bold: bool, gap_x: float, gap_y: float, selected_style: bool) -> float:
-	var font := _f(bold)
+	var font := UI.display(true) if bold else UI.body()
 	var cx := x
 	var cy := y
 	for i in range(items.size()):
@@ -2158,28 +2149,36 @@ func _draw() -> void:
 	for cmd in _cmds:
 		var t := str(cmd.get("t", ""))
 		if t == "rect":
-			draw_rect(cmd["rect"], cmd["bg"], true)
-			var bcol: Color = cmd["border"]
-			if bcol.a > 0.0:
-				draw_rect(cmd["rect"], bcol, false, 1.0)
+			UI.draw_box(self, cmd["rect"], cmd["bg"], int(cmd.get("radius", 0)), cmd["border"], 1 if (cmd["border"] as Color).a > 0.0 else 0)
 		elif t == "frame":
-			draw_rect(cmd["rect"], cmd["col"], false, 1.0)
+			UI.draw_box(self, cmd["rect"], Color(0, 0, 0, 0), int(cmd.get("radius", 0)), cmd["col"], 1)
 		elif t == "tex":
 			draw_texture_rect(cmd["tex"], cmd["rect"], false)
 		elif t == "text":
-			var f := _f(bool(cmd["bold"]))
+			var f := UI.display(true) if bool(cmd["bold"]) else UI.body()
 			if bool(cmd["wrap"]):
 				draw_multiline_string(f, cmd["pos"], str(cmd["text"]), HORIZONTAL_ALIGNMENT_LEFT, float(cmd["width"]), int(round(float(cmd["size"]))), -1, cmd["col"])
 			else:
 				draw_string(f, cmd["pos"], str(cmd["text"]), HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(float(cmd["size"]))), cmd["col"])
 		elif t == "button":
 			var rect: Rect2 = cmd["rect"]
-			draw_rect(rect, cmd["bg"], true)
-			draw_rect(rect, cmd["border"], false, 1.0)
-			var f2 := _f(bool(cmd["bold"]))
+			var bg: Color = cmd["bg"]
+			var hov: bool = _hover_btn == str(cmd.get("action", ""))
+			var fill := bg
+			var fg := TEXT
+			if bg == UI.ACCENT:
+				fill = UI.ACCENT_HOVER if hov else UI.ACCENT
+				fg = UI.ON_ACCENT
+			elif bg == UI.DISABLED_BG:
+				fill = UI.DISABLED_BG
+				fg = UI.DISABLED_TEXT
+			elif hov:
+				fill = UI.ACCENT_SOFT
+				fg = UI.ACCENT
+			UI.draw_box(self, rect, fill, UI.RADIUS_MD, UI.ACCENT if hov else cmd["border"], 1)
+			var f2 := UI.display(true) if bool(cmd["bold"]) else UI.body()
 			var sz := int(round(float(cmd["size"])))
-			var baseline := rect.position.y + (rect.size.y + f2.get_ascent(sz) - f2.get_descent(sz)) * 0.5
-			draw_string(f2, Vector2(rect.position.x + 4.0, baseline), str(cmd["text"]), HORIZONTAL_ALIGNMENT_CENTER, rect.size.x - 8.0, sz, TEXT)
+			UI.text_mid(self, f2, rect.position.x + 6.0, rect.position.y + rect.size.y * 0.5, str(cmd["text"]), float(sz), fg, rect.size.x - 12.0, HORIZONTAL_ALIGNMENT_CENTER)
 
 
 # ------------------------------------------------------------ input ---------
@@ -2226,6 +2225,12 @@ func _gui_input(event: InputEvent) -> void:
 		return
 	if event is InputEventMouseMotion:
 		var mm: InputEventMouseMotion = event
+		if not _dragging:
+			var h := _hit(mm.position)
+			var hid := str(h.get("action", "")) if not h.is_empty() else ""
+			if hid != _hover_btn:
+				_hover_btn = hid
+				queue_redraw()
 		if _dragging and (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) != 0:
 			var delta2 := mm.position - _drag_last
 			if not _drag_moved and (mm.position - _drag_press).length() > 5.0:

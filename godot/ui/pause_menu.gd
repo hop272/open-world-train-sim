@@ -5,16 +5,7 @@ extends CanvasLayer
 ## API: setup(host), open(notice), close(), is_menu_open(), set_notice(s),
 ##      handle_key(event_key) -> bool, refresh_report().
 
-const FONT_REGULAR := "res://ui/fonts/LiberationSans-Regular.ttf"
-const FONT_BOLD := "res://ui/fonts/LiberationSans-Bold.ttf"
-
-const BG := Color(0.0, 0.0, 0.0, 0.97)
-const WHITE := Color(1.0, 1.0, 1.0, 1.0)
-const DIM := Color(0.72, 0.72, 0.72, 1.0)
-const LINE := Color(0.92, 0.92, 0.92, 1.0)
-const HOVER := Color(0.16, 0.16, 0.16, 1.0)
-const PRESSED := Color(0.27, 0.27, 0.27, 1.0)
-const OVERLAY := Color(0.0, 0.0, 0.0, 0.12)
+const UI = preload("res://ui/ui_theme.gd")
 
 const ROW_LABELS := [
 	["resume", "Continue playing (Esc)"],
@@ -95,8 +86,6 @@ const REPORT_ROWS := 30
 
 var _host = null
 var _root: Control
-var _regular: Font = null
-var _bold: Font = null
 var _mode := "menu"  # "menu", "help", "report"
 var _help_overlay := false
 var _notice := ""
@@ -119,8 +108,6 @@ const PAUSE_COND_CAPTIONS := {
 
 func _ready() -> void:
 	layer = 35
-	_regular = _load_font(FONT_REGULAR)
-	_bold = _load_font(FONT_BOLD)
 	_root = Control.new()
 	_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_root.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -130,22 +117,6 @@ func _ready() -> void:
 	visible = false
 	_root.visible = false
 	set_process(false)
-
-
-func _load_font(path: String) -> Font:
-	if FileAccess.file_exists(path):
-		var f := FontFile.new()
-		if f.load_dynamic_font(path) == OK:
-			return f
-	return null
-
-
-func _f(bold: bool) -> Font:
-	if bold and _bold != null:
-		return _bold
-	if _regular != null:
-		return _regular
-	return ThemeDB.fallback_font
 
 
 func setup(host_node) -> void:
@@ -459,83 +430,79 @@ func _on_gui_input(event: InputEvent) -> void:
 
 
 func _text(font: Font, x: float, y_top: float, s: String, fsize: float, col: Color, width: float = -1.0, align: int = HORIZONTAL_ALIGNMENT_LEFT) -> void:
-	_root.draw_string(font, Vector2(x, y_top + font.get_ascent(fsize)), s, align, width, int(round(fsize)), col)
+	UI.text(_root, font, x, y_top, s, fsize, col, width, align)
 
 
 func _frame(r: Rect2) -> void:
-	_root.draw_rect(r, BG, true)
-	_root.draw_rect(Rect2(r.position.x + 0.5, r.position.y + 0.5, r.size.x - 1.0, r.size.y - 1.0), WHITE, false, 1.0)
+	UI.draw_box(_root, r, UI.CARD, UI.RADIUS_XL, UI.BORDER, 1)
 
 
 func _title(r: Rect2, title: String) -> void:
-	var fb := _f(true)
-	_text(fb, r.position.x, r.position.y + 7.0, title, 13.5, WHITE, r.size.x, HORIZONTAL_ALIGNMENT_CENTER)
-	_root.draw_line(Vector2(r.position.x, r.position.y + 33.0), Vector2(r.end.x, r.position.y + 33.0), LINE, 1.0)
+	_text(UI.display(true), r.position.x, r.position.y + 11.0, title, 20.0, UI.TEXT, r.size.x, HORIZONTAL_ALIGNMENT_CENTER)
+	_root.draw_line(Vector2(r.position.x + 1.0, r.position.y + 46.0), Vector2(r.end.x - 1.0, r.position.y + 46.0), UI.BORDER, 1.0)
 
 
 func _on_draw() -> void:
 	_layout()
-	var fr := _f(false)
-	var fb := _f(true)
-	_root.draw_rect(Rect2(0.0, 0.0, _w, _h), OVERLAY, true)
+	var fb := UI.body()
+	_root.draw_rect(Rect2(0.0, 0.0, _w, _h), UI.OVERLAY, true)
 	_frame(_panel)
 	if _mode == "menu":
-		_draw_pause(fr, fb)
+		_draw_pause(fb)
 	elif _mode == "help":
-		_draw_help(fr, fb)
+		_draw_help(fb)
 	else:
-		_draw_report(fr, fb)
+		_draw_report(fb)
 
 
-func _draw_pause(fr: Font, fb: Font) -> void:
-	_title(_panel, "Pause Menu")
-	# Left column rows: 300 px wide, thin white line below each row.
+func _draw_pause(fb: Font) -> void:
+	var fdb := UI.display(true)
+	var ft := UI.tabular(fb)
+	_title(_panel, "Paused")
 	for i in range(ROW_LABELS.size()):
 		var r: Rect2 = _row_rects[i]
 		var id := "row:" + str(ROW_LABELS[i][0])
 		if _hover == id:
-			_root.draw_rect(Rect2(_panel.position.x, r.position.y, 300.0, 33.0), HOVER, true)
-		_text(fr, r.position.x, r.position.y + (33.0 - fr.get_height(13.5)) * 0.5, str(ROW_LABELS[i][1]), 13.5, WHITE, r.size.x, HORIZONTAL_ALIGNMENT_CENTER)
-		_root.draw_line(Vector2(_panel.position.x, r.position.y + 32.5), Vector2(_panel.position.x + 300.0, r.position.y + 32.5), LINE, 1.0)
-	# Notice line under the rows (Rust SaveNoticeLabel: dim, centred).
+			UI.draw_box(_root, Rect2(_panel.position.x + 1.0, r.position.y, 300.0 - 2.0, 33.0), UI.ACCENT_SOFT, 0)
+		_text(fb, r.position.x, r.position.y + (33.0 - fb.get_height(13.5)) * 0.5, str(ROW_LABELS[i][1]), 13.5, UI.ACCENT if _hover == id else UI.TEXT, r.size.x, HORIZONTAL_ALIGNMENT_CENTER)
+		_root.draw_line(Vector2(_panel.position.x + 10.0, r.position.y + 32.5), Vector2(_panel.position.x + 290.0, r.position.y + 32.5), UI.BORDER, 1.0)
 	var ny: float = _panel.position.y + 34.0 + float(ROW_LABELS.size()) * 33.0 + 6.0
 	if _notice != "":
-		_root.draw_multiline_string(fr, Vector2(_panel.position.x + 8.0, ny + fr.get_ascent(11.0)), _notice, HORIZONTAL_ALIGNMENT_CENTER, 284.0, 11, -1, DIM)
-	# Right column: working Open World Time and Weather controls.
+		_root.draw_multiline_string(fb, Vector2(_panel.position.x + 12.0, ny + fb.get_ascent(11.0)), _notice, HORIZONTAL_ALIGNMENT_CENTER, 276.0, 11, -1, UI.MUTED)
 	var col_x: float = _panel.position.x + 300.0
-	_root.draw_line(Vector2(col_x, _panel.position.y + 34.0), Vector2(col_x, _panel.end.y), LINE, 1.0)
-	var rx: float = col_x + 8.0
-	var rw: float = _panel.end.x - rx - 8.0
+	_root.draw_line(Vector2(col_x, _panel.position.y + 14.0), Vector2(col_x, _panel.end.y - 14.0), UI.BORDER, 1.0)
+	var rx: float = col_x + 18.0
+	var rw: float = _panel.end.x - rx - 18.0
 	var ty: float = _panel.position.y + 34.0
-	_text(fb, rx, ty + 5.0, "Open World time", 12.0, WHITE)
-	_root.draw_line(Vector2(rx, ty + 23.0), Vector2(rx + rw, ty + 23.0), LINE, 1.0)
+	_text(fdb, rx, ty + 5.0, "Open World time", 14.0, UI.TEXT)
+	_root.draw_line(Vector2(rx, ty + 25.0), Vector2(rx + rw, ty + 25.0), UI.BORDER, 1.0)
 	var wy: float = _panel.position.y + 198.0
-	_text(fb, rx, wy, "Open World weather", 12.0, WHITE)
-	_root.draw_line(Vector2(rx, wy + 18.0), Vector2(rx + rw, wy + 18.0), LINE, 1.0)
+	_text(fdb, rx, wy, "Open World weather", 14.0, UI.TEXT)
+	_root.draw_line(Vector2(rx, wy + 20.0), Vector2(rx + rw, wy + 20.0), UI.BORDER, 1.0)
 	for cr in _cond_rects:
 		var key := str(cr["key"])
 		var cy := float(cr["y"])
-		_text(fr, rx, cy + (20.0 - fr.get_height(10.5)) * 0.5, str(PAUSE_COND_CAPTIONS.get(key, key)), 10.5, WHITE, 140.0)
+		_text(fb, rx, cy + (20.0 - fb.get_height(11.5)) * 0.5, str(PAUSE_COND_CAPTIONS.get(key, key)), 11.5, UI.TEXT, 140.0)
 		for which in ["minus", "plus"]:
 			var br: Rect2 = cr[which]
 			var hid := "cond:%s:%s" % [key, "-1" if which == "minus" else "1"]
-			_draw_button(fr, br, "-" if which == "minus" else "+", _hover == hid)
+			_draw_button(fb, br, "-" if which == "minus" else "+", _hover == hid)
 		var vr: Rect2 = cr["value"]
 		var vt := ""
 		if _host != null and _host.has_method("_option_value"):
 			vt = str(_host._option_value(key))
-		_text(fr, vr.position.x, vr.position.y + (vr.size.y - fr.get_height(10.5)) * 0.5, vt, 10.5, WHITE, vr.size.x, HORIZONTAL_ALIGNMENT_CENTER)
+		_text(ft, vr.position.x, vr.position.y + (vr.size.y - ft.get_height(11.5)) * 0.5, vt, 11.5, UI.TEXT, vr.size.x, HORIZONTAL_ALIGNMENT_CENTER)
 	var tbtn: Rect2 = _live_rects["time"]
-	_draw_button(fr, tbtn, "Use live time", _hover == "live:time")
-	_text(fr, rx, tbtn.end.y + 3.0, str(_host._option_time_now_text()) if _host != null and _host.has_method("_option_time_now_text") else "", 9.5, DIM, rw)
+	_draw_button(fb, tbtn, "Use live time", _hover == "live:time")
+	_text(fb, rx, tbtn.end.y + 4.0, str(_host._option_time_now_text()) if _host != null and _host.has_method("_option_time_now_text") else "", 11.0, UI.MUTED, rw)
 	var wbtn: Rect2 = _live_rects["weather"]
-	_draw_button(fr, wbtn, "Use live weather", _hover == "live:weather")
-	_text(fr, rx, wbtn.end.y + 3.0, str(_host._option_weather_now_text()) if _host != null and _host.has_method("_option_weather_now_text") else "", 9.5, DIM, rw)
-	_text(fr, rx, _panel.end.y - 24.0, "F7/F8: time -/+ 30 min.  Y: next weather.  Changes save at once.", 9.5, DIM, rw)
+	_draw_button(fb, wbtn, "Use live weather", _hover == "live:weather")
+	_text(fb, rx, wbtn.end.y + 4.0, str(_host._option_weather_now_text()) if _host != null and _host.has_method("_option_weather_now_text") else "", 11.0, UI.MUTED, rw)
+	_text(fb, rx, _panel.end.y - 34.0, "F7 and F8 move time back or on by 30 minutes. Y picks the next weather. Changes save at once.", 11.0, UI.MUTED, rw)
 
 
-func _draw_help(fr: Font, fb: Font) -> void:
-	_title(_panel, "Help - Key Commands")
+func _draw_help(fb: Font) -> void:
+	_title(_panel, "Key Commands")
 	var left := ""
 	var right := ""
 	var in_right := false
@@ -546,51 +513,51 @@ func _draw_help(fr: Font, fb: Font) -> void:
 			right += line + "\n"
 		else:
 			left += line + "\n"
-	var pad: float = 14.0
+	var pad: float = 22.0
 	var col_w: float = (_panel.size.x - pad * 3.0) * 0.5
-	var top: float = _panel.position.y + 44.0
-	_root.draw_multiline_string(fr, Vector2(_panel.position.x + pad, top + fr.get_ascent(11.0)), left.strip_edges(false, true), HORIZONTAL_ALIGNMENT_LEFT, col_w, 11, -1, WHITE)
-	_root.draw_multiline_string(fr, Vector2(_panel.position.x + pad * 2.0 + col_w, top + fr.get_ascent(11.0)), right.strip_edges(false, true), HORIZONTAL_ALIGNMENT_LEFT, col_w, 11, -1, WHITE)
-	_root.draw_line(Vector2(_panel.position.x, _panel.end.y - 46.0), Vector2(_panel.end.x, _panel.end.y - 46.0), LINE, 1.0)
-	_text(fr, _panel.position.x + 8.0, _panel.end.y - 40.0, ("Esc or F1: close" if _help_overlay else "Esc or F1: back to the Pause Menu"), 11.0, DIM, _panel.size.x - 16.0, HORIZONTAL_ALIGNMENT_CENTER)
+	var top: float = _panel.position.y + 58.0
+	var bin := UI.tabular(fb)
+	_root.draw_multiline_string(bin, Vector2(_panel.position.x + pad, top + bin.get_ascent(11.0)), left.strip_edges(false, true), HORIZONTAL_ALIGNMENT_LEFT, col_w, 11, -1, UI.TEXT)
+	_root.draw_multiline_string(bin, Vector2(_panel.position.x + pad * 2.0 + col_w, top + bin.get_ascent(11.0)), right.strip_edges(false, true), HORIZONTAL_ALIGNMENT_LEFT, col_w, 11, -1, UI.TEXT)
+	_root.draw_line(Vector2(_panel.position.x + pad, _panel.end.y - 54.0), Vector2(_panel.end.x - pad, _panel.end.y - 54.0), UI.BORDER, 1.0)
+	_text(fb, _panel.position.x + 12.0, _panel.end.y - 44.0, ("Esc or F1 closes this page" if _help_overlay else "Esc or F1 goes back to the pause menu"), 11.5, UI.MUTED, _panel.size.x - 24.0, HORIZONTAL_ALIGNMENT_CENTER)
 	for b in _button_rects:
 		var r: Rect2 = b["rect"]
-		_draw_button(fr, r, "Close", _hover == "btn:" + str(b["id"]))
+		_draw_button(fb, r, "Close", _hover == "btn:" + str(b["id"]))
 
 
-func _draw_report(fr: Font, fb: Font) -> void:
-	_title(_panel, "Content Report")
+func _draw_report(fb: Font) -> void:
+	var ft := UI.tabular(fb)
+	_title(_panel, "Content report")
 	refresh_report_silent()
 	var n: int = _report_lines.size()
 	var max_start: int = maxi(0, n - REPORT_ROWS)
 	_report_scroll = clampi(_report_scroll, 0, max_start)
 	var start: int = _report_scroll
 	var end: int = mini(start + REPORT_ROWS, n)
-	_text(fr, _panel.position.x + 10.0, _panel.position.y + 38.0, "Lines %d..%d of %d" % [start + 1 if n > 0 else 0, end, n], 11.0, DIM, _panel.size.x - 20.0, HORIZONTAL_ALIGNMENT_RIGHT)
-	_root.draw_line(Vector2(_panel.position.x, _panel.position.y + 58.0), Vector2(_panel.end.x, _panel.position.y + 58.0), LINE, 1.0)
-	var body_y: float = _panel.position.y + 66.0
+	_text(ft, _panel.position.x + 12.0, _panel.position.y + 52.0, "Lines %d to %d of %d" % [start + 1 if n > 0 else 0, end, n], 11.0, UI.MUTED, _panel.size.x - 24.0, HORIZONTAL_ALIGNMENT_RIGHT)
+	_root.draw_line(Vector2(_panel.position.x + 16.0, _panel.position.y + 70.0), Vector2(_panel.end.x - 16.0, _panel.position.y + 70.0), UI.BORDER, 1.0)
+	var body_y: float = _panel.position.y + 80.0
 	var line_h: float = 14.0
 	for i in range(start, end):
 		var ln: String = str(_report_lines[i])
 		if ln.length() > 170:
 			ln = ln.substr(0, 169) + "..."
-		_text(fr, _panel.position.x + 10.0, body_y + float(i - start) * line_h, ln, 11.0, WHITE, _panel.size.x - 20.0)
-	_root.draw_line(Vector2(_panel.position.x, _panel.end.y - 68.0), Vector2(_panel.end.x, _panel.end.y - 68.0), LINE, 1.0)
+		_text(ft, _panel.position.x + 16.0, body_y + float(i - start) * line_h, ln, 11.0, UI.TEXT, _panel.size.x - 32.0)
+	_root.draw_line(Vector2(_panel.position.x + 16.0, _panel.end.y - 80.0), Vector2(_panel.end.x - 16.0, _panel.end.y - 80.0), UI.BORDER, 1.0)
 	var labels := {"up": "Scroll up", "down": "Scroll down", "close": "Close"}
 	for b in _button_rects:
 		var r2: Rect2 = b["rect"]
 		var bid := str(b["id"])
-		_draw_button(fr, r2, str(labels.get(bid, bid)), _hover == "btn:" + bid)
-	_text(fr, _panel.position.x + 8.0, _panel.end.y - 62.0, "Up/Down: 1 line.  PageUp/PageDown: 18 lines.  Mouse wheel: scroll.  Esc, Enter or F10: back.", 10.5, DIM, _panel.size.x - 16.0, HORIZONTAL_ALIGNMENT_CENTER)
+		_draw_button(fb, r2, str(labels.get(bid, bid)), _hover == "btn:" + bid)
+	_text(fb, _panel.position.x + 12.0, _panel.end.y - 70.0, "Up and Down move one line. PageUp and PageDown move 18 lines. The mouse wheel scrolls. Esc, Enter or F10 goes back.", 11.0, UI.MUTED, _panel.size.x - 24.0, HORIZONTAL_ALIGNMENT_CENTER)
 
 
 func refresh_report_silent() -> void:
-	# Refresh the report text in place while paused (counts can change as tiles load).
 	if _host != null and _host.has_method("_content_report_lines"):
 		_report_lines = _host._content_report_lines()
 
 
-func _draw_button(fr: Font, r: Rect2, label: String, hovered: bool) -> void:
-	_root.draw_rect(r, HOVER if hovered else Color(0.0, 0.0, 0.0, 1.0), true)
-	_root.draw_rect(Rect2(r.position.x + 0.5, r.position.y + 0.5, r.size.x - 1.0, r.size.y - 1.0), WHITE, false, 1.0)
-	_text(fr, r.position.x, r.position.y + (r.size.y - fr.get_height(12.0)) * 0.5, label, 12.0, WHITE, r.size.x, HORIZONTAL_ALIGNMENT_CENTER)
+func _draw_button(fb: Font, r: Rect2, label: String, hovered: bool) -> void:
+	UI.draw_box(_root, r, UI.ACCENT_SOFT if hovered else UI.CARD, UI.RADIUS_MD, UI.ACCENT if hovered else UI.BORDER_STRONG, 1)
+	_text(fb, r.position.x, r.position.y + (r.size.y - fb.get_height(12.0)) * 0.5, label, 12.0, UI.ACCENT if hovered else UI.TEXT, r.size.x, HORIZONTAL_ALIGNMENT_CENTER)
