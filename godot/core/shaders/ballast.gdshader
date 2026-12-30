@@ -39,16 +39,19 @@ void vertex() {
 void fragment() {
 	vec3 n = normalize(wnrm);
 	vec3 view_w = normalize(CAMERA_POSITION_WORLD - wpos);
+	float dist = length(CAMERA_POSITION_WORLD - wpos);
+	float near_fade = 1.0 - smoothstep(70.0, 180.0, dist);
+	float ns = normal_strength * mix(0.30, 1.0, near_fade);
 	bool stone = vcol.a > 0.5;
 	vec2 uva = vec2(UV.x * across_m, UV.y * along_m) * repeats;
 	vec2 uvb = uva * 0.41 + vec2(0.37, 0.61);
 	// Tangent frame from the geometric normal (ballast lies roughly flat).
 	vec3 t = normalize(cross(vec3(0.0, 1.0, 0.0), n) + vec3(0.0001, 0.0, 0.0));
 	vec3 b = cross(n, t);
-	if (surface_detail > 0.5 && parallax_depth > 0.0 && !stone) {
+	if (surface_detail > 0.5 && parallax_depth > 0.0 && !stone && near_fade > 0.01) {
 		vec2 vt = vec2(dot(view_w, t), dot(view_w, b));
 		float h0 = texture(rough_tex, uva).b;
-		vec2 shift = -vt / max(dot(view_w, n) + 0.35, 0.35) * ((h0 - 0.5) * parallax_depth * 0.9);
+		vec2 shift = -vt / max(dot(view_w, n) + 0.35, 0.35) * ((h0 - 0.5) * parallax_depth * 0.9 * near_fade);
 		uva += shift;
 		uvb += shift * 0.41;
 	}
@@ -66,13 +69,13 @@ void fragment() {
 		rough = clamp(0.82 + 0.16 * rgh.r, 0.60, 0.99);
 		rough = mix(rough, 0.46, wetness * 0.30);
 		ao = mix(0.62, 1.0, rgh.g);
-		wn = normalize(n + (t * nm.x + b * nm.y) * (0.55 * normal_strength));
+		wn = normalize(n + (t * nm.x + b * nm.y) * (0.55 * ns));
 	} else {
 		float macro = texture(albedo_tex, wpos.xz * 0.021).g;
 		alb *= 0.80 + 0.40 * macro;
 		rough = clamp(rgh.r * roughen, 0.06, 1.0);
 		ao = rgh.g;
-		wn = normalize(n + (t * nm.x + b * nm.y) * normal_strength);
+		wn = normalize(n + (t * nm.x + b * nm.y) * ns);
 		// Contact AO on the ballast around each sleeper (procedural from arc length).
 		float arc = UV.y * along_m;
 		float rel = mod(arc - sleeper_start_m + sleeper_spacing_m * 0.5, sleeper_spacing_m) - sleeper_spacing_m * 0.5;

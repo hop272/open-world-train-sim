@@ -374,14 +374,26 @@ void build_buildings(Ctx& c) {
       double y0 = std::max(base_y, y_foot - plinth_h - 2.5);  // extends the foot down the buried skirt
       Vec3 Fa = W(a, y_foot), Fb = W(e, y_foot);
       Vec3 La = W(a, y0), Lb = W(e, y0);
+      // Godot front faces wind clockwise seen from outside, so the triangle
+      // order depends on the footprint orientation: check the cross product
+      // against the outward normal and swap when the wall faces inward.
+      auto facing_out = [&](Vec3 p0, Vec3 p1, Vec3 p2) {
+        Vec3 fn = face_normal(p0, p1, p2);
+        return fn.x * nrm.x + fn.y * nrm.y + fn.z * nrm.z < 0.0;
+      };
       // Upper band
       {
         std::uint32_t i0 = m.add_vertex(Fa, nrm, upper.r, upper.g, upper.b);
         std::uint32_t i1 = m.add_vertex(D, nrm, wall_tint.r, wall_tint.g, wall_tint.b);
         std::uint32_t i2 = m.add_vertex(C2, nrm, wall_tint.r, wall_tint.g, wall_tint.b);
         std::uint32_t i3 = m.add_vertex(Fb, nrm, upper.r, upper.g, upper.b);
-        m.add_tri(i0, i1, i2);
-        m.add_tri(i0, i2, i3);
+        if (facing_out(Fa, D, C2)) {
+          m.add_tri(i0, i1, i2);
+          m.add_tri(i0, i2, i3);
+        } else {
+          m.add_tri(i0, i2, i1);
+          m.add_tri(i0, i3, i2);
+        }
       }
       // Foot band
       {
@@ -389,8 +401,13 @@ void build_buildings(Ctx& c) {
         std::uint32_t i1 = m.add_vertex(Fa, nrm, foot.r, foot.g, foot.b);
         std::uint32_t i2 = m.add_vertex(Fb, nrm, foot.r, foot.g, foot.b);
         std::uint32_t i3 = m.add_vertex(Lb, nrm, foot.r, foot.g, foot.b);
-        m.add_tri(i0, i1, i2);
-        m.add_tri(i0, i2, i3);
+        if (facing_out(La, Fa, Fb)) {
+          m.add_tri(i0, i1, i2);
+          m.add_tri(i0, i2, i3);
+        } else {
+          m.add_tri(i0, i2, i1);
+          m.add_tri(i0, i3, i2);
+        }
       }
       // Ambient occlusion down both corners of the wall (two soft dark bands
       // on each side, kept just outside the wall plane).

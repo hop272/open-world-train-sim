@@ -163,7 +163,7 @@ static func build(host: Node3D, point: Dictionary, cache: String = "") -> Dictio
 		var opts: Dictionary = point.get("opts", {})
 		var ok: bool = world.build(cdir, str(point.get("area", "area")), float(point.get("lat", 0.0)), float(point.get("lon", 0.0)), float(point.get("heading_deg", 0.0)), opts)
 		if ok:
-			var wpath = TrainPath.from_world(world, 2.0, float(point.get("limit_kmh", 160.0)))
+			var wpath = TrainPath.from_world(world, 1.0, float(point.get("limit_kmh", 160.0)))
 			if wpath.length > 100.0:
 				return {"path": wpath, "world": world, "point": point, "is_world": true, "note": ""}
 			note = "The world core built a route shorter than 100 m."
@@ -197,7 +197,7 @@ static func finish_build(host: Node3D, world, point: Dictionary) -> Dictionary:
 	var note := ""
 	if world == null:
 		return {"path": null, "world": null, "point": point, "is_world": false, "note": "The world core returned no world."}
-	var wpath = TrainPath.from_world(world, 2.0, float(point.get("limit_kmh", 160.0)))
+	var wpath = TrainPath.from_world(world, 1.0, float(point.get("limit_kmh", 160.0)))
 	if wpath.length > 100.0:
 		return {"path": wpath, "world": world, "point": point, "is_world": true, "note": ""}
 	note = "The world core built a route shorter than 100 m."

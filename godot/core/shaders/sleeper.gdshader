@@ -32,15 +32,18 @@ void fragment() {
 	vec2 uv = top ? vec2(UV.x * 0.48, UV.y * 4.2 + UV.x * 0.035) : vec2(UV.x * 1.8 + UV.y * 0.6, UV.y * 2.5);
 	vec2 uvc = top ? vec2(UV.x * 0.9, UV.y * 5.6 + UV.x * 0.08) : vec2(UV.x * 3.4 + UV.y * 0.8, UV.y * 4.0);
 	vec3 view_w = normalize(CAMERA_POSITION_WORLD - wpos);
+	float dist = length(CAMERA_POSITION_WORLD - wpos);
+	float near_fade = 1.0 - smoothstep(40.0, 130.0, dist);
+	float ns = normal_strength * mix(0.30, 1.0, near_fade);
 	// Parallax depth from the height channel of the roughness map.
 	float h_t = texture(timber_rough, uv).b;
 	float h_c = texture(concrete_rough, uvc).b;
 	float h = mix(h_c, h_t, timber);
-	if (surface_detail > 0.5 && parallax_depth > 0.0) {
+	if (surface_detail > 0.5 && parallax_depth > 0.0 && near_fade > 0.01) {
 		vec3 t = normalize(cross(vec3(0.0, 1.0, 0.0), n) + vec3(0.0001, 0.0, 0.0));
 		vec3 b = cross(n, t);
 		vec2 vt = vec2(dot(view_w, t), dot(view_w, b));
-		vec2 shift = -vt / max(abs(view_w.y) + 0.35, 0.35) * ((h - 0.5) * parallax_depth * 3.0);
+		vec2 shift = -vt / max(abs(view_w.y) + 0.35, 0.35) * ((h - 0.5) * parallax_depth * 3.0 * near_fade);
 		uv += shift * timber;
 		uvc += shift * (1.0 - timber);
 	}
@@ -61,7 +64,7 @@ void fragment() {
 	vec3 b = cross(n, t);
 	// Timber grain runs along the sleeper (U); swap the normal axes on top faces.
 	if (top) nm.xy = nm.yx * vec2(1.0, 0.55);
-	vec3 wn = normalize(n + (t * nm.x + b * nm.y) * normal_strength);
+	vec3 wn = normalize(n + (t * nm.x + b * nm.y) * ns);
 	NORMAL = normalize((VIEW_MATRIX * vec4(wn, 0.0)).xyz);
 	// Dirt and AO gather at the ends and at the foot of the sleeper.
 	float foot_ao = mix(0.62, 1.0, smoothstep(0.15, 0.50, n.y));
@@ -72,7 +75,6 @@ void fragment() {
 	alb = mix(alb, vec3(0.80, 0.84, 0.90), snow * 0.82 * max(n.y, 0.0));
 	rough = mix(rough, 0.80, snow * 0.7);
 	rough = mix(rough, 0.22, wetness * 0.42);
-	float dist = length(CAMERA_POSITION_WORLD - wpos);
 	alb = mix(alb, alb * 0.72, smoothstep(110.0, 240.0, dist) * 0.6);
 	ALBEDO = alb;
 	ROUGHNESS = clamp(rough, 0.08, 1.0);

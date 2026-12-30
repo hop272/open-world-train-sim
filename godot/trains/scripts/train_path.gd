@@ -96,7 +96,7 @@ func set_samples(s: PackedFloat32Array, x: PackedFloat32Array, y: PackedFloat32A
 # line. Heading and grade come from the point deltas; the line limit is
 # max_limit_kmh until the game applies its own limit profile with
 # apply_limits().
-static func from_world(world, step: float = 2.0, max_limit_kmh: float = 160.0):
+static func from_world(world, step: float = 1.0, max_limit_kmh: float = 160.0):
 	var p = new()
 	var pts: PackedVector3Array = world.route_polyline(step, 0.0, 0.0)
 	if pts.size() < 2:
@@ -112,8 +112,10 @@ static func from_world(world, step: float = 2.0, max_limit_kmh: float = 160.0):
 	var n: int = pts.size()
 	for i in range(n):
 		var p0: Vector3 = pts[i]
-		var p1: Vector3 = pts[maxi(i - 1, 0)]
-		var p2: Vector3 = pts[mini(i + 1, n - 1)]
+		# A 4 m central baseline keeps heading and grade steady between samples;
+		# the route itself is fitted at the same 1 m spacing.
+		var p1: Vector3 = pts[maxi(i - 2, 0)]
+		var p2: Vector3 = pts[mini(i + 2, n - 1)]
 		if i > 0:
 			dist += p0.distance_to(pts[i - 1])
 		var d: Vector3 = p2 - p1
