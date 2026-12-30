@@ -5,18 +5,156 @@
 #   ./tools/run.sh [godot arguments...]
 #
 # Environment:
-#   GODOT_BIN  Godot 4.5 binary (default: godot4 or godot on PATH)
+#   GODOT_BIN  Godot 4.5 binary to use instead of the automatic search
+#
+# The script finds Godot 4.5 in GODOT_BIN, godot/godot4 on PATH, the repo
+# root, ~/Downloads, ~/bin, ~/Applications, /opt or a flatpak install. If it
+# is missing, it downloads the official Linux x86_64 build into .cache/godot/.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-GODOT_BIN="${GODOT_BIN:-$(command -v godot4 || command -v godot || true)}"
-if [[ -z "$GODOT_BIN" || ! -x "$GODOT_BIN" ]]; then
-    printf 'run.sh: Godot 4.5 binary not found.\n' >&2
-    printf 'Set GODOT_BIN to the Godot binary, for example:\n' >&2
-    printf '  GODOT_BIN=/path/to/Godot_v4.5-stable_linux.x86_64 ./tools/run.sh\n' >&2
+GODOT_URL="https://github.com/godotengine/godot/releases/download/4.5-stable/Godot_v4.5-stable_linux.x86_64.zip"
+GODOT_CACHE="$ROOT/.cache/godot"
+GODOT_CACHE_BIN="$GODOT_CACHE/Godot_v4.5-stable_linux.x86_64"
+GODOT_CMD=()
+GODOT_LABEL=""
+GODOT_FOUND=0
+
+godot_is_45() {
+    local out
+    out="$("$@" --version 2>/dev/null | head -n 1 || true)"
+    [[ "$out" == *4.5* ]]
+}
+
+try_godot() {
+    local label="$1"
+    shift
+    if godot_is_45 "$@"; then
+        GODOT_CMD=("$@")
+        GODOT_LABEL="$label"
+        GODOT_FOUND=1
+        return 0
+    fi
+    return 1
+}
+
+search_godot_dir() {
+    local dir="$1"
+    local depth="$2"
+    local f
+    [[ -d "$dir" ]] || return 1
+    while IFS= read -r -d '' f; do
+        if [[ -x "$f" ]] && try_godot "$f" "$f"; then
+            return 0
+        fi
+    done < <(find "$dir" -maxdepth "$depth" -type f -iname 'Godot_v4.5*' -print0 2>/dev/null)
+    return 1
+}
+
+download_failed() {
+    printf 'run.sh: could not download Godot 4.5 from %s\n' "$GODOT_URL" >&2
     exit 1
+}
+
+# 1. GODOT_BIN, then godot and godot4 on PATH.
+if [[ "$GODOT_FOUND" -eq 0 && -n "${GODOT_BIN:-}" ]]; then
+    if [[ -x "$GODOT_BIN" ]]; then
+        try_godot "$GODOT_BIN" "$GODOT_BIN" || true
+    elif command -v "$GODOT_BIN" >/dev/null 2>&1; then
+        bin="$(command -v "$GODOT_BIN")"
+        try_godot "$bin" "$bin" || true
+    fi
+fi
+if [[ "$GODOT_FOUND" -eq 0 ]]; then
+    for name in godot godot4; do
+        if command -v "$name" >/dev/null 2>&1; then
+            bin="$(command -v "$name")"
+            if try_godot "$bin" "$bin"; then
+                break
+            fi
+        fi
+    done
+fi
+
+# 2. Repo root, ~/Downloads, ~/bin, ~/Applications and /opt.
+if [[ "$GODOT_FOUND" -eq 0 ]]; then
+    search_godot_dir "$ROOT" 1 || true
+fi
+if [[ "$GODOT_FOUND" -eq 0 ]]; then
+    search_godot_dir "$HOME/Downloads" 2 || true
+fi
+if [[ "$GODOT_FOUND" -eq 0 ]]; then
+    search_godot_dir "$HOME/bin" 2 || true
+fi
+if [[ "$GODOT_FOUND" -eq 0 ]]; then
+    search_godot_dir "$HOME/Applications" 2 || true
+fi
+if [[ "$GODOT_FOUND" -eq 0 ]]; then
+    search_godot_dir "/opt" 3 || true
+fi
+
+# 3. Flatpak install.
+if [[ "$GODOT_FOUND" -eq 0 ]] && command -v flatpak >/dev/null 2>&1; then
+    if flatpak list --app --columns=application 2>/dev/null | grep -qx 'org.godotengine.Godot'; then
+        try_godot "flatpak run org.godotengine.Godot" flatpak run org.godotengine.Godot || true
+    fi
+fi
+
+if [[ "$GODOT_FOUND" -eq 1 ]]; then
+    printf 'run.sh: using Godot 4.5 at %s\n' "$GODOT_LABEL"
+else
+    # 4. Use the cached copy, or download the official Godot 4.5 build.
+    if [[ -x "$GODOT_CACHE_BIN" ]] && godot_is_45 "$GODOT_CACHE_BIN"; then
+        GODOT_CMD=("$GODOT_CACHE_BIN")
+        GODOT_LABEL="$GODOT_CACHE_BIN"
+        GODOT_FOUND=1
+        printf 'run.sh: using cached Godot 4.5 at %s\n' "$GODOT_CACHE_BIN"
+    else
+        printf 'run.sh: Godot 4.5 not found; downloading %s\n' "$GODOT_URL"
+        mkdir -p "$GODOT_CACHE" 2>/dev/null || download_failed
+        zip_part="$GODOT_CACHE/Godot_v4.5-stable_linux.x86_64.zip.part"
+        rm -f "$zip_part" "$GODOT_CACHE_BIN"
+        if command -v curl >/dev/null 2>&1; then
+            curl -fL --retry 3 --silent --show-error -o "$zip_part" "$GODOT_URL" || {
+                rm -f "$zip_part"
+                download_failed
+            }
+        elif command -v wget >/dev/null 2>&1; then
+            wget -q -O "$zip_part" "$GODOT_URL" || {
+                rm -f "$zip_part"
+                download_failed
+            }
+        else
+            download_failed
+        fi
+        zip_size="$(stat -c '%s' "$zip_part" 2>/dev/null || printf '0')"
+        if [[ "$zip_size" -lt 50000000 ]]; then
+            rm -f "$zip_part"
+            download_failed
+        fi
+        if command -v unzip >/dev/null 2>&1; then
+            unzip -q -o "$zip_part" -d "$GODOT_CACHE" || {
+                rm -f "$zip_part"
+                download_failed
+            }
+        else
+            python3 -m zipfile -e "$zip_part" "$GODOT_CACHE" || {
+                rm -f "$zip_part"
+                download_failed
+            }
+        fi
+        rm -f "$zip_part"
+        chmod +x "$GODOT_CACHE_BIN" 2>/dev/null || true
+        if [[ ! -x "$GODOT_CACHE_BIN" ]] || ! godot_is_45 "$GODOT_CACHE_BIN"; then
+            download_failed
+        fi
+        GODOT_CMD=("$GODOT_CACHE_BIN")
+        GODOT_LABEL="$GODOT_CACHE_BIN"
+        GODOT_FOUND=1
+        printf 'run.sh: downloaded Godot 4.5 to %s\n' "$GODOT_CACHE_BIN"
+    fi
 fi
 
 fail() {
@@ -129,12 +267,12 @@ fi
 if [[ "$need_import" -eq 1 ]]; then
     printf 'run.sh: importing the Godot project (headless)...\n'
     mkdir -p "$(dirname "$IMPORT_STAMP")"
-    "$GODOT_BIN" --headless --path godot --import || fail "Godot import"
+    "${GODOT_CMD[@]}" --headless --path godot --import || fail "Godot import"
     touch "$IMPORT_STAMP"
 else
     printf 'run.sh: Godot import is up to date.\n'
 fi
 
 # 4. Start the game. Extra arguments go to Godot.
-printf 'run.sh: starting %s --path godot %s\n' "$GODOT_BIN" "$*"
-exec "$GODOT_BIN" --path godot "$@"
+printf 'run.sh: starting %s --path godot %s\n' "${GODOT_CMD[*]}" "$*"
+exec "${GODOT_CMD[@]}" --path godot "$@"

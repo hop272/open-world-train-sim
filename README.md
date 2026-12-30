@@ -76,7 +76,7 @@ The pause menu has Continue, Save your game, Load saved session, Key Commands, C
 
 ## Build and run on Linux
 
-Needs Linux x86-64, Godot 4.5, a C++17 compiler, CMake, git, Python 3, a Vulkan driver, and the distro `scons` package. `scons` is used once for godot-cpp. The train core uses `template_debug` by default.
+Needs Linux x86-64, a C++17 compiler, CMake, git, Python 3, a Vulkan driver, and the distro `scons` package. `scons` is used once for godot-cpp. The train core uses `template_debug` by default.
 
 One command builds the world core and the train core when they are out of date, imports the project when needed, and starts the game:
 
@@ -84,7 +84,7 @@ One command builds the world core and the train core when they are out of date, 
 ./tools/run.sh
 ```
 
-Set `GODOT_BIN` if Godot is not `godot4` or `godot` on `PATH`. Extra arguments go to Godot, for example `./tools/run.sh --resolution 1280x720`.
+No Godot setup is needed. The script finds Godot 4.5, or downloads the official Linux x86_64 build into `.cache/godot/` when it is missing. Set `GODOT_BIN` to choose another Godot binary. Extra arguments go to Godot, for example `./tools/run.sh --resolution 1280x720`.
 
 Step by step (fallback):
 
