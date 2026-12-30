@@ -142,6 +142,7 @@ func setup(core_obj, index: int, track_path, store_obj = null) -> void:
 	_headlight.spot_range = 175.0
 	_headlight.spot_angle = 28.0
 	_headlight.spot_attenuation = 1.0
+	_headlight.light_volumetric_fog_energy = 6.0
 	_headlight.shadow_enabled = false
 	rig.lead_vehicle.add_child(_headlight)
 	_headlight.position = Vector3(-0.62, 1.55, front_len + 0.35)

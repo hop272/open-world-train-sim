@@ -212,6 +212,7 @@ func apply(model) -> void:
 			hl.spot_range = 175.0
 			hl.spot_angle = 28.0
 			hl.spot_attenuation = 1.0
+			hl.light_volumetric_fog_energy = 6.0
 			hl.shadow_enabled = false
 			hl.position = Vector3(0.62, 1.55, length * 0.5 + 0.35)
 			hl.rotation_degrees = Vector3(-2.0, 180.0, 0.0)
@@ -222,6 +223,7 @@ func apply(model) -> void:
 			tl.light_color = Color(1.0, 0.12, 0.08)
 			tl.light_energy = 1.6
 			tl.omni_range = 7.0
+			tl.light_volumetric_fog_energy = 0.6
 			tl.shadow_enabled = false
 			tl.position = Vector3(0.0, 1.25, -length * 0.5 - 0.30)
 			v.add_child(tl)

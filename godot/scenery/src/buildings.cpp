@@ -287,6 +287,15 @@ void build_buildings(Ctx& c) {
     else if (!is_flat_roof_kind(kind))
       fallback_roof = 2.0 + 0.9 * hash01(seed, 3, 43);
     double roof_tag = b.tags.has("roof:height") ? b.tags.number("roof:height", 0.0) : -1.0;
+    double rect_area = std::max(4.0 * bb.hu * bb.hv, 0.01);
+    bool irregular = area < rect_area * 0.80;
+    // Shops, halls, offices and schools are often tagged flat-roofed in OSM, but
+    // in a real town most of them carry a shallow pitched roof. Give every
+    // rectangular one a low-pitch roof unless it is tagged flat or is a small
+    // shed, garage or greenhouse. Irregular footprints stay flat with stacks
+    // and roof plant further below.
+    bool low_pitch = is_flat_roof_kind(kind) && !shape_flat && !irregular &&
+        !in_set(kind, {"garage", "garages", "shed", "carport", "greenhouse", "glasshouse", "roof"});
     double roof;
     if (shape_flat) {
       roof = 0.0;
@@ -294,11 +303,11 @@ void build_buildings(Ctx& c) {
       roof = clampd(roof_tag, 0.0, 8.0);
     } else if (shape_pitched || !is_flat_roof_kind(kind)) {
       roof = clampd(fallback_roof, 0.0, 8.0);
+    } else if (low_pitch) {
+      roof = 1.25 + 0.95 * hash01(seed, 3, 44);
     } else {
       roof = 0.0;
     }
-    double rect_area = std::max(4.0 * bb.hu * bb.hv, 0.01);
-    bool irregular = area < rect_area * 0.80;
     bool flat = shape_flat || roof <= 0.6;
     bool pitched = roof > 0.6;
     double roof_rise = (pitched && !irregular) ? std::min(roof, std::max(height - 2.2, 0.4)) : 0.0;
@@ -324,6 +333,21 @@ void build_buildings(Ctx& c) {
     // --- colours
     double h_wall = hash01((long long)std::floor(cen.x * 3.1), (long long)std::floor(cen.y * 1.7), 91);
     Col wall_tint = wall_colour_of(kind, h_wall, false);
+    // Town palette: sandstone, red brick, grey render, white harl and dark stone
+    // mixed into the kind colour so a street of buildings reads as varied at
+    // distance instead of one grey mass.
+    {
+      double hp = hash01((long long)std::floor(cen.x * 2.3), (long long)std::floor(cen.y * 3.7), 97);
+      Col pal{0.78f, 0.70f, 0.55f};
+      if (hp < 0.15) pal = Col{0.83f, 0.77f, 0.64f};        // cream sandstone
+      else if (hp < 0.29) pal = Col{0.71f, 0.53f, 0.39f};   // red-brown stone
+      else if (hp < 0.43) pal = Col{0.60f, 0.28f, 0.21f};   // red brick
+      else if (hp < 0.57) pal = Col{0.61f, 0.63f, 0.66f};   // grey render
+      else if (hp < 0.71) pal = Col{0.86f, 0.84f, 0.78f};   // white harl
+      else if (hp < 0.85) pal = Col{0.50f, 0.46f, 0.40f};   // dark stone
+      double wt = in_set(kind, {"industrial", "warehouse", "factory", "hangar", "commercial", "retail", "office", "supermarket"}) ? 0.42 : 0.58;
+      wall_tint = mul(Col{wall_tint.r * (float)(1.0 - wt) + pal.r * (float)wt, wall_tint.g * (float)(1.0 - wt) + pal.g * (float)wt, wall_tint.b * (float)(1.0 - wt) + pal.b * (float)wt}, 0.92 + 0.16 * h_wall);
+    }
     double h_roof = hash01((long long)std::floor(cen.x * 5.3), (long long)std::floor(cen.y * 2.9), 92);
     Col roof_tint = (!pitched || irregular) ? mul(Col{0.42f, 0.42f, 0.40f}, 0.92 + 0.16 * h_roof) : roof_colour_of(h_roof, h_roof);
     Col flat_roof_c = mul(Col{0.42f, 0.42f, 0.40f}, 0.92 + 0.16 * h_roof);
@@ -486,6 +510,51 @@ void build_buildings(Ctx& c) {
         quad2(m, o0, o1, t1, t0, pc);
         quad2(m, t0, t1, i1, i0, mul(pc, 0.92));
         quad2(m, k0, k1, i1, i0, mul(pc, 0.8));
+      }
+      // Cornice band under the parapet: a projecting string course that reads
+      // as a real wall top from the far side of town.
+      for (int i = 0; i < n; ++i) {
+        V2 a = poly[i], e = poly[(i + 1) % n];
+        V2 ed = e - a;
+        double L = len(ed);
+        if (L < 0.3) continue;
+        V2 dir = ed / L;
+        double sgn = wind > 0 ? -1.0 : 1.0;
+        V2 out = perp_left(dir) * sgn;
+        Vec3 nrm = Wdir(out);
+        const double ch = 0.24, cp = 0.07;
+        Col cor = mul(wall_tint, 1.10);
+        Vec3 c0 = W(a, eaves - ch) + nrm * cp, c1 = W(e, eaves - ch) + nrm * cp;
+        Vec3 c2 = W(e, eaves) + nrm * cp, c3 = W(a, eaves) + nrm * cp;
+        quad2(m, c0, c1, c2, c3, cor);
+        quad2(m, c3, c2, W(e, eaves), W(a, eaves), mul(cor, 1.04));
+        quad2(m, c0, c1, W(e, eaves - ch), W(a, eaves - ch), mul(cor, 0.72));
+      }
+      // Chimney stacks and roof plant on the flat roof.
+      if (bb.hu > 1.8 && bb.hv > 1.8) {
+        int nch = hash01(seed, 81, 5) > 0.55 ? 2 : 1;
+        for (int k = 0; k < nch; ++k) {
+          double uo = (hash01(seed, 83, k) - 0.5) * bb.hu * 1.1;
+          double vo = (k == 0 ? 0.32 : -0.32) * bb.hv * (0.6 + 0.5 * hash01(seed, 84, k));
+          double sh = 0.85 + 0.55 * hash01(seed, 85, k);
+          Col chim = hash01(seed, 87, k) > 0.5 ? Col{0.52f, 0.42f, 0.35f} : mul(wall_tint, 0.80);
+          Vec3 base = rp(uo, vo, eaves - 0.05);
+          box(m, Vec3{base.x, eaves + sh * 0.5, base.z}, ax_u, Vec3{0, 1, 0}, ax_v, 0.34, sh * 0.5 + 0.06, 0.34, chim);
+          box(m, Vec3{base.x, eaves + sh + 0.07, base.z}, ax_u, Vec3{0, 1, 0}, ax_v, 0.42, 0.07, 0.42, mul(chim, 0.78));
+          for (int p = 0; p < 2; ++p) {
+            Vec3 pc{base.x + ax_u.x * (p ? 0.15 : -0.15), eaves + sh + 0.30, base.z + ax_u.z * (p ? 0.15 : -0.15)};
+            box(m, pc, ax_u, Vec3{0, 1, 0}, ax_v, 0.09, 0.17, 0.09, Col{0.56f, 0.34f, 0.24f});
+          }
+        }
+        if (rect_area > 60.0 && hash01(seed, 89, 5) > 0.30) {
+          double pu = (hash01(seed, 91, 5) - 0.5) * bb.hu * 0.9;
+          double pv = (hash01(seed, 93, 5) - 0.5) * bb.hv * 0.8;
+          Vec3 pb = rp(pu, pv, eaves);
+          double pw = 0.7 + 0.5 * hash01(seed, 95, 5);
+          double ph = 0.55 + 0.45 * hash01(seed, 96, 5);
+          box(m, Vec3{pb.x, eaves + ph * 0.5, pb.z}, ax_u, Vec3{0, 1, 0}, ax_v, pw, ph * 0.5, pw * 0.75, Col{0.46f, 0.48f, 0.50f});
+          box(m, Vec3{pb.x, eaves + ph + 0.04, pb.z}, ax_u, Vec3{0, 1, 0}, ax_v, pw + 0.06, 0.05, pw * 0.75 + 0.06, Col{0.34f, 0.36f, 0.38f});
+        }
       }
       cnt.buildings_flat++;
       cnt.buildings_placed++;

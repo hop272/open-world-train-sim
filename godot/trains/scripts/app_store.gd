@@ -62,6 +62,10 @@ static func default_settings() -> Dictionary:
 		"fsr": true,
 		"sharpen": true,
 		"sharpen_amount": 0.35,
+		"motion_blur": true,
+		"particles": "Full",
+		"film_look": true,
+		"light_shafts": true,
 		"master_volume": 0.8,
 		"mouse_sensitivity": 1.0,
 		"speed_unit": "Kmh",
@@ -280,8 +284,10 @@ func _sanitize() -> void:
 		settings["camera_mode"] = "Chase"
 	if not SPEED_UNITS.has(str(settings.get("speed_unit", "Kmh"))):
 		settings["speed_unit"] = "Kmh"
-	for k in ["fsr", "sharpen", "show_fps", "use_osm_openworld", "explore_reverse", "enforce_speed_limit", "aws_enabled"]:
+	for k in ["fsr", "sharpen", "show_fps", "use_osm_openworld", "explore_reverse", "enforce_speed_limit", "aws_enabled", "motion_blur", "film_look", "light_shafts"]:
 		settings[k] = bool(settings.get(k, default_settings()[k]))
+	if not ["Full", "Reduced", "Off"].has(str(settings.get("particles", "Full"))):
+		settings["particles"] = "Full"
 	settings["drive_mode"] = "Timetable" if str(settings.get("drive_mode", "Explore")).to_lower() == "timetable" else "Explore"
 	settings["openrails_folder"] = str(settings.get("openrails_folder", ""))
 	var es: float = float(settings.get("explore_start", 0.0))
@@ -324,6 +330,10 @@ func encode_settings() -> String:
 	lines.append("    fsr: %s," % ("true" if bool(settings["fsr"]) else "false"))
 	lines.append("    sharpen: %s," % ("true" if bool(settings["sharpen"]) else "false"))
 	lines.append("    sharpen_amount: %s," % _fnum(float(settings["sharpen_amount"])))
+	lines.append("    motion_blur: %s," % ("true" if bool(settings["motion_blur"]) else "false"))
+	lines.append("    particles: %s," % str(settings["particles"]))
+	lines.append("    film_look: %s," % ("true" if bool(settings["film_look"]) else "false"))
+	lines.append("    light_shafts: %s," % ("true" if bool(settings["light_shafts"]) else "false"))
 	lines.append("    master_volume: %s," % _fnum(float(settings["master_volume"])))
 	lines.append("    mouse_sensitivity: %s," % _fnum(float(settings["mouse_sensitivity"])))
 	lines.append("    speed_unit: %s," % str(settings["speed_unit"]))

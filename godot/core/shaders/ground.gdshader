@@ -31,6 +31,7 @@ uniform float refl_strength = 0.0;
 uniform float refl_gain = 1.2;
 uniform float parallax_depth = 0.020;
 uniform float surface_detail = 1.0;
+uniform float sss_strength = 0.40;
 uniform mat4 refl_matrix;
 
 varying vec3 wpos;
@@ -179,4 +180,8 @@ void fragment() {
 	METALLIC = 0.0;
 	AO = clamp(ao * 1.15, 0.0, 1.0);
 	AO_LIGHT_AFFECT = 0.15;
+	// Subsurface scattering through grass and meadow: light from behind warms
+	// the blade tips and lets the sward glow slightly at low sun.
+	float veg = clamp((w_grass + w_meadow) * (1.0 - rockw) * (1.0 - snow * 0.9), 0.0, 1.0);
+	BACKLIGHT = col * vec3(0.72, 1.0, 0.34) * (sss_strength * veg * (1.0 - 0.55 * clamp(wetness + pud, 0.0, 1.0)));
 }

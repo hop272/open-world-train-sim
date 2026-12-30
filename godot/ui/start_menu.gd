@@ -508,6 +508,10 @@ const OPT_ROWS := [
 	{"key": "fsr", "caption": "FSR upscaling"},
 	{"key": "sharpen", "caption": "RCAS sharpening"},
 	{"key": "sharpen_amount", "caption": "Sharpen strength"},
+	{"key": "motion_blur", "caption": "Motion blur"},
+	{"key": "particles", "caption": "Particles (smoke, spray, rain)"},
+	{"key": "film_look", "caption": "Vignette & film grain"},
+	{"key": "light_shafts", "caption": "Light shafts & lamp beams"},
 	{"key": "master_volume", "caption": "Sound volume"},
 	{"key": "mouse_sensitivity", "caption": "Mouse sensitivity"},
 	{"key": "speed_unit", "caption": "Speed units"},
@@ -524,7 +528,7 @@ const OPT_ROWS := [
 	{"key": "ow_wind_ms", "caption": "Wind", "right": true},
 	{"key": "ow_visibility_m", "caption": "Visibility", "right": true},
 ]
-const OPT_LEFT_COUNT := 12
+const OPT_LEFT_COUNT := 16
 const OPT_OW_PRESETS := ["Live", "clear", "partly cloudy", "overcast", "rain", "heavy rain", "snow", "fog", "thunder"]
 
 
@@ -557,6 +561,14 @@ func _opt_value(key: String) -> String:
 			return "On" if bool(s.get("sharpen", true)) else "Off"
 		"sharpen_amount":
 			return "%.2f" % float(s.get("sharpen_amount", 0.35))
+		"motion_blur":
+			return "On" if bool(s.get("motion_blur", true)) else "Off"
+		"particles":
+			return str(s.get("particles", "Full"))
+		"film_look":
+			return "On" if bool(s.get("film_look", true)) else "Off"
+		"light_shafts":
+			return "On" if bool(s.get("light_shafts", true)) else "Off"
 		"master_volume":
 			return "%d %%" % int(round(float(s.get("master_volume", 0.8)) * 100.0))
 		"mouse_sensitivity":
@@ -634,6 +646,16 @@ func _opt_step(row: int, delta: int) -> void:
 		"sharpen_amount":
 			var sa: float = snappedf(float(s.get("sharpen_amount", 0.35)) + 0.05 * float(delta), 0.01)
 			s["sharpen_amount"] = clampf(sa, 0.0, 1.0)
+		"motion_blur":
+			s["motion_blur"] = not bool(s.get("motion_blur", true))
+		"particles":
+			var pmodes := ["Full", "Reduced", "Off"]
+			var pi: int = pmodes.find(str(s.get("particles", "Full")))
+			s["particles"] = pmodes[posmod((pi if pi >= 0 else 0) + delta, pmodes.size())]
+		"film_look":
+			s["film_look"] = not bool(s.get("film_look", true))
+		"light_shafts":
+			s["light_shafts"] = not bool(s.get("light_shafts", true))
 		"master_volume":
 			s["master_volume"] = clampf(snappedf(float(s.get("master_volume", 0.8)) + 0.05 * float(delta), 0.05), 0.0, 1.0)
 		"mouse_sensitivity":
@@ -716,7 +738,7 @@ func _options_panel() -> Rect2:
 	return Rect2((_w - pw) * 0.5, (_h - ph) * 0.5, pw, ph)
 
 
-# All Options rects: rows 0..11 left, rows 12..18 right, buttons, folder block.
+# All Options rects: rows 0..15 left, Open World rows right, buttons, folder block.
 func _opt_geom() -> Dictionary:
 	var p := _options_panel()
 	var lx: float = p.position.x + 18.0
@@ -727,12 +749,12 @@ func _opt_geom() -> Dictionary:
 	var rows: Array = []
 	rows.resize(OPT_ROWS.size())
 	for i in range(OPT_LEFT_COUNT):
-		var y: float = top + float(i) * 30.0
-		var plus := Rect2(lx + lw - 24.0, y + 4.0, 22.0, 22.0)
-		var val := Rect2(plus.position.x - 4.0 - 150.0, y + 2.0, 150.0, 26.0)
-		var minus := Rect2(val.position.x - 4.0 - 22.0, y + 4.0, 22.0, 22.0)
-		rows[i] = {"minus": minus, "value": val, "plus": plus, "row": Rect2(lx, y, lw, 30.0), "y": y, "caption_x": lx + 6.0}
-	var lb: float = top + float(OPT_LEFT_COUNT) * 30.0 + 4.0
+		var y: float = top + float(i) * 26.0
+		var plus := Rect2(lx + lw - 24.0, y + 2.0, 22.0, 22.0)
+		var val := Rect2(plus.position.x - 4.0 - 150.0, y + 0.0, 150.0, 26.0)
+		var minus := Rect2(val.position.x - 4.0 - 22.0, y + 2.0, 22.0, 22.0)
+		rows[i] = {"minus": minus, "value": val, "plus": plus, "row": Rect2(lx, y, lw, 26.0), "y": y, "caption_x": lx + 6.0}
+	var lb: float = top + float(OPT_LEFT_COUNT) * 26.0 + 4.0
 	var btns := {}
 	btns["folder_browse"] = Rect2(lx + lw - 70.0 - 4.0 - 70.0, lb + 4.0, 70.0, 22.0)
 	btns["folder_reload"] = Rect2(lx + lw - 70.0, lb + 4.0, 70.0, 22.0)

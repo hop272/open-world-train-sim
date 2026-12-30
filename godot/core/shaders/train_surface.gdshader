@@ -151,6 +151,10 @@ void fragment() {
 	AO_LIGHT_AFFECT = 0.2;
 	CLEARCOAT = cc;
 	CLEARCOAT_ROUGHNESS = ccr;
+	// Soft light wrapping the paint and glass edges (grazing rim sheen).
+	RIM = (detail_kind < 0.5) ? 0.26 : ((detail_kind < 1.5) ? 0.48 : 0.12);
+	RIM_TINT = 0.62;
+	BACKLIGHT = col * vec3(1.0, 0.92, 0.84) * ((detail_kind < 0.5) ? 0.07 : 0.0);
 	if (emission_energy > 0.0) {
 		EMISSION = emission_color * emission_energy;
 	}

@@ -41,6 +41,7 @@ static var location_lat := 56.11965
 static var location_lon := -3.9343
 static var _shadows_low := false
 static var _refl_off := false
+static var _air_off := false
 
 
 static func set_location(lat: float, lon: float) -> void:
@@ -64,6 +65,15 @@ static func set_reflections_off(on: bool) -> void:
 
 static func reflections_off() -> bool:
 	return _refl_off or OS.get_environment("OW_REFL_OFF") == "1"
+
+
+# Volumetric light shafts and lamp beams (air layer).
+static func set_air_off(on: bool) -> void:
+	_air_off = on
+
+
+static func air_off() -> bool:
+	return _air_off or OS.get_environment("OW_AIR_OFF") == "1"
 
 
 # ------------------------------------------------------------- texture specs --
@@ -325,7 +335,7 @@ static func dress_world(w) -> Dictionary:
 		return {}
 	_mats_registry.clear()
 	var mp: Dictionary = _maps()
-	var out := {"refl": [], "wet": [], "foliage": [], "water": null, "ground": null, "shadowless": []}
+	var out := {"refl": [], "wet": [], "foliage": [], "water": null, "ground": null, "sss": [], "shadowless": []}
 
 	var gm := ShaderMaterial.new()
 	gm.shader = load(GROUND_SHADER)
@@ -339,10 +349,12 @@ static func dress_world(w) -> Dictionary:
 	gm.set_shader_parameter("refl_gain", 1.25)
 	gm.set_shader_parameter("parallax_depth", 0.020)
 	gm.set_shader_parameter("surface_detail", detail_on())
+	gm.set_shader_parameter("sss_strength", 0.40)
 	gm.set_shader_parameter("tint", Color(0.97, 1.0, 0.93))
 	_mats_registry.append(gm)
 	w.set_material("ground", gm)
 	out["ground"] = gm
+	out["sss"].append({"mat": gm, "med": 0.40, "high": 0.52})
 	out["refl"].append({"mat": gm, "kind": "ground"})
 	out["wet"].append({"mat": gm, "wet": 1.0})
 
@@ -440,8 +452,10 @@ static func dress_world(w) -> Dictionary:
 	wm.set_shader_parameter("refl_matrix", Projection.IDENTITY)
 	wm.set_shader_parameter("refl_strength", 0.0)
 	wm.set_shader_parameter("refl_gain", 0.5)
+	wm.set_shader_parameter("sss_strength", 0.38)
 	w.set_material("sc_water", wm)
 	out["water"] = wm
+	out["sss"].append({"mat": wm, "med": 0.38, "high": 0.50})
 	out["refl"].append({"mat": wm, "kind": "water"})
 	return out
 
@@ -758,10 +772,12 @@ static func install(parent: Node3D, hour: float = 12.0) -> Dictionary:
 	env.volumetric_fog_sky_affect = 0.25
 	env.volumetric_fog_temporal_reprojection_enabled = true
 	env.volumetric_fog_temporal_reprojection_amount = 0.9
-	env.adjustment_enabled = true
+	# Colour grade, vignette and film grain are done in the grade post shader
+	# (WorldFx), so the engine adjustment is off here.
+	env.adjustment_enabled = false
 	env.adjustment_brightness = 1.0
-	env.adjustment_contrast = 1.12
-	env.adjustment_saturation = 1.10
+	env.adjustment_contrast = 1.0
+	env.adjustment_saturation = 1.0
 	env.adjustment_color_correction = null
 	if OS.get_environment("OW_LOOK_NOPOST") == "1":
 		env.glow_enabled = false
@@ -851,6 +867,43 @@ static func shadow_report(nodes: Dictionary) -> Dictionary:
 		"angular_deg": sun.light_angular_distance, "enabled": sun.shadow_enabled, "low": shadows_low() or _last_quality == "Low"}
 
 
+# Final colour grade for the 3D view. Clear weather is crisp and slightly
+# cool; rain and fog turn greyer; dawn and dusk turn warmer. Vignette and film
+# grain are separate so the user can turn them off.
+static func grade_for(hour: float, weather = null, quality: String = "Medium") -> Dictionary:
+	var st: Dictionary = state(hour, weather)
+	var wv: Dictionary = weather if weather is Dictionary else {}
+	var rain: float = clampf(float(wv.get("rain_intensity", 0.0)), 0.0, 1.0)
+	var fog: float = clampf(float(wv.get("fog", 0.0)), 0.0, 1.0)
+	var snow: float = clampf(float(wv.get("snow_intensity", 0.0)), 0.0, 1.0)
+	var el: float = float(st["sun_el_deg"])
+	var night: float = float(st["night"])
+	var day: float = float(st["day"])
+	var wet: float = clampf(maxf(rain, maxf(fog, snow * 0.5)), 0.0, 1.0)
+	var dusk: float = clampf(smoothstep(12.0, 1.0, el) * (1.0 - night), 0.0, 1.0)
+	var warm: float = clampf(dusk * 1.05, 0.0, 1.0)
+	var night_mix: float = clampf(1.0 - day * 2.2, 0.0, 1.0)
+	var gain := Vector3(1.025, 1.01, 0.985)
+	var lift := Vector3(-0.004, 0.0, 0.006)
+	var sat: float = 1.07
+	var contrast: float = 1.07
+	if wet > 0.001:
+		gain = gain.lerp(Vector3(1.000, 1.022, 1.050), wet)
+		lift = lift.lerp(Vector3(0.006, 0.009, 0.012), wet)
+		sat = lerpf(sat, 0.90, wet)
+		contrast = lerpf(contrast, 1.025, wet)
+	if warm > 0.001:
+		gain = gain.lerp(Vector3(1.065, 1.02, 0.935), warm * 0.9)
+		lift = lift.lerp(Vector3(0.016, 0.008, 0.0), warm * 0.75)
+		sat = lerpf(sat, 1.04, warm)
+	if night_mix > 0.001:
+		sat = lerpf(sat, 0.80, night_mix)
+		contrast = lerpf(contrast, 0.98, night_mix)
+		gain = gain.lerp(Vector3(0.96, 0.98, 1.05), night_mix * 0.6)
+	return {"gain": gain, "lift": lift, "contrast": contrast, "saturation": sat, "warm": warm, "wet": wet, "night": night_mix,
+		"vignette": 0.20, "grain": 0.028, "quality": quality}
+
+
 static func light_report(hour: float, weather = null, nodes: Dictionary = {}) -> Dictionary:
 	var st: Dictionary = state(hour, weather)
 	var out := {"hour": hour, "sun_az_deg": float(st["sun_az_deg"]), "sun_el_deg": float(st["sun_el_deg"]),
@@ -907,17 +960,56 @@ static func apply_time(nodes: Dictionary, hour: float, force: bool = false) -> v
 		fill.light_energy = st["fill_energy"]
 	if we != null and we.environment != null:
 		var env: Environment = we.environment
+		# Air: sun shafts and lamp beams appear in rain, mist, fog, snow and at
+		# dusk, and stay off in clear daylight so the scene does not look smoky.
+		var rain_a := 0.0
+		var fog_a := 0.0
+		var snow_a := 0.0
+		if weather is Dictionary and not (weather as Dictionary).is_empty():
+			var wa: Dictionary = weather
+			rain_a = clampf(float(wa.get("rain_intensity", 0.0)), 0.0, 1.0)
+			fog_a = clampf(float(wa.get("fog", 0.0)), 0.0, 1.0)
+			snow_a = clampf(float(wa.get("snow_intensity", 0.0)), 0.0, 1.0)
+		var el_a: float = float(st["sun_el_deg"])
+		var night_a: float = float(st["night"])
+		var cloud_a: float = float(st["cloud_cover"])
+		var dusk_a: float = clampf(smoothstep(9.0, 0.0, el_a) * 0.62 + night_a * 0.35, 0.0, 1.0)
+		var air: float = clampf(maxf(maxf(rain_a * 0.80, fog_a * 1.20), maxf(snow_a * 0.45, maxf(cloud_a - 0.55, 0.0) * 0.40 + rain_a * 0.20)) + dusk_a * 0.48, 0.0, 1.0)
+		var q_a: String = _last_quality
+		var vol_ok: bool = q_a != "Low" and not air_off() and OS.get_environment("OW_LOOK_NOPOST") != "1"
+		var vol_on: bool = vol_ok and air > 0.05
+		var vol_density: float = 0.0
+		if vol_on:
+			vol_density = air * (0.0052 if q_a == "High" else 0.0040)
+		env.volumetric_fog_enabled = vol_on
+		env.volumetric_fog_density = vol_density
+		env.volumetric_fog_albedo = (st["fog_col"] as Color).lerp(Color(0.92, 0.95, 1.0), 0.55)
+		env.volumetric_fog_anisotropy = 0.55
+		env.volumetric_fog_length = 95.0 if q_a == "High" else 70.0
+		env.volumetric_fog_detail_spread = 2.5 if q_a == "High" else 2.0
+		env.volumetric_fog_ambient_inject = 0.90
+		env.volumetric_fog_sky_affect = 0.25
 		env.ambient_light_color = st["ambient_col"]
 		env.ambient_light_energy = st["ambient_energy"]
 		env.fog_light_color = st["fog_col"]
 		env.fog_density = st["fog_density"]
 		env.fog_aerial_perspective = 0.0
 		env.fog_sky_affect = 0.0
-		env.volumetric_fog_enabled = false
-		env.volumetric_fog_density = 0.0
-		env.volumetric_fog_albedo = (st["fog_col"] as Color).lerp(Color(0.92, 0.95, 1.0), 0.5)
 		env.tonemap_exposure = st["exposure"]
 		env.background_energy_multiplier = st["bg_energy"]
+		nodes["air"] = air
+		nodes["vol_on"] = vol_on
+		nodes["vol_density"] = vol_density
+	if sun != null:
+		sun.light_volumetric_fog_energy = (0.8 + 2.2 * float(nodes.get("air", 0.0))) if bool(nodes.get("vol_on", false)) else 0.0
+	if moon != null:
+		moon.light_volumetric_fog_energy = 0.5 if bool(nodes.get("vol_on", false)) else 0.0
+	if fill != null:
+		fill.light_volumetric_fog_energy = 0.2 if bool(nodes.get("vol_on", false)) else 0.0
+	if not bool(nodes.get("vol_on", false)):
+		if we != null and we.environment != null:
+			we.environment.volumetric_fog_enabled = false
+			we.environment.volumetric_fog_density = 0.0
 	if skymat != null:
 		if skymat.has_method("set_shader_parameter"):
 			skymat.set_shader_parameter("star_strength", float(st["stars"]))
@@ -973,7 +1065,7 @@ static func apply_quality(nodes: Dictionary, quality: String) -> void:
 		env.volumetric_fog_density = 0.0
 		env.volumetric_fog_detail_spread = 3.0 if q == "High" else 2.0
 		env.fog_density = 0.00004
-		env.adjustment_enabled = q != "Low"
+		env.adjustment_enabled = false
 	apply_shadow_settings(nodes, q)
 	if fill != null:
 		fill.visible = true

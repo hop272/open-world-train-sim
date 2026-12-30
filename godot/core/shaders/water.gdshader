@@ -15,6 +15,8 @@ uniform float ripple_speed = 0.035;
 uniform vec3 deep_color : source_color = vec3(0.055, 0.11, 0.13);
 uniform vec3 sky_low : source_color = vec3(0.58, 0.68, 0.80);
 uniform vec3 sky_high : source_color = vec3(0.14, 0.30, 0.60);
+uniform vec3 sss_color : source_color = vec3(0.10, 0.34, 0.29);
+uniform float sss_strength = 0.38;
 
 varying vec3 wpos;
 varying vec3 wnrm;
@@ -58,9 +60,15 @@ void fragment() {
 	if (CAMERA_POSITION_WORLD.y < refl_plane_y && wpos.y < refl_plane_y) {
 		discard;
 	}
+	// Subsurface scattering on the water surface: sunlit wave crests let light
+	// through and the body glows when the light comes from behind.
+	float crest = smoothstep(0.52, 0.92, rr.g);
+	float through = clamp(rdir.y * 0.5 + 0.5, 0.0, 1.0);
+	col += sss_color * (crest * 0.045 * sss_strength * 2.0 + fres * 0.02 * sss_strength);
 	ALBEDO = col;
 	ROUGHNESS = clamp(mix(0.05, 0.16, rr.b), 0.03, 0.3);
 	METALLIC = 0.0;
 	SPECULAR = 0.7;
 	AO = 1.0;
+	BACKLIGHT = sss_color * (0.55 + 0.75 * through) * sss_strength;
 }
