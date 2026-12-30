@@ -891,7 +891,9 @@ static func apply_shadow_settings(nodes: Dictionary, quality: String = "") -> vo
 		sun.directional_shadow_split_1 = 0.050
 		sun.directional_shadow_split_2 = 0.145
 		sun.directional_shadow_split_3 = 0.400
-		sun.light_angular_distance = 0.75 if q == "High" else 0.65
+		# A wider sun disc makes the penumbra softer. Soft shadow edges change less
+		# from pixel to pixel as the camera moves at speed.
+		sun.light_angular_distance = 1.4
 		sun.shadow_blur = 1.2
 		sun.shadow_bias = 0.045
 		sun.shadow_normal_bias = 1.6

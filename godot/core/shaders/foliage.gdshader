@@ -30,6 +30,10 @@ vec2 tri_uv(vec3 p, int axis, float sc) {
 }
 
 void fragment() {
+	// Fade the leaf normal detail with distance so specular highlights and
+	// leaf shapes stay steady as the camera moves past trees at speed.
+	float dist = length(CAMERA_POSITION_WORLD - wpos);
+	float ns = normal_strength * (1.0 - smoothstep(60.0, 200.0, dist));
 	vec3 n = normalize(wnrm);
 	vec3 bw = pow(abs(n), vec3(4.0));
 	bw /= max(bw.x + bw.y + bw.z, 0.0001);
@@ -41,9 +45,9 @@ void fragment() {
 	vec3 tX = texture(normal_tex, uX).xyz * 2.0 - 1.0;
 	vec3 tY = texture(normal_tex, uY).xyz * 2.0 - 1.0;
 	vec3 tZ = texture(normal_tex, uZ).xyz * 2.0 - 1.0;
-	tX.xy *= normal_strength;
-	tY.xy *= normal_strength;
-	tZ.xy *= normal_strength;
+	tX.xy *= ns;
+	tY.xy *= ns;
+	tZ.xy *= ns;
 	vec3 sx = vec3(sign(n.x), 0.0, 0.0);
 	vec3 sy = vec3(0.0, sign(n.y), 0.0);
 	vec3 sz = vec3(0.0, 0.0, sign(n.z));

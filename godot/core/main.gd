@@ -331,7 +331,7 @@ func _apply_view_options() -> void:
 func _options_summary() -> String:
 	var s: Dictionary = store.settings
 	return "quality=%s fsr=%s sharpen=%s amount=%.2f blur=%s particles=%s film=%s shafts=%s volume=%.2f sens=%.2f speed_unit=%s limit=%s aws=%s time=%s weather=%s osm=%s | time_mode=%s fixed=%.2f start=%.2f speed=%s | weather_mode=%s preset=%s wind=%.1f vis=%.0f" % [
-		str(s.get("quality", "Medium")), str(s.get("fsr", false)), str(s.get("sharpen", true)), float(s.get("sharpen_amount", 0.35)),
+		str(s.get("quality", "Medium")), str(s.get("fsr", false)), str(s.get("sharpen", true)), float(s.get("sharpen_amount", 0.15)),
 		str(s.get("motion_blur", true)), str(s.get("particles", "Full")), str(s.get("film_look", true)), str(s.get("light_shafts", true)),
 		float(s.get("master_volume", 0.8)), float(s.get("mouse_sensitivity", 1.0)), str(s.get("speed_unit", "Kmh")),
 		str(s.get("enforce_speed_limit", true)), str(s.get("aws_enabled", false)), str(s.get("time_of_day", 12.0)), str(s.get("weather", "Clear")), str(s.get("use_osm_openworld", true)),

@@ -188,7 +188,8 @@ void fragment() {
 	rough = mix(rough, rrk.r, rockw);
 	// Darker AO in hollows of the rock on cut banks.
 	ao = mix(ao, rrk.g * (0.72 + 0.28 * rrk.b), rockw);
-	vec3 wn = normalize(n + mix(topN * vec3(0.7, 0.0, 0.7), (rockN - n) * 0.8, rockw));
+	vec3 detailN = mix(topN * vec3(0.7, 0.0, 0.7), (rockN - n) * 0.8, rockw);
+	vec3 wn = normalize(n + detailN * (1.0 - farf));
 	NORMAL = normalize((VIEW_MATRIX * vec4(wn, 0.0)).xyz);
 
 	// Settled snow on gentle ground.

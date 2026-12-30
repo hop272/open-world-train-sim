@@ -47,8 +47,8 @@ void fragment() {
 	// Thin rails are sub-pixel at distance: fade the normal bump and make the
 	// polished head rougher there, so the bright line stops crawling.
 	float rdist = length(CAMERA_POSITION_WORLD - wpos);
-	float near_fade = 1.0 - smoothstep(35.0, 160.0, rdist);
-	vec3 wn = normalize(n + (t * nm.x + b * nm.y) * 0.55 * mix(0.12, 1.0, near_fade));
+	float near_fade = 1.0 - smoothstep(30.0, 140.0, rdist);
+	vec3 wn = normalize(n + (t * nm.x + b * nm.y) * 0.55 * near_fade);
 	NORMAL = normalize((VIEW_MATRIX * vec4(wn, 0.0)).xyz);
 	float hr = clamp(mix(head_rough_max, head_rough_min, sr.r), head_rough_min, head_rough_max);
 	hr = mix(hr, 0.66, 1.0 - near_fade);

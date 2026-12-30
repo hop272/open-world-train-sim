@@ -64,7 +64,7 @@ var _soft_tex_cache: ImageTexture
 var _sharpen_layer: CanvasLayer
 var _sharpen_mat: ShaderMaterial
 var sharpen_on := true
-var sharpen_amount := 0.35
+var sharpen_amount := 0.15
 var _grade_layer: CanvasLayer
 var _grade_mat: ShaderMaterial
 var grade_on := true
@@ -136,7 +136,7 @@ func apply_options() -> void:
 		return
 	var s: Dictionary = main.store.settings
 	sharpen_on = bool(s.get("sharpen", true))
-	sharpen_amount = clampf(float(s.get("sharpen_amount", 0.35)), 0.0, 1.0)
+	sharpen_amount = clampf(float(s.get("sharpen_amount", 0.15)), 0.0, 1.0)
 	if _sharpen_mat != null:
 		_sharpen_mat.set_shader_parameter("strength", sharpen_amount if sharpen_on else 0.0)
 	if _sharpen_layer != null:
