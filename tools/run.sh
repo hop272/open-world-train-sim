@@ -15,6 +15,104 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+# --- Build tools: find them on PATH and in common install folders. ----------
+tool_path() {
+    local cand="$1"
+    local path
+    if [[ "$cand" == */* ]]; then
+        [[ -x "$cand" ]] || return 1
+        path="$cand"
+    else
+        path="$(command -v "$cand" 2>/dev/null)" || return 1
+        [[ -x "$path" ]] || return 1
+    fi
+    "$path" --version >/dev/null 2>&1 || return 1
+    printf '%s\n' "$path"
+}
+
+find_tool() {
+    local env_name="$1"
+    shift
+    local cand path dir
+    if [[ -n "$env_name" && -n "${!env_name:-}" ]]; then
+        if path="$(tool_path "${!env_name}")"; then
+            printf '%s\n' "$path"
+            return 0
+        fi
+    fi
+    for cand in "$@"; do
+        if path="$(tool_path "$cand")"; then
+            printf '%s\n' "$path"
+            return 0
+        fi
+    done
+    for dir in /usr/bin /usr/local/bin "$HOME/.local/bin"; do
+        for cand in "$@"; do
+            if [[ -x "$dir/$cand" ]] && path="$(tool_path "$dir/$cand")"; then
+                printf '%s\n' "$path"
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+
+install_prefix() {
+    if grep -qiE "^(ID|ID_LIKE)=[\"']?(arch|cachyos)" /etc/os-release 2>/dev/null || [[ -f /etc/arch-release ]]; then
+        printf '%s\n' "sudo pacman -S"
+    elif grep -qiE "^(ID|ID_LIKE)=[\"']?(debian|ubuntu|linuxmint)" /etc/os-release 2>/dev/null; then
+        printf '%s\n' "sudo apt install"
+    elif command -v pacman >/dev/null 2>&1; then
+        printf '%s\n' "sudo pacman -S"
+    elif command -v apt-get >/dev/null 2>&1; then
+        printf '%s\n' "sudo apt install"
+    fi
+}
+
+MISSING_NAMES=()
+MISSING_APT=()
+MISSING_PAC=()
+check_tool() {
+    local label="$1" env_name="$2" apt_pkg="$3" pac_pkg="$4"
+    shift 4
+    if ! find_tool "$env_name" "$@" >/dev/null; then
+        MISSING_NAMES+=("$label")
+        MISSING_APT+=("$apt_pkg")
+        MISSING_PAC+=("$pac_pkg")
+    fi
+}
+check_tool "cmake" CMAKE cmake cmake cmake
+check_tool "C++ compiler" CXX g++ gcc g++ c++ clang++
+check_tool "make" "" make make make
+check_tool "git" "" git git git
+check_tool "Python 3" "" python3 python python3 python
+if [[ ${#MISSING_NAMES[@]} -gt 0 ]]; then
+    names="${MISSING_NAMES[0]}"
+    for extra in "${MISSING_NAMES[@]:1}"; do
+        names="$names, $extra"
+    done
+    prefix="$(install_prefix)"
+    if [[ -n "$prefix" ]]; then
+        if [[ "$prefix" == *pacman* ]]; then
+            pkgs="${MISSING_PAC[*]}"
+        else
+            pkgs="${MISSING_APT[*]}"
+        fi
+        if [[ ${#MISSING_NAMES[@]} -eq 1 ]]; then
+            printf 'run.sh: missing build tool: %s; install it with: %s %s\n' "$names" "$prefix" "$pkgs" >&2
+        else
+            printf 'run.sh: missing build tools: %s; install them with: %s %s\n' "$names" "$prefix" "$pkgs" >&2
+        fi
+    else
+        if [[ ${#MISSING_NAMES[@]} -eq 1 ]]; then
+            printf 'run.sh: missing build tool: %s; install it with your package manager\n' "$names" >&2
+        else
+            printf 'run.sh: missing build tools: %s; install them with your package manager\n' "$names" >&2
+        fi
+    fi
+    exit 1
+fi
+
 GODOT_URL="https://github.com/godotengine/godot/releases/download/4.5-stable/Godot_v4.5-stable_linux.x86_64.zip"
 GODOT_CACHE="$ROOT/.cache/godot"
 GODOT_CACHE_BIN="$GODOT_CACHE/Godot_v4.5-stable_linux.x86_64"

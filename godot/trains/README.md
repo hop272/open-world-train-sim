@@ -19,17 +19,18 @@ GDScript. The Rust game is not touched.
 
 ## Build the C++ extension
 
-Needs godot-cpp for Godot 4.5 (`bin/libgodot-cpp.linux.template_debug.x86_64.a`
-built once with scons) and `scons` on PATH:
+Needs godot-cpp for Godot 4.5 built for the matching target (the world core
+build does this with CMake into `godot/native/build/`):
 
 ```
 GODOT_CPP=/path/to/godot-cpp bash godot/trains/native/build.sh
 ```
 
+`build.sh` finds `g++` (or `c++`, `clang++`) and `python3` on PATH or in
+`/usr/bin`, `/usr/local/bin` or `~/.local/bin`.
+
 This writes `godot/trains/native/bin/libtrain_core.linux.template_debug.x86_64.so`
 (the folder `native/bin/` is not committed; build it after a fresh clone).
-`scons` puts an extra `gdextension_dir`/`build` folder in `native/`; only the
-final `.so` is used.
 
 If you change a cab description, run `python3 godot/trains/native/tools/gen_cabs.py`
 first: it rewrites `native/cab_data.h`.

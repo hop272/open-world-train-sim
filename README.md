@@ -76,7 +76,7 @@ The pause menu has Continue, Save your game, Load saved session, Key Commands, C
 
 ## Build and run on Linux
 
-Needs Linux x86-64, a C++17 compiler, CMake, git, Python 3, a Vulkan driver, and the distro `scons` package. `scons` is used once for godot-cpp. The train core uses `template_debug` by default.
+Needs Linux x86-64, a C++17 compiler, CMake, make, git, Python 3 and a Vulkan driver. `run.sh` checks the build tools first and prints the install command for Arch/CachyOS (`sudo pacman -S`) or Debian/Mint (`sudo apt install`). The train core uses `template_debug` by default.
 
 One command builds the world core and the train core when they are out of date, imports the project when needed, and starts the game:
 
@@ -89,15 +89,13 @@ No Godot setup is needed. The script finds Godot 4.5, or downloads the official 
 Step by step (fallback):
 
 ```sh
-# godot-cpp for Godot 4.5, built once.
-git clone --depth 1 --branch 4.5 https://github.com/godotengine/godot-cpp.git godot-cpp
-scons -C godot-cpp platform=linux target=template_debug
+# World core -> godot/bin/libow_native.so. This also clones and builds
+# godot-cpp into godot/native/build/ with CMake.
+bash godot/tools/build_native.sh
 
 # Train core -> godot/trains/native/bin/libtrain_core.linux.template_debug.x86_64.so
+# Use GODOT_CPP with include/, gen/, gdextension/ and bin/ from a godot-cpp build.
 GODOT_CPP=/path/to/godot-cpp bash godot/trains/native/build.sh
-
-# World core -> godot/bin/libow_native.so
-bash godot/tools/build_native.sh
 
 # Register the GDExtensions.
 godot --headless --path godot --import
