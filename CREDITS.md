@@ -21,7 +21,6 @@ libxkbcommon). These are not bundled with this repository.
 
 ## Development tools
 
-`tools/openworld_proof.py`, `tools/test_openworld_proof.py`,
 `tools/proof_display.sh`, `tools/make_appimage.sh` and
 `tools/openworld/build_basemap.py` are our own code. `tools/proof_display.sh`
 downloads Ubuntu packages into a private temp folder to provide a headless
