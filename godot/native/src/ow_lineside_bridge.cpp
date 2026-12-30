@@ -635,8 +635,44 @@ bool build(const Input &in, Output &out) {
         si.y = s.world.y;
         si.z = s.world.z;
         si.platforms = (int)s.platforms.size();
+        for (const auto &pl : s.platforms) {
+            StationInfo::Plat pi;
+            pi.osm_id = pl.osm_id;
+            pi.s0 = pl.s0; pi.s1 = pl.s1;
+            pi.side = pl.side; pi.carrier = pl.carrier; pi.width = pl.width_m;
+            si.platform_list.push_back(pi);
+        }
         for (const auto &fb : s.footbridge_world) si.footbridges.push_back({fb.x, fb.y, fb.z});
         out.station_list.push_back(si);
+    }
+    // Start platform: the platform of the station at the route start that is
+    // on the driven track (carrier 0). Its forward end (s1) is the stopping
+    // point for the front of the train.
+    {
+        double best_gap = 1e30, best_len = -1.0, best_s0 = 1e30;
+        for (const auto &s : sc.stations) {
+            for (const auto &p : s.platforms) {
+                if (p.carrier != 0 || p.s1 <= 1.0) continue;
+                double gap = p.s0 > 0.0 ? p.s0 : (p.s1 < 0.0 ? -p.s1 : 0.0);
+                if (gap > 250.0) continue;  // platform must be at the route start
+                double len = p.s1 - p.s0;
+                bool better = gap < best_gap - 0.5 ||
+                              (std::fabs(gap - best_gap) <= 0.5 &&
+                               (len > best_len + 0.5 ||
+                                (std::fabs(len - best_len) <= 0.5 && p.s0 < best_s0)));
+                if (better) {
+                    best_gap = gap; best_len = len; best_s0 = p.s0;
+                    out.start_platform.found = true;
+                    out.start_platform.station = s.name;
+                    out.start_platform.osm_id = p.osm_id;
+                    out.start_platform.s0 = p.s0;
+                    out.start_platform.s1 = p.s1;
+                    out.start_platform.stop_s = p.s1;
+                    out.start_platform.gap_to_s0 = std::fabs(p.s1 - p.s0);
+                    out.start_platform.gap_to_s1 = 0.0;
+                }
+            }
+        }
     }
     for (const auto &c : sc.crossings) {
         CrossInfo ci;

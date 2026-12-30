@@ -164,6 +164,7 @@ public:
     std::vector<owx::Board> boards;
     std::vector<owx::CrossInfo> cross_list;
     std::vector<owx::StationInfo> station_list;
+    owx::StartPlatformInfo start_platform;
     std::string lineside_note;
 
     // Route (drivable main path found in the track graph from the start point).

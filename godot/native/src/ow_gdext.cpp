@@ -534,6 +534,16 @@ public:
             o["name"] = String::utf8(s.name.c_str());
             o["x"] = s.x; o["y"] = s.y; o["z"] = s.z;
             o["platforms"] = s.platforms;
+            Array pls;
+            for (const owx::StationInfo::Plat &pl : s.platform_list) {
+                Dictionary pd;
+                pd["osm_id"] = (int64_t)pl.osm_id;
+                pd["s0"] = pl.s0; pd["s1"] = pl.s1;
+                pd["side"] = pl.side; pd["carrier"] = pl.carrier;
+                pd["width"] = pl.width;
+                pls.append(pd);
+            }
+            o["platform_list"] = pls;
             Array fb;
             for (const owx::StationInfo::P3 &p : s.footbridges) {
                 Dictionary f;
@@ -554,6 +564,20 @@ public:
         }
         d["boards"] = bd;
         d["note"] = String(world_.lineside_note.c_str());
+        return d;
+    }
+
+    Dictionary start_platform() const {
+        Dictionary d;
+        const owx::StartPlatformInfo &p = world_.start_platform;
+        d["found"] = p.found;
+        d["station"] = String::utf8(p.station.c_str());
+        d["osm_id"] = (int64_t)p.osm_id;
+        d["s0"] = p.s0;
+        d["s1"] = p.s1;
+        d["stop_s"] = p.stop_s;
+        d["gap_to_s0"] = p.gap_to_s0;
+        d["gap_to_s1"] = p.gap_to_s1;
         return d;
     }
 
@@ -970,6 +994,7 @@ protected:
         ClassDB::bind_method(D_METHOD("is_built"), &OWWorld::is_built);
         ClassDB::bind_method(D_METHOD("lineside_note"), &OWWorld::lineside_note);
         ClassDB::bind_method(D_METHOD("lineside_info"), &OWWorld::lineside_info);
+        ClassDB::bind_method(D_METHOD("start_platform"), &OWWorld::start_platform);
         ClassDB::bind_method(D_METHOD("scenery_info"), &OWWorld::scenery_info);
         ClassDB::bind_method(D_METHOD("stats"), &OWWorld::stats);
         ClassDB::bind_method(D_METHOD("source_report"), &OWWorld::source_report);

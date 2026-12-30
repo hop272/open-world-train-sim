@@ -827,6 +827,18 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 		var cam_mode: String = str(store.settings.get("camera_mode", "Chase")).to_lower()
 		session.set_camera_mode(cam_mode if ["cab", "chase", "side", "overhead", "trackside", "free"].has(cam_mode) else "chase")
 		var sf: float = minf(path.length - 15.0, session.sim.consist_length() + 25.0)
+		# Start at a station: put the train on the platform track with its front
+		# at the platform stopping point (forward end of the platform).
+		if world != null and world.has_method("start_platform"):
+			var sp: Dictionary = world.start_platform()
+			if bool(sp.get("found", false)):
+				var stop_s := float(sp.get("stop_s", -1.0))
+				var front_min := minf(session.sim.consist_length(), path.length - 15.0)
+				if stop_s > 0.0:
+					sf = maxf(front_min, minf(stop_s, path.length - 5.0))
+				print("[game] start platform: station='%s' osm=%d s0=%.1f s1=%.1f stop_s=%.1f train_front=%.1f consist=%.1f" % [
+					str(sp.get("station", "")), int(sp.get("osm_id", 0)), float(sp.get("s0", 0.0)), float(sp.get("s1", 0.0)),
+					float(sp.get("stop_s", 0.0)), sf, session.sim.consist_length()])
 		session.sim.set_s_front(sf)
 		session.sim.set_speed_mps(0.0)
 		session.refresh_view()

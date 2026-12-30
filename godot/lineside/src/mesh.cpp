@@ -357,7 +357,8 @@ std::string LinesideScene::to_json() const {
                     {"top_y_min", p.top_y_min},
                     {"top_y_max", p.top_y_max},
                     {"mapped_offset_m", p.mapped_offset_m},
-                    {"mapped_width_m", p.mapped_width_m}});
+                    {"mapped_width_m", p.mapped_width_m},
+                    {"carrier", p.carrier}});
     }
     o["platforms"] = pj;
     sj.push_back(o);

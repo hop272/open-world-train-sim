@@ -72,6 +72,7 @@ struct Station {
     std::string name;
     std::string kind;
     LatLon pos;
+    bool from_node = false;  // true for an OSM station point, false for a station area
 };
 
 struct Place {

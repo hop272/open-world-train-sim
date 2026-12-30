@@ -4,6 +4,7 @@
 #include "ow/lineside.hpp"
 
 #include <cstdlib>
+#include <cctype>
 
 #include <algorithm>
 #include <cmath>
@@ -75,6 +76,35 @@ struct PendingStation {
   bool has_node = false;
   L2 node_local;
 };
+
+// Station name key: lower case, punctuation and spacing ignored, and the
+// words "railway", "station" and "halt" dropped at the end. So "Stirling",
+// "STIRLING" and "Stirling Railway Station" share one key.
+static std::string station_norm_name(const std::string& raw) {
+  std::vector<std::string> words;
+  std::string cur;
+  for (char ch : raw) {
+    unsigned char c = (unsigned char)ch;
+    if (std::isalnum(c)) {
+      cur.push_back((char)std::tolower(c));
+    } else if (!cur.empty()) {
+      words.push_back(cur);
+      cur.clear();
+    }
+  }
+  if (!cur.empty()) words.push_back(cur);
+  while (!words.empty()) {
+    const std::string& w = words.back();
+    if (w == "station" || w == "halt" || w == "railway") words.pop_back();
+    else break;
+  }
+  std::string out;
+  for (size_t i = 0; i < words.size(); ++i) {
+    if (i) out.push_back(' ');
+    out += words[i];
+  }
+  return out;
+}
 
 }  // namespace
 
@@ -258,12 +288,42 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
                    bestj >= 0 ? carriers[bestj].line->length() : 0.0);
   }
 
+  // One station record per real station: station records with the same or a
+  // near-same name (case, punctuation and Station / Halt / Railway Station
+  // suffixes ignored) within 150 m of each other are the same station. Keep
+  // the OSM station point (node) for the name and centre when there is one.
   struct StationNode {
     const Station* st;
     L2 local;
+    std::string norm;
   };
   std::vector<StationNode> station_nodes;
-  for (auto& s : data.stations) station_nodes.push_back({&s, to_l2(proj, s.pos)});
+  for (auto& s : data.stations) {
+    L2 lp = to_l2(proj, s.pos);
+    std::string norm = station_norm_name(s.name);
+    int merged = -1;
+    if (!norm.empty()) {
+      for (int i = 0; i < static_cast<int>(station_nodes.size()); ++i) {
+        if (station_nodes[i].norm == norm && len2d(station_nodes[i].local - lp) <= 150.0) {
+          merged = i;
+          break;
+        }
+      }
+    }
+    if (merged < 0) {
+      station_nodes.push_back({&s, lp, norm});
+      continue;
+    }
+    StationNode& cur = station_nodes[merged];
+    bool prefer_new = false;
+    if (s.from_node && !cur.st->from_node) prefer_new = true;
+    else if (cur.st->name.empty() && !s.name.empty()) prefer_new = true;
+    if (prefer_new) {
+      cur.st = &s;
+      cur.local = lp;
+      cur.norm = norm;
+    }
+  }
 
   std::map<long long, PendingStation> pending;
 
@@ -411,7 +471,9 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
     for (auto& sn : station_nodes) {
       double d = len2d(sn.local - centre);
       if (d > 150.0) continue;
-      bool name_match = !plat.name.empty() && lower(sn.st->name) == lower(plat.name);
+      std::string pnorm = station_norm_name(plat.name);
+      bool name_match = !plat.name.empty() && (lower(sn.st->name) == lower(plat.name) ||
+                        (!pnorm.empty() && pnorm == sn.norm));
       bool ref_match = !plat.tags.get("ref").empty() &&
                        plat.tags.get("ref") == sn.st->tags.get("ref");
       double score = d + (name_match || ref_match ? -1000.0 : 0.0);
