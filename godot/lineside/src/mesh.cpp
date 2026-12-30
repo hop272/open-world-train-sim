@@ -31,7 +31,7 @@ void Mesh::clear() {
   indices.clear();
 }
 
-std::uint32_t Mesh::add_vertex(const Vec3& p, const Vec3& n, float r, float g, float b) {
+std::uint32_t Mesh::add_vertex(const Vec3& p, const Vec3& n, float r, float g, float b, float a) {
   std::uint32_t i = static_cast<std::uint32_t>(positions.size() / 3);
   positions.push_back(static_cast<float>(p.x));
   positions.push_back(static_cast<float>(p.y));
@@ -42,6 +42,7 @@ std::uint32_t Mesh::add_vertex(const Vec3& p, const Vec3& n, float r, float g, f
   colors.push_back(r);
   colors.push_back(g);
   colors.push_back(b);
+  colors.push_back(a);
   return i;
 }
 
@@ -52,12 +53,12 @@ void Mesh::add_tri(std::uint32_t a, std::uint32_t b, std::uint32_t c) {
 }
 
 void Mesh::add_quad(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& d, float cr, float cg,
-                    float cb) {
+                    float cb, float ca) {
   Vec3 n = normalize(cross(sub(b, a), sub(c, a)));
-  std::uint32_t ia = add_vertex(a, n, cr, cg, cb);
-  std::uint32_t ib = add_vertex(b, n, cr, cg, cb);
-  std::uint32_t ic = add_vertex(c, n, cr, cg, cb);
-  std::uint32_t id = add_vertex(d, n, cr, cg, cb);
+  std::uint32_t ia = add_vertex(a, n, cr, cg, cb, ca);
+  std::uint32_t ib = add_vertex(b, n, cr, cg, cb, ca);
+  std::uint32_t ic = add_vertex(c, n, cr, cg, cb, ca);
+  std::uint32_t id = add_vertex(d, n, cr, cg, cb, ca);
   add_tri(ia, ib, ic);
   add_tri(ia, ic, id);
 }

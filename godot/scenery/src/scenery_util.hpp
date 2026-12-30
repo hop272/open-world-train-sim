@@ -93,11 +93,39 @@ inline Vec3 face_normal(Vec3 a, Vec3 b, Vec3 c) {
   double l = std::sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
   return l > 1e-12 ? Vec3{n.x / l, n.y / l, n.z / l} : Vec3{0, 1, 0};
 }
+// Quad with a surface class in the vertex alpha (0 brick, 0.5 stone, 1 render
+// on walls; 0 slate, 1 tile on roofs).
+inline void quad2a(Mesh& m, Vec3 a, Vec3 b, Vec3 c, Vec3 d, Col cc, float al) {
+  Vec3 n = face_normal(a, b, c);
+  std::uint32_t ia = m.add_vertex(a, n, cc.r, cc.g, cc.b, al);
+  std::uint32_t ib = m.add_vertex(b, n, cc.r, cc.g, cc.b, al);
+  std::uint32_t ic = m.add_vertex(c, n, cc.r, cc.g, cc.b, al);
+  std::uint32_t id = m.add_vertex(d, n, cc.r, cc.g, cc.b, al);
+  m.add_tri(ia, ib, ic);
+  m.add_tri(ia, ic, id);
+}
+// Quad with the winding of quad2a but an explicit vertex normal (used when the
+// face must be visible from one side and lit with the wall's outward normal).
+inline void quad_na(Mesh& m, Vec3 a, Vec3 b, Vec3 c, Vec3 d, Col cc, float al, Vec3 n) {
+  std::uint32_t ia = m.add_vertex(a, n, cc.r, cc.g, cc.b, al);
+  std::uint32_t ib = m.add_vertex(b, n, cc.r, cc.g, cc.b, al);
+  std::uint32_t ic = m.add_vertex(c, n, cc.r, cc.g, cc.b, al);
+  std::uint32_t id = m.add_vertex(d, n, cc.r, cc.g, cc.b, al);
+  m.add_tri(ia, ib, ic);
+  m.add_tri(ia, ic, id);
+}
 inline void tri_up(Mesh& m, Vec3 a, Vec3 b, Vec3 c, Col cc) {
   Vec3 n = face_normal(a, b, c);
   std::uint32_t ia = m.add_vertex(a, n, cc.r, cc.g, cc.b);
   std::uint32_t ib = m.add_vertex(b, n, cc.r, cc.g, cc.b);
   std::uint32_t ic = m.add_vertex(c, n, cc.r, cc.g, cc.b);
+  m.add_tri(ia, ib, ic);
+}
+inline void tri_a(Mesh& m, Vec3 a, Vec3 b, Vec3 c, Col cc, float al) {
+  Vec3 n = face_normal(a, b, c);
+  std::uint32_t ia = m.add_vertex(a, n, cc.r, cc.g, cc.b, al);
+  std::uint32_t ib = m.add_vertex(b, n, cc.r, cc.g, cc.b, al);
+  std::uint32_t ic = m.add_vertex(c, n, cc.r, cc.g, cc.b, al);
   m.add_tri(ia, ib, ic);
 }
 inline void quad_y(Mesh& m, Vec3 a, Vec3 b, Vec3 c, Vec3 d, Col cc) {

@@ -103,6 +103,7 @@ Ref<ArrayMesh> make_col_mesh(const owx::MeshData &b, bool face_up = false) {
     Color *cp = cols.ptrw();
     const bool has_nrm = (int64_t)b.nrm.size() >= n * 3;
     const bool has_col = (int64_t)b.col.size() >= n * 3;
+    const bool col4 = (int64_t)b.col.size() == n * 4;
     if (has_nrm) {
         memcpy(norms.ptrw(), b.nrm.data(), b.nrm.size() * sizeof(float));
     } else {
@@ -110,6 +111,10 @@ Ref<ArrayMesh> make_col_mesh(const owx::MeshData &b, bool face_up = false) {
         for (int64_t i = 0; i < n; ++i) np[i] = Vector3(0, 1, 0);
     }
     for (int64_t i = 0; i < n; ++i) {
+        if (col4) {
+            cp[i] = Color(b.col[i * 4], b.col[i * 4 + 1], b.col[i * 4 + 2], b.col[i * 4 + 3]);
+            continue;
+        }
         float r = has_col ? b.col[i * 3] : 0.6f;
         float g = has_col ? b.col[i * 3 + 1] : 0.6f;
         float bl = has_col ? b.col[i * 3 + 2] : 0.6f;
@@ -1136,6 +1141,10 @@ private:
         mi->set_mesh(mesh);
         std::string key(mat_key);
         apply_material(mi, key);
+        // The ground mesh does not cast shadows: on gentle slopes the shadow
+        // map's own texels make contour bands (a terracing look), so it only
+        // receives the shadows of buildings, trees and lineside objects.
+        if (key == "ground") mi->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
         root->add_child(mi);
         sl.instances.push_back({mi, key});
         mat_nodes_[key].push_back(mi);

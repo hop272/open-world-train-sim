@@ -97,21 +97,27 @@ static func _specs() -> Dictionary:
 			"layers": [[131, 0.09, "simplex", 5, 0.55, false], [132, 0.24, "cell", 1, 0.25, true], [133, 0.2, "simplex", 3, 0.2, false]]},
 		"concrete": {"lo": Color(0.74, 0.74, 0.72), "hi": Color(0.97, 0.96, 0.93), "rlo": 0.62, "rhi": 0.92, "nrm": 1.0, "ao": 0.22, "rmode": "inv", "pattern": "joint", "depth_mm": 14.0,
 			"layers": [[141, 0.14, "simplex", 4, 0.6, false], [142, 0.35, "simplex", 3, 0.4, false]]},
-		"wall": {"lo": Color(0.56, 0.54, 0.51), "hi": Color(1.0, 0.98, 0.95), "rlo": 0.68, "rhi": 0.94, "nrm": 2.6, "ao": 0.45, "rmode": "inv", "pattern": "brick", "depth_mm": 18.0,
-			"layers": [[151, 0.15, "simplex", 4, 0.55, false], [152, 0.4, "simplex", 3, 0.45, false]]},
-		"roof": {"lo": Color(0.55, 0.55, 0.57), "hi": Color(1.0, 1.0, 1.0), "rlo": 0.28, "rhi": 0.86, "nrm": 2.8, "ao": 0.45, "rmode": "h", "pattern": "tile", "depth_mm": 12.0,
-			"layers": [[161, 0.16, "simplex", 4, 0.6, false], [162, 0.42, "simplex", 3, 0.4, false]]},
-		"asphalt": {"lo": Color(0.52, 0.52, 0.54), "hi": Color(0.98, 0.97, 0.96), "rlo": 0.66, "rhi": 0.94, "nrm": 2.8, "ao": 0.35, "rmode": "inv", "pattern": "", "depth_mm": 12.0,
-			"layers": [[171, 0.10, "cell", 1, 0.40, true], [172, 0.2, "simplex", 4, 0.38, false], [173, 0.05, "simplex", 3, 0.22, false]]},
-		"grass": {"lo": Color(0.09, 0.105, 0.067), "hi": Color(0.295, 0.305, 0.205), "rlo": 0.84, "rhi": 0.97, "nrm": 3.0, "ao": 0.5, "rmode": "inv", "pattern": "", "depth_mm": 8.0,
+		# Photo wall: red brick, one tile 1.20 m wide (5.5 bricks of 215 mm + joints).
+		"wall": {"photo": "brick", "tile_m": 1.20, "lo": Color(0.50, 0.30, 0.22), "hi": Color(0.86, 0.56, 0.44), "rlo": 0.68, "rhi": 0.94, "nrm": 1.6, "ao": 0.40, "rmode": "inv", "pattern": "", "depth_mm": 6.0, "layers": []},
+		# Photo wall: sandstone rubble, one tile 1.80 m (stones about 300 mm).
+		"wall_b": {"photo": "stone", "tile_m": 1.80, "lo": Color(0.40, 0.36, 0.28), "hi": Color(0.80, 0.74, 0.60), "rlo": 0.72, "rhi": 0.96, "nrm": 2.0, "ao": 0.50, "rmode": "inv", "pattern": "", "depth_mm": 8.0, "layers": []},
+		# Photo wall: painted render / harl, one tile 1.90 m.
+		"wall_c": {"photo": "render", "tile_m": 1.90, "lo": Color(0.70, 0.70, 0.68), "hi": Color(0.95, 0.95, 0.93), "rlo": 0.70, "rhi": 0.92, "nrm": 0.9, "ao": 0.22, "rmode": "inv", "pattern": "", "depth_mm": 3.0, "layers": []},
+		# Photo roof: slate, one tile 2.40 m (8 slates of 300 mm).
+		"roof": {"photo": "slate", "tile_m": 2.40, "lo": Color(0.20, 0.23, 0.25), "hi": Color(0.44, 0.48, 0.50), "rlo": 0.30, "rhi": 0.80, "nrm": 1.8, "ao": 0.45, "rmode": "h", "pattern": "", "depth_mm": 6.0, "layers": []},
+		# Photo roof: clay tile, one tile 3.00 m (12 tiles of 250 mm).
+		"roof_b": {"photo": "tile", "tile_m": 3.00, "lo": Color(0.62, 0.34, 0.24), "hi": Color(0.82, 0.52, 0.38), "rlo": 0.42, "rhi": 0.82, "nrm": 1.4, "ao": 0.35, "rmode": "h", "pattern": "", "depth_mm": 4.0, "layers": []},
+		# Photo asphalt, one tile 2.00 m.
+		"asphalt": {"photo": "asphalt", "tile_m": 2.00, "lo": Color(0.36, 0.36, 0.38), "hi": Color(0.74, 0.74, 0.76), "rlo": 0.66, "rhi": 0.92, "nrm": 1.5, "ao": 0.35, "rmode": "inv", "pattern": "", "depth_mm": 4.0, "layers": []},
+		"grass": {"photo": "grass", "lo": Color(0.09, 0.105, 0.067), "hi": Color(0.295, 0.305, 0.205), "rlo": 0.84, "rhi": 0.97, "nrm": 3.0, "ao": 0.5, "rmode": "inv", "pattern": "", "depth_mm": 8.0,
 			"layers": [[181, 0.16, "simplex", 4, 0.5, false], [182, 0.5, "simplex", 2, 0.3, false], [183, 0.045, "simplex", 3, 0.2, false]]},
-		"meadow": {"lo": Color(0.11, 0.15, 0.055), "hi": Color(0.36, 0.41, 0.17), "rlo": 0.86, "rhi": 0.97, "nrm": 2.6, "ao": 0.48, "rmode": "inv", "pattern": "", "depth_mm": 8.0,
+		"meadow": {"photo": "meadow", "lo": Color(0.11, 0.15, 0.055), "hi": Color(0.36, 0.41, 0.17), "rlo": 0.86, "rhi": 0.97, "nrm": 2.6, "ao": 0.48, "rmode": "inv", "pattern": "", "depth_mm": 8.0,
 			"layers": [[185, 0.18, "simplex", 4, 0.5, false], [186, 0.42, "simplex", 2, 0.32, false], [187, 0.06, "cell", 1, 0.2, true]]},
-		"gravel": {"lo": Color(0.34, 0.32, 0.28), "hi": Color(0.68, 0.64, 0.56), "rlo": 0.80, "rhi": 0.96, "nrm": 3.4, "ao": 0.5, "rmode": "inv", "pattern": "cell", "depth_mm": 16.0,
+		"gravel": {"photo": "gravel", "lo": Color(0.34, 0.32, 0.28), "hi": Color(0.68, 0.64, 0.56), "rlo": 0.80, "rhi": 0.96, "nrm": 3.4, "ao": 0.5, "rmode": "inv", "pattern": "cell", "depth_mm": 16.0,
 			"layers": [[205, 0.14, "cell", 1, 0.55, true], [206, 0.30, "simplex", 3, 0.4, false], [207, 0.04, "simplex", 4, 0.2, false]]},
-		"rock": {"lo": Color(0.18, 0.18, 0.175), "hi": Color(0.60, 0.59, 0.56), "rlo": 0.72, "rhi": 0.95, "nrm": 4.2, "ao": 0.55, "rmode": "inv", "pattern": "strata", "depth_mm": 24.0,
+		"rock": {"photo": "rock", "lo": Color(0.18, 0.18, 0.175), "hi": Color(0.60, 0.59, 0.56), "rlo": 0.72, "rhi": 0.95, "nrm": 4.2, "ao": 0.55, "rmode": "inv", "pattern": "strata", "depth_mm": 24.0,
 			"layers": [[191, 0.10, "simplex", 4, 0.55, false], [192, 0.26, "cell", 1, 0.25, true], [193, 0.05, "simplex", 3, 0.20, false]]},
-		"soil": {"lo": Color(0.16, 0.12, 0.08), "hi": Color(0.52, 0.42, 0.29), "rlo": 0.86, "rhi": 0.98, "nrm": 2.6, "ao": 0.45, "rmode": "inv", "pattern": "", "depth_mm": 10.0,
+		"soil": {"photo": "soil", "lo": Color(0.16, 0.12, 0.08), "hi": Color(0.52, 0.42, 0.29), "rlo": 0.86, "rhi": 0.98, "nrm": 2.6, "ao": 0.45, "rmode": "inv", "pattern": "", "depth_mm": 10.0,
 			"layers": [[201, 0.14, "simplex", 4, 0.55, false], [202, 0.32, "simplex", 3, 0.45, false]]},
 		"leaf": {"lo": Color(0.17, 0.25, 0.12), "hi": Color(0.50, 0.62, 0.32), "rlo": 0.62, "rhi": 0.92, "nrm": 3.0, "ao": 0.45, "rmode": "inv", "pattern": "", "depth_mm": 4.0,
 			"layers": [[211, 0.16, "cell", 1, 0.5, true], [212, 0.3, "simplex", 4, 0.35, false], [213, 0.07, "simplex", 3, 0.15, false]]},
@@ -169,7 +175,30 @@ static func _maps() -> Dictionary:
 	return _maps_cache
 
 
+# Photo PBR maps (CC0, ambientCG; see THIRD_PARTY_NOTICES.md): albedo, OpenGL
+# normal and roughness JPGs in assets/openworld/textures. The material spec
+# gives the real width of one tile in metres so bricks and slates keep their
+# true size (brick 215 mm long, slate 300 mm, storey 2.8 m).
+static func _photo_maps(base: String) -> Dictionary:
+	var dir := "res://assets/openworld/textures/"
+	var out := {}
+	for pair in [["alb", "_color.jpg"], ["nrm", "_normal.jpg"], ["rgh", "_rough.jpg"]]:
+		var path: String = ProjectSettings.globalize_path(dir + base + str(pair[1]))
+		if not FileAccess.file_exists(path):
+			return {}
+		var img := Image.new()
+		if img.load(path) != OK:
+			return {}
+		img.generate_mipmaps()
+		out[pair[0]] = ImageTexture.create_from_image(img)
+	return out
+
+
 static func _gen_maps(key: String, sp: Dictionary) -> Dictionary:
+	if sp.has("photo"):
+		var pm: Dictionary = _photo_maps(str(sp["photo"]))
+		if not pm.is_empty():
+			return pm
 	var size := TEX_SIZE
 	var layers: Array = sp["layers"]
 	var h := PackedFloat32Array()
@@ -318,9 +347,22 @@ static func _surf(mp: Dictionary, opts: Dictionary = {}) -> ShaderMaterial:
 		sm.set_shader_parameter("roof_albedo_tex", rm["alb"])
 		sm.set_shader_parameter("roof_normal_tex", rm["nrm"])
 		sm.set_shader_parameter("roof_rough_tex", rm["rgh"])
+		var rm2: Dictionary = _maps()["roof_b"]
+		sm.set_shader_parameter("roof2_albedo_tex", rm2["alb"])
+		sm.set_shader_parameter("roof2_normal_tex", rm2["nrm"])
+		sm.set_shader_parameter("roof2_rough_tex", rm2["rgh"])
 		sm.set_shader_parameter("roof_mode", true)
+	if bool(opts.get("wall_sets", false)):
+		var wb: Dictionary = _maps()["wall_b"]
+		sm.set_shader_parameter("wall_b_alb", wb["alb"])
+		sm.set_shader_parameter("wall_b_nrm", wb["nrm"])
+		sm.set_shader_parameter("wall_b_rgh", wb["rgh"])
+		var wc: Dictionary = _maps()["wall_c"]
+		sm.set_shader_parameter("wall_c_alb", wc["alb"])
+		sm.set_shader_parameter("wall_c_nrm", wc["nrm"])
+		sm.set_shader_parameter("wall_c_rgh", wc["rgh"])
 	for k in opts.keys():
-		if k == "roof":
+		if k == "roof" or k == "wall_sets":
 			continue
 		sm.set_shader_parameter(k, opts[k])
 	return sm
@@ -391,18 +433,20 @@ static func dress_world(w) -> Dictionary:
 	out["refl"].append({"mat": rm, "kind": "rail"})
 
 	var surf_defs := {
-		"road": ["asphalt", {"tex_scale": 0.55, "use_vertex_color": true, "rough_scale": 0.95, "puddle_amount": 0.85, "normal_strength": 0.9, "specular": 0.32}],
-		"ramp": ["asphalt", {"tex_scale": 0.55, "use_vertex_color": true, "rough_scale": 0.95, "puddle_amount": 0.6, "normal_strength": 0.9, "specular": 0.32}],
-		"deck": ["asphalt", {"tex_scale": 0.5, "use_vertex_color": true, "puddle_amount": 0.5, "normal_strength": 0.9, "specular": 0.32}],
+		"road": ["asphalt", {"tex_scale": 0.5, "use_vertex_color": true, "rough_scale": 0.95, "puddle_amount": 0.75, "normal_strength": 0.9, "specular": 0.32, "parallax_depth": 0.004}],
+		"ramp": ["asphalt", {"tex_scale": 0.5, "use_vertex_color": true, "rough_scale": 0.95, "puddle_amount": 0.6, "normal_strength": 0.9, "specular": 0.32, "parallax_depth": 0.004}],
+		"deck": ["asphalt", {"tex_scale": 0.5, "use_vertex_color": true, "puddle_amount": 0.5, "normal_strength": 0.9, "specular": 0.32, "parallax_depth": 0.004}],
 		"platform": ["concrete", {"tex_scale": 0.42, "use_vertex_color": true, "rough_scale": 1.0, "puddle_amount": 0.55, "normal_strength": 0.8, "parallax_depth": 0.016}],
 		"safety": ["concrete", {"tex_scale": 1.1, "use_vertex_color": true, "puddle_amount": 0.35, "normal_strength": 0.6, "parallax_depth": 0.008}],
 		"board": ["concrete", {"tex_scale": 1.4, "use_vertex_color": true, "rough_scale": 0.7, "normal_strength": 0.4, "ao_strength": 0.4, "parallax_depth": 0.004}],
 		"bridge": ["concrete", {"tex_scale": 0.45, "use_vertex_color": true, "normal_strength": 0.9, "parallax_depth": 0.018}],
 		"subway": ["concrete", {"tex_scale": 0.45, "use_vertex_color": true, "normal_strength": 0.9, "parallax_depth": 0.018}],
-		"sc_building": ["wall", {"roof": true, "tex_scale": 0.34, "roof_scale": 0.5, "use_vertex_color": true, "normal_strength": 0.9, "rough_scale": 1.0, "ao_strength": 0.9, "puddle_amount": 0.0, "parallax_depth": 0.018}],
+		"sc_building": ["wall", {"roof": true, "wall_sets": true, "tex_scale": 0.8333, "tex_scale_b": 0.5556, "tex_scale_c": 0.5263,
+			"roof_scale": 0.4167, "roof_scale_b": 0.3333, "use_vertex_color": true, "normal_strength": 0.9, "rough_scale": 1.0,
+			"ao_strength": 0.8, "puddle_amount": 0.0, "parallax_depth": 0.004}],
 		"sc_signal": ["steel", {"tex_scale": 1.0, "use_vertex_color": true, "metallic": 0.55, "rough_scale": 0.9, "rough_min": 0.25, "normal_strength": 0.5, "ao_strength": 0.5, "specular": 0.5, "parallax_depth": 0.006, "emissive_lights": 2.4}],
-		"sc_barrier": ["wall", {"tex_scale": 0.5, "use_vertex_color": true, "normal_strength": 0.9, "parallax_depth": 0.012, "emissive_lights": 1.4}],
-		"sc_road": ["asphalt", {"tex_scale": 0.55, "use_vertex_color": true, "puddle_amount": 0.85, "normal_strength": 0.9, "specular": 0.32}],
+		"sc_barrier": ["wall_b", {"tex_scale": 0.5556, "use_vertex_color": true, "normal_strength": 0.9, "parallax_depth": 0.004, "emissive_lights": 1.4}],
+		"sc_road": ["asphalt", {"tex_scale": 0.5, "use_vertex_color": true, "puddle_amount": 0.75, "normal_strength": 0.9, "specular": 0.32, "parallax_depth": 0.004}],
 		"sc_structure": ["concrete", {"tex_scale": 0.4, "use_vertex_color": true, "normal_strength": 0.9}],
 	}
 	for key in surf_defs.keys():
@@ -504,8 +548,8 @@ static func state(hour: float, weather = null) -> Dictionary:
 	var fog_col: Color = hor.lerp(zen, 0.30)
 	var morning: float = exp(-pow((hour - 7.0) / 1.6, 2.0)) + 0.55 * exp(-pow((hour - 19.0) / 1.8, 2.0))
 	var fog_density: float = 0.00004 + 0.00008 * morning + 0.00004 * (1.0 - day)
-	var ambient_col: Color = (hor.lerp(zen, 0.25) as Color).lerp(Color(0.60, 0.64, 0.70), 0.35)
-	var ambient_energy: float = lerpf(0.085, 0.55, day)
+	var ambient_col: Color = (hor.lerp(zen, 0.25) as Color).lerp(Color(0.60, 0.64, 0.70), 0.50)
+	var ambient_energy: float = lerpf(0.085, 0.74, day)
 	var fill_energy: float = lerpf(0.018, 0.14, day)
 	var exposure: float = lerpf(1.55, 0.82, day)
 	var cloud_cover := 0.40

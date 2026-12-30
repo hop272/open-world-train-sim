@@ -108,56 +108,65 @@ Col roof_colour_of(double h_roof, double r) {
 // Window: dark reveal, frame, glass. `pa` bottom corner of the wall at local
 // ground, dir along the wall, out outward normal.
 void add_window(Mesh& m, Vec3 pa, Vec3 dir, Vec3 out, double t0, double t1, double y0, double y1, bool sill,
-                double glass_k) {
+                double glass_k, bool flip) {
   auto at = [&](double t, double y, double push) { return pa + dir * t + Vec3{0, y, 0} + out * push; };
-  const Col frame_c{0.86f, 0.86f, 0.83f};
+  // Keep the winding that makes each quad visible from outside, but light it
+  // with the wall's outward normal (negate the winding normal on walls whose
+  // edge direction and outward normal have the other handedness), so frames
+  // and reveals are shaded like the wall they sit on.
+  auto q = [&](Vec3 a, Vec3 b, Vec3 c, Vec3 d, Col cc) {
+    Vec3 n = face_normal(a, b, c);
+    if (flip) n = Vec3{-n.x, -n.y, -n.z};
+    quad_na(m, a, b, c, d, cc, 1.0f, n);
+  };
+  const Col frame_c{0.64f, 0.62f, 0.58f};
   const Col reveal_c{0.56f, 0.56f, 0.53f};
   const double fw = 0.085;   // frame face width
   const double pf = 0.105;   // frame front, proud of the wall
   const double pg = 0.040;   // glass pane, inset behind the frame face
   // Glass: dark by day, a little sky sheen on some panes.
-  Col glass{0.10f, 0.14f, 0.18f};
+  Col glass{0.075f, 0.10f, 0.135f};
   glass = mul(glass, glass_k);
-  quad2(m, at(t0, y0, pg), at(t1, y0, pg), at(t1, y1, pg), at(t0, y1, pg), glass);
+  q(at(t0, y0, pg), at(t1, y0, pg), at(t1, y1, pg), at(t0, y1, pg), glass);
   // Recessed reveals from the frame front down to the glass.
-  quad2(m, at(t0, y0, pf), at(t0, y1, pf), at(t0, y1, pg), at(t0, y0, pg), reveal_c);
-  quad2(m, at(t1, y0, pf), at(t1, y1, pf), at(t1, y1, pg), at(t1, y0, pg), mul(reveal_c, 0.76));
-  quad2(m, at(t0, y1, pf), at(t1, y1, pf), at(t1, y1, pg), at(t0, y1, pg), mul(reveal_c, 0.62));
-  quad2(m, at(t0, y0, pf), at(t1, y0, pf), at(t1, y0, pg), at(t0, y0, pg), mul(reveal_c, 0.90));
+  q(at(t0, y0, pf), at(t0, y1, pf), at(t0, y1, pg), at(t0, y0, pg), reveal_c);
+  q(at(t1, y0, pf), at(t1, y1, pf), at(t1, y1, pg), at(t1, y0, pg), mul(reveal_c, 0.76));
+  q(at(t0, y1, pf), at(t1, y1, pf), at(t1, y1, pg), at(t0, y1, pg), mul(reveal_c, 0.62));
+  q(at(t0, y0, pf), at(t1, y0, pf), at(t1, y0, pg), at(t0, y0, pg), mul(reveal_c, 0.90));
   // Frame border: front faces (top, bottom, left, right).
   auto bar = [&](double a0, double a1, double b0, double b1) {
-    quad2(m, at(a0, b0, pf), at(a1, b0, pf), at(a1, b1, pf), at(a0, b1, pf), frame_c);
+    q(at(a0, b0, pf), at(a1, b0, pf), at(a1, b1, pf), at(a0, b1, pf), frame_c);
   };
   bar(t0 - fw, t1 + fw, y1, y1 + fw);
   bar(t0 - fw, t1 + fw, y0 - fw, y0);
   bar(t0 - fw, t0, y0, y1);
   bar(t1, t1 + fw, y0, y1);
   // Outer sides of the frame back to the wall, so the surround has depth.
-  quad2(m, at(t0 - fw, y1 + fw, pf), at(t1 + fw, y1 + fw, pf), at(t1 + fw, y1 + fw, 0.02), at(t0 - fw, y1 + fw, 0.02), mul(frame_c, 0.92));
-  quad2(m, at(t0 - fw, y0 - fw, pf), at(t1 + fw, y0 - fw, pf), at(t1 + fw, y0 - fw, 0.02), at(t0 - fw, y0 - fw, 0.02), mul(frame_c, 0.72));
-  quad2(m, at(t0 - fw, y0 - fw, pf), at(t0 - fw, y1 + fw, pf), at(t0 - fw, y1 + fw, 0.02), at(t0 - fw, y0 - fw, 0.02), mul(frame_c, 0.86));
-  quad2(m, at(t1 + fw, y0 - fw, pf), at(t1 + fw, y1 + fw, pf), at(t1 + fw, y1 + fw, 0.02), at(t1 + fw, y0 - fw, 0.02), mul(frame_c, 0.80));
+  q(at(t0 - fw, y1 + fw, pf), at(t1 + fw, y1 + fw, pf), at(t1 + fw, y1 + fw, 0.02), at(t0 - fw, y1 + fw, 0.02), mul(frame_c, 0.92));
+  q(at(t0 - fw, y0 - fw, pf), at(t1 + fw, y0 - fw, pf), at(t1 + fw, y0 - fw, 0.02), at(t0 - fw, y0 - fw, 0.02), mul(frame_c, 0.72));
+  q(at(t0 - fw, y0 - fw, pf), at(t0 - fw, y1 + fw, pf), at(t0 - fw, y1 + fw, 0.02), at(t0 - fw, y0 - fw, 0.02), mul(frame_c, 0.86));
+  q(at(t1 + fw, y0 - fw, pf), at(t1 + fw, y1 + fw, pf), at(t1 + fw, y1 + fw, 0.02), at(t1 + fw, y0 - fw, 0.02), mul(frame_c, 0.80));
   // Glazing bars: a vertical mullion and a transom, standing in front of the pane.
   if (t1 - t0 > 0.52 && y1 - y0 > 0.60) {
     double tm = 0.5 * (t0 + t1);
     double mw = 0.030;
     double pm = 0.078;
-    quad2(m, at(tm - mw, y0, pm), at(tm + mw, y0, pm), at(tm + mw, y1, pm), at(tm - mw, y1, pm), frame_c);
-    quad2(m, at(tm - mw, y0, pm), at(tm - mw, y1, pm), at(tm - mw, y1, pg), at(tm - mw, y0, pg), mul(frame_c, 0.74));
-    quad2(m, at(tm + mw, y0, pm), at(tm + mw, y1, pm), at(tm + mw, y1, pg), at(tm + mw, y0, pg), mul(frame_c, 0.66));
+    q(at(tm - mw, y0, pm), at(tm + mw, y0, pm), at(tm + mw, y1, pm), at(tm - mw, y1, pm), frame_c);
+    q(at(tm - mw, y0, pm), at(tm - mw, y1, pm), at(tm - mw, y1, pg), at(tm - mw, y0, pg), mul(frame_c, 0.74));
+    q(at(tm + mw, y0, pm), at(tm + mw, y1, pm), at(tm + mw, y1, pg), at(tm + mw, y0, pg), mul(frame_c, 0.66));
     double yt = y0 + (y1 - y0) * 0.58;
-    quad2(m, at(t0, yt - 0.026, pm - 0.004), at(t1, yt - 0.026, pm - 0.004), at(t1, yt + 0.026, pm - 0.004), at(t0, yt + 0.026, pm - 0.004), frame_c);
-    quad2(m, at(t0, yt + 0.026, pm - 0.004), at(t1, yt + 0.026, pm - 0.004), at(t1, yt + 0.026, pg), at(t0, yt + 0.026, pg), mul(frame_c, 0.68));
+    q(at(t0, yt - 0.026, pm - 0.004), at(t1, yt - 0.026, pm - 0.004), at(t1, yt + 0.026, pm - 0.004), at(t0, yt + 0.026, pm - 0.004), frame_c);
+    q(at(t0, yt + 0.026, pm - 0.004), at(t1, yt + 0.026, pm - 0.004), at(t1, yt + 0.026, pg), at(t0, yt + 0.026, pg), mul(frame_c, 0.68));
   }
   if (sill) {
     // Stone sill: sloping top, front edge and underside, projecting from the wall.
     double ys = y0 - fw - 0.075;
     double ps = 0.16;
     Col sc{0.74f, 0.72f, 0.68f};
-    quad2(m, at(t0 - 0.16, ys + 0.055, 0.02), at(t1 + 0.16, ys + 0.055, 0.02), at(t1 + 0.16, ys, ys * 0.0 + ps), at(t0 - 0.16, ys, ps), mul(sc, 0.86));
-    quad2(m, at(t0 - 0.16, ys, ps), at(t1 + 0.16, ys, ps), at(t1 + 0.16, ys, 0.02), at(t0 - 0.16, ys, 0.02), mul(sc, 0.70));
-    quad2(m, at(t0 - 0.16, ys, 0.02), at(t0 - 0.16, ys + 0.055, 0.02), at(t0 - 0.16, ys + 0.055, ps), at(t0 - 0.16, ys, ps), mul(sc, 0.78));
-    quad2(m, at(t1 + 0.16, ys, 0.02), at(t1 + 0.16, ys + 0.055, 0.02), at(t1 + 0.16, ys + 0.055, ps), at(t1 + 0.16, ys, ps), mul(sc, 0.72));
+    q(at(t0 - 0.16, ys + 0.055, 0.02), at(t1 + 0.16, ys + 0.055, 0.02), at(t1 + 0.16, ys, ys * 0.0 + ps), at(t0 - 0.16, ys, ps), mul(sc, 0.86));
+    q(at(t0 - 0.16, ys, ps), at(t1 + 0.16, ys, ps), at(t1 + 0.16, ys, 0.02), at(t0 - 0.16, ys, 0.02), mul(sc, 0.70));
+    q(at(t0 - 0.16, ys, 0.02), at(t0 - 0.16, ys + 0.055, 0.02), at(t0 - 0.16, ys + 0.055, ps), at(t0 - 0.16, ys, ps), mul(sc, 0.78));
+    q(at(t1 + 0.16, ys, 0.02), at(t1 + 0.16, ys + 0.055, 0.02), at(t1 + 0.16, ys + 0.055, ps), at(t1 + 0.16, ys, ps), mul(sc, 0.72));
   }
 }
 
@@ -332,29 +341,42 @@ void build_buildings(Ctx& c) {
 
     // --- colours
     double h_wall = hash01((long long)std::floor(cen.x * 3.1), (long long)std::floor(cen.y * 1.7), 91);
-    Col wall_tint = wall_colour_of(kind, h_wall, false);
-    // Town palette: sandstone, red brick, grey render, white harl and dark stone
-    // mixed into the kind colour so a street of buildings reads as varied at
-    // distance instead of one grey mass.
+    // Wall finish class in the vertex alpha: 0 red brick, 0.5 stone, 1 render.
+    // The tint multiplies the photo texture (albedo), so it stays near white and
+    // only shifts the hue/tone: cream sandstone, red-brown stone, red brick,
+    // grey render, white harl or dark stone, picked from a fixed seed.
+    float wall_class = 0.5f;
+    Col wall_tint{0.94f, 0.91f, 0.84f};
     {
       double hp = hash01((long long)std::floor(cen.x * 2.3), (long long)std::floor(cen.y * 3.7), 97);
-      Col pal{0.78f, 0.70f, 0.55f};
-      if (hp < 0.15) pal = Col{0.83f, 0.77f, 0.64f};        // cream sandstone
-      else if (hp < 0.29) pal = Col{0.71f, 0.53f, 0.39f};   // red-brown stone
-      else if (hp < 0.43) pal = Col{0.60f, 0.28f, 0.21f};   // red brick
-      else if (hp < 0.57) pal = Col{0.61f, 0.63f, 0.66f};   // grey render
-      else if (hp < 0.71) pal = Col{0.86f, 0.84f, 0.78f};   // white harl
-      else if (hp < 0.85) pal = Col{0.50f, 0.46f, 0.40f};   // dark stone
-      double wt = in_set(kind, {"industrial", "warehouse", "factory", "hangar", "commercial", "retail", "office", "supermarket"}) ? 0.42 : 0.58;
-      wall_tint = mul(Col{wall_tint.r * (float)(1.0 - wt) + pal.r * (float)wt, wall_tint.g * (float)(1.0 - wt) + pal.g * (float)wt, wall_tint.b * (float)(1.0 - wt) + pal.b * (float)wt}, 0.92 + 0.16 * h_wall);
+      if (hp < 0.15) { wall_tint = Col{0.98f, 0.95f, 0.86f}; wall_class = 0.5f; }        // cream sandstone
+      else if (hp < 0.29) { wall_tint = Col{0.95f, 0.79f, 0.66f}; wall_class = 0.5f; }  // red-brown stone
+      else if (hp < 0.45) { wall_tint = Col{1.00f, 0.93f, 0.89f}; wall_class = 0.0f; }  // red brick
+      else if (hp < 0.60) { wall_tint = Col{0.86f, 0.89f, 0.93f}; wall_class = 1.0f; }  // grey render
+      else if (hp < 0.74) { wall_tint = Col{1.00f, 0.99f, 0.96f}; wall_class = 1.0f; }  // white harl
+      else if (hp < 0.88) { wall_tint = Col{0.60f, 0.58f, 0.55f}; wall_class = 0.5f; }  // dark stone
+      else { wall_tint = Col{0.90f, 0.82f, 0.70f}; wall_class = 0.5f; }                 // honey sandstone
+      if (in_set(kind, {"industrial", "warehouse", "factory", "hangar"})) {
+        wall_tint = Col{0.80f, 0.84f, 0.88f}; wall_class = 1.0f;   // grey cladding / render
+      } else if (in_set(kind, {"commercial", "retail", "office", "supermarket", "school", "university", "college", "hospital"})) {
+        wall_tint = Col{0.86f, 0.82f, 0.74f}; wall_class = hp < 0.5 ? 1.0f : 0.5f;
+      }
+      double tv = 0.88 + 0.20 * h_wall;   // per-building tone
+      wall_tint = Col{(float)clampd(wall_tint.r * tv, 0.0, 1.0), (float)clampd(wall_tint.g * tv, 0.0, 1.0), (float)clampd(wall_tint.b * tv, 0.0, 1.0)};
     }
     double h_roof = hash01((long long)std::floor(cen.x * 5.3), (long long)std::floor(cen.y * 2.9), 92);
-    Col roof_tint = (!pitched || irregular) ? mul(Col{0.42f, 0.42f, 0.40f}, 0.92 + 0.16 * h_roof) : roof_colour_of(h_roof, h_roof);
-    Col flat_roof_c = mul(Col{0.42f, 0.42f, 0.40f}, 0.92 + 0.16 * h_roof);
+    // Roof finish class: 0 slate, 1 clay tile (picked from the same seed as the tone).
+    float roof_class = (pitched && !irregular && h_roof >= 0.66) ? 1.0f : 0.0f;
+    Col roof_tint = (!pitched || irregular) ? mul(Col{0.62f, 0.62f, 0.62f}, 0.86 + 0.24 * h_roof) : roof_colour_of(h_roof, h_roof);
+    // Photo textures carry the roof colour; the tint stays close to white.
+    if (pitched && !irregular)
+      roof_tint = h_roof < 0.66 ? Col{0.86f, 0.90f, 1.00f} : Col{1.00f, 0.90f, 0.82f};
+    Col flat_roof_c = mul(Col{0.72f, 0.72f, 0.70f}, 0.86 + 0.24 * h_roof);
 
     // --- walls with damp foot, windows and doors.
     const int n = (int)poly.size();
     const double plinth_h = 0.55;
+    auto qt = [&](Vec3 a, Vec3 b, Vec3 c, Vec3 d, Col cc) { quad2a(m, a, b, c, d, cc, 1.0f); };
     for (int i = 0; i < n; ++i) {
       V2 a = poly[i], e = poly[(i + 1) % n];
       V2 ed = e - a;
@@ -363,6 +385,7 @@ void build_buildings(Ctx& c) {
       V2 dir = ed / L;
       double sgn = wind > 0 ? -1.0 : 1.0;  // outward normal (left of a CCW edge points inward)
       V2 out = perp_left(dir) * sgn;
+      bool wflip = (-dir.y * out.x + dir.x * out.y) < 0.0;  // (dir x up) . out < 0 (V2: y is world z)
       Vec3 A = W(a, base_y), B = W(e, base_y), C2 = W(e, eaves), D = W(a, eaves);
       Vec3 nrm = Wdir(out);
       double ga = c.ground(a);
@@ -383,10 +406,10 @@ void build_buildings(Ctx& c) {
       };
       // Upper band
       {
-        std::uint32_t i0 = m.add_vertex(Fa, nrm, upper.r, upper.g, upper.b);
-        std::uint32_t i1 = m.add_vertex(D, nrm, wall_tint.r, wall_tint.g, wall_tint.b);
-        std::uint32_t i2 = m.add_vertex(C2, nrm, wall_tint.r, wall_tint.g, wall_tint.b);
-        std::uint32_t i3 = m.add_vertex(Fb, nrm, upper.r, upper.g, upper.b);
+        std::uint32_t i0 = m.add_vertex(Fa, nrm, upper.r, upper.g, upper.b, wall_class);
+        std::uint32_t i1 = m.add_vertex(D, nrm, wall_tint.r, wall_tint.g, wall_tint.b, wall_class);
+        std::uint32_t i2 = m.add_vertex(C2, nrm, wall_tint.r, wall_tint.g, wall_tint.b, wall_class);
+        std::uint32_t i3 = m.add_vertex(Fb, nrm, upper.r, upper.g, upper.b, wall_class);
         if (facing_out(Fa, D, C2)) {
           m.add_tri(i0, i1, i2);
           m.add_tri(i0, i2, i3);
@@ -397,10 +420,10 @@ void build_buildings(Ctx& c) {
       }
       // Foot band
       {
-        std::uint32_t i0 = m.add_vertex(La, nrm, foot.r, foot.g, foot.b);
-        std::uint32_t i1 = m.add_vertex(Fa, nrm, foot.r, foot.g, foot.b);
-        std::uint32_t i2 = m.add_vertex(Fb, nrm, foot.r, foot.g, foot.b);
-        std::uint32_t i3 = m.add_vertex(Lb, nrm, foot.r, foot.g, foot.b);
+        std::uint32_t i0 = m.add_vertex(La, nrm, foot.r, foot.g, foot.b, wall_class);
+        std::uint32_t i1 = m.add_vertex(Fa, nrm, foot.r, foot.g, foot.b, wall_class);
+        std::uint32_t i2 = m.add_vertex(Fb, nrm, foot.r, foot.g, foot.b, wall_class);
+        std::uint32_t i3 = m.add_vertex(Lb, nrm, foot.r, foot.g, foot.b, wall_class);
         if (facing_out(La, Fa, Fb)) {
           m.add_tri(i0, i1, i2);
           m.add_tri(i0, i2, i3);
@@ -422,7 +445,7 @@ void build_buildings(Ctx& c) {
           Vec3 q1 = W(a + dir * t0, eaves) + nrm * 0.004;
           Vec3 q2 = W(a + dir * t1, eaves) + nrm * 0.004;
           Vec3 q3 = W(a + dir * t1, y0) + nrm * 0.004;
-          quad2(m, q0, q1, q2, q3, ac);
+          quad_na(m, q0, q1, q2, q3, ac, wall_class, nrm);
         }
       }
 
@@ -448,15 +471,20 @@ void build_buildings(Ctx& c) {
             // Recessed front door with frame, lintel and step.
             double t_door = L * 0.5, d0 = t_door - 0.5, d1 = t_door + 0.5;
             auto at = [&](double t, double y, double push) { return pa + dir3 * t + Vec3{0, y, 0} + out3 * push; };
-            quad2(m, at(d0 - 0.22, -0.05, 0.012), at(d1 + 0.22, -0.05, 0.012), at(d1 + 0.22, 2.38, 0.012), at(d0 - 0.22, 2.38, 0.012),
+            auto qt = [&](Vec3 a, Vec3 b, Vec3 c, Vec3 d, Col cc) {
+              Vec3 n = face_normal(a, b, c);
+              if (wflip) n = Vec3{-n.x, -n.y, -n.z};
+              quad_na(m, a, b, c, d, cc, 1.0f, n);
+            };
+            qt(at(d0 - 0.22, -0.05, 0.012), at(d1 + 0.22, -0.05, 0.012), at(d1 + 0.22, 2.38, 0.012), at(d0 - 0.22, 2.38, 0.012),
                   Col{0.22f, 0.22f, 0.24f});
-            quad2(m, at(d0 - 0.26, 2.38, 0.06), at(d1 + 0.26, 2.38, 0.06), at(d1 + 0.26, 2.52, 0.06), at(d0 - 0.26, 2.52, 0.06),
+            qt(at(d0 - 0.26, 2.38, 0.06), at(d1 + 0.26, 2.38, 0.06), at(d1 + 0.26, 2.52, 0.06), at(d0 - 0.26, 2.52, 0.06),
                   Col{0.72f, 0.70f, 0.66f});
-            quad2(m, at(d0 - 0.09, 0.0, 0.030), at(d1 + 0.09, 0.0, 0.030), at(d1 + 0.09, 2.29, 0.030), at(d0 - 0.09, 2.29, 0.030),
+            qt(at(d0 - 0.09, 0.0, 0.030), at(d1 + 0.09, 0.0, 0.030), at(d1 + 0.09, 2.29, 0.030), at(d0 - 0.09, 2.29, 0.030),
                   Col{0.86f, 0.86f, 0.84f});
             Col door = hash01(seed, 7, 5) > 0.6 ? Col{0.16f, 0.27f, 0.20f} : Col{0.20f, 0.20f, 0.24f};
-            quad2(m, at(d0, 0.0, 0.042), at(d1, 0.0, 0.042), at(d1, 2.2, 0.042), at(d0, 2.2, 0.042), door);
-            quad2(m, at(d0 - 0.24, -0.02, 0.30), at(d1 + 0.24, -0.02, 0.30), at(d1 + 0.24, 0.06, 0.30), at(d0 - 0.24, 0.06, 0.30),
+            qt(at(d0, 0.0, 0.042), at(d1, 0.0, 0.042), at(d1, 2.2, 0.042), at(d0, 2.2, 0.042), door);
+            qt(at(d0 - 0.24, -0.02, 0.30), at(d1 + 0.24, -0.02, 0.30), at(d1 + 0.24, 0.06, 0.30), at(d0 - 0.24, 0.06, 0.30),
                   Col{0.62f, 0.61f, 0.58f});
           }
           if (storey == 0 && shopfront) {
@@ -464,7 +492,7 @@ void build_buildings(Ctx& c) {
             double shop_top = clampd(std::min(2.55, storey_h - 0.38), 1.9, 3.0);
             if (t1 - t0 > 1.4 && L > 3.0 && shop_top > 1.4) {
               double gk = 0.8 + 0.5 * hash01(seed, 61, i);
-              add_window(m, pa, dir3, out3, t0, t1, 0.75, shop_top, false, gk);
+              add_window(m, pa, dir3, out3, t0, t1, 0.75, shop_top, false, gk, wflip);
             }
           }
           for (int bay = 0; bay < bays; ++bay) {
@@ -491,7 +519,7 @@ void build_buildings(Ctx& c) {
             if (y0 + hgt > wall_rise - 0.15) continue;
             double gk = 0.75 + 0.75 * hash01(seed, 43 + storey, (long long)bay);
             if (hash01(seed, 57 + storey, (long long)bay) > 0.86) gk = 2.3;  // sky sheen
-            add_window(m, pa, dir3, out3, tc - w * 0.5, tc + w * 0.5, y0, y0 + hgt, sill > 0.5, gk);
+            add_window(m, pa, dir3, out3, tc - w * 0.5, tc + w * 0.5, y0, y0 + hgt, sill > 0.5, gk, wflip);
           }
         }
       }
@@ -509,7 +537,13 @@ void build_buildings(Ctx& c) {
     const double thick = 0.16;
 
     if (flat || roof_rise <= 0.0) {
-      add_flat_poly(m, poly, {}, eaves, flat_roof_c);
+      // Flat roof: felt/gravel top (slate class, grey tint).
+      {
+        std::vector<V2> flat_pts;
+        std::vector<Tri> tris = triangulate(poly, {}, &flat_pts);
+        for (const Tri& t : tris) tri_a(m, W(flat_pts[t.a], eaves), W(flat_pts[t.b], eaves), W(flat_pts[t.c], eaves), flat_roof_c, 0.0f);
+      }
+      auto qw = [&](Vec3 a, Vec3 b, Vec3 c, Vec3 d, Col cc) { quad2a(m, a, b, c, d, cc, wall_class); };
       // Parapet lip around the outline.
       for (int i = 0; i < n; ++i) {
         V2 a = poly[i], e = poly[(i + 1) % n];
@@ -524,9 +558,9 @@ void build_buildings(Ctx& c) {
         Vec3 i0 = W(a + in * pt, eaves + ph), i1 = W(e + in * pt, eaves + ph);
         Vec3 k0 = W(a + in * pt, eaves), k1 = W(e + in * pt, eaves);
         Col pc = mul(wall_tint, 1.06);
-        quad2(m, o0, o1, t1, t0, pc);
-        quad2(m, t0, t1, i1, i0, mul(pc, 0.92));
-        quad2(m, k0, k1, i1, i0, mul(pc, 0.8));
+        qw(o0, o1, t1, t0, pc);
+        qw(t0, t1, i1, i0, mul(pc, 0.92));
+        qw(k0, k1, i1, i0, mul(pc, 0.8));
       }
       // Cornice band under the parapet: a projecting string course that reads
       // as a real wall top from the far side of town.
@@ -543,9 +577,9 @@ void build_buildings(Ctx& c) {
         Col cor = mul(wall_tint, 1.10);
         Vec3 c0 = W(a, eaves - ch) + nrm * cp, c1 = W(e, eaves - ch) + nrm * cp;
         Vec3 c2 = W(e, eaves) + nrm * cp, c3 = W(a, eaves) + nrm * cp;
-        quad2(m, c0, c1, c2, c3, cor);
-        quad2(m, c3, c2, W(e, eaves), W(a, eaves), mul(cor, 1.04));
-        quad2(m, c0, c1, W(e, eaves - ch), W(a, eaves - ch), mul(cor, 0.72));
+        qw(c0, c1, c2, c3, cor);
+        qw(c3, c2, W(e, eaves), W(a, eaves), mul(cor, 1.04));
+        qw(c0, c1, W(e, eaves - ch), W(a, eaves - ch), mul(cor, 0.72));
       }
       // Chimney stacks and roof plant on the flat roof.
       if (bb.hu > 1.8 && bb.hv > 1.8) {
@@ -584,22 +618,28 @@ void build_buildings(Ctx& c) {
     if (shape == "gambrel" || shape == "mansard") shape = "gabled";
     if (shape != "hipped" && shape != "pyramidal" && shape != "half-hipped" && shape != "skillion") shape = "gabled";
     Col roof_c = roof_tint;
-    Col gable_c = mul(wall_tint, 0.88);
+    Col gable_c = mul(wall_tint, 0.92);
+    auto qr = [&](Vec3 a, Vec3 b, Vec3 c, Vec3 d, Col cc) { quad2a(m, a, b, c, d, cc, roof_class); };
+    auto qg = [&](Vec3 a, Vec3 b, Vec3 c, Col cc) { quad2a(m, a, b, c, c, cc, wall_class); quad2a(m, c, b, a, a, cc, wall_class); };
+    auto qgd = [&](Vec3 a, Vec3 b, Vec3 c, Vec3 d, Col cc) { quad2a(m, a, b, c, d, cc, wall_class); quad2a(m, d, c, b, a, cc, wall_class); };
 
     Vec3 v0 = rp(-eu, -ev, y_e), v1 = rp(eu, -ev, y_e), v2 = rp(eu, ev, y_e), v3 = rp(-eu, ev, y_e);
     auto down = [&](Vec3 p) { return p - Vec3{0, thick, 0}; };
+    // Both faces of each roof plane are emitted (top with the roof finish, underside
+    // with the same finish darkened), so the overhang never shows sky from below.
     auto top_quad = [&](Vec3 a, Vec3 b, Vec3 c2, Vec3 d) {
-      quad2(m, a, b, c2, d, roof_c);
-      quad2(m, down(a), down(b), down(c2), down(d), mul(roof_c, 0.72));
+      qr(a, b, c2, d, roof_c);
+      qr(down(d), down(c2), down(b), down(a), mul(roof_c, 0.62));
     };
     auto top_tri = [&](Vec3 a, Vec3 b, Vec3 c2) {
-      quad2(m, a, b, c2, c2, roof_c);
-      quad2(m, down(a), down(b), down(c2), down(c2), mul(roof_c, 0.72));
+      qr(a, b, c2, c2, roof_c);
+      qr(down(c2), down(b), down(a), down(a), mul(roof_c, 0.62));
     };
     auto fascia = [&](Vec3 a, Vec3 b, Col cc) {
-      quad2(m, a, b, down(b), down(a), cc);
+      quad2a(m, a, b, down(b), down(a), cc, roof_class);
+      quad2a(m, down(a), down(b), b, a, cc, roof_class);
     };
-    Col eave_c = mul(roof_c, 0.86);
+    Col eave_c = mul(roof_c, 0.70);
 
     double ridge_half = 0.0;
     if (shape == "skillion") {
@@ -608,11 +648,9 @@ void build_buildings(Ctx& c) {
       top_quad(w0, w1, w2, w3);
       fascia(w0, w1, eave_c);
       fascia(w3, w2, eave_c);
-      // gable end walls
-      quad2(m, rp(-bb.hu, -bb.hv, eaves), rp(-bb.hu, bb.hv, eaves + roof_rise), rp(-bb.hu, 0, eaves + roof_rise * 0.5),
-            rp(-bb.hu, 0, eaves + roof_rise * 0.5), gable_c);
-      quad2(m, rp(bb.hu, bb.hv, eaves + roof_rise), rp(bb.hu, -bb.hv, eaves), rp(bb.hu, 0, eaves + roof_rise * 0.5),
-            rp(bb.hu, 0, eaves + roof_rise * 0.5), gable_c);
+      // gable end walls (both faces)
+      qg(rp(-bb.hu, -bb.hv, eaves), rp(-bb.hu, bb.hv, eaves + roof_rise), rp(-bb.hu, 0, eaves + roof_rise * 0.5), gable_c);
+      qg(rp(bb.hu, bb.hv, eaves + roof_rise), rp(bb.hu, -bb.hv, eaves), rp(bb.hu, 0, eaves + roof_rise * 0.5), gable_c);
     } else if (shape == "hipped" || shape == "pyramidal" || shape == "half-hipped") {
       double hip_frac = shape == "half-hipped" ? 0.30 : 1.0;
       double rl = eu - ev * hip_frac;
@@ -640,10 +678,10 @@ void build_buildings(Ctx& c) {
         fascia(v3, v0, eave_c);
         if (shape == "half-hipped") {
           // Small clipped gables above the hips.
-          quad2(m, rp(-bb.hu, -bb.hv, eaves), rp(-bb.hu, 0, eaves + roof_rise * hip_frac), rp(-bb.hu, 0, y_r - 0.2),
-                rp(-bb.hu, -bb.hv, eaves), gable_c);
-          quad2(m, rp(bb.hu, bb.hv, eaves), rp(bb.hu, 0, eaves + roof_rise * hip_frac), rp(bb.hu, 0, y_r - 0.2),
-                rp(bb.hu, bb.hv, eaves), gable_c);
+          qgd(rp(-bb.hu, -bb.hv, eaves), rp(-bb.hu, 0, eaves + roof_rise * hip_frac), rp(-bb.hu, 0, y_r - 0.2),
+              rp(-bb.hu, -bb.hv, eaves), gable_c);
+          qgd(rp(bb.hu, bb.hv, eaves), rp(bb.hu, 0, eaves + roof_rise * hip_frac), rp(bb.hu, 0, y_r - 0.2),
+              rp(bb.hu, bb.hv, eaves), gable_c);
         }
         ridge_half = rl;
       }
@@ -654,11 +692,11 @@ void build_buildings(Ctx& c) {
       top_quad(v2, v3, R0, R1);
       fascia(v0, v1, eave_c);
       fascia(v2, v3, eave_c);
-      // Gable end walls (at the wall plane, not the overhang).
+      // Gable end walls (at the wall plane, not the overhang), both faces.
       Vec3 g0 = rp(-bb.hu, -bb.hv, eaves), g1 = rp(-bb.hu, bb.hv, eaves), g2 = rp(-bb.hu, 0, eaves + roof_rise);
-      quad2(m, g0, g1, g2, g2, gable_c);
+      qg(g0, g1, g2, gable_c);
       Vec3 h0 = rp(bb.hu, -bb.hv, eaves), h1 = rp(bb.hu, bb.hv, eaves), h2 = rp(bb.hu, 0, eaves + roof_rise);
-      quad2(m, h0, h1, h2, h2, gable_c);
+      qg(h0, h1, h2, gable_c);
       ridge_half = eu;
     }
 
