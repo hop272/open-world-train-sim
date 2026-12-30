@@ -91,7 +91,7 @@ struct WorldStats {
     double dem_min = 0, dem_max = 0, rails_min = 0, rails_max = 0;
     double cut_max = 0, fill_max = 0;
     int land_areas = 0, water_areas = 0, water_beds = 0, building_pads = 0, road_beds = 0;
-    double dem_filter_rings = 3;
+    double dem_smooth_passes = 3;  // opening-min, opening-max, Gaussian roll
     double ground_slope_max = 0;   // steepest emitted ground triangle (rise / run)
     double ground_slope_s = 0, ground_slope_t = 0;
     int ground_quads_skipped = 0;  // folded quads skipped inside curves

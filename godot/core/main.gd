@@ -2954,7 +2954,7 @@ func _water_view_point(mi: MeshInstance3D, centre: Vector3) -> Dictionary:
 
 
 # Ground proof run (OW_GROUND_SHOTS=<dir>): height-rule tests and scenery
-# frames at Stirling and Tuebingen. Checks the three-ring DEM filter count,
+# frames at Stirling and Tuebingen. Checks the DEM smoothing pass count,
 # land-cover layer weights, water sitting inside its carved bed, building pads,
 # the 2.5 % side slope and rail vertical profile, plus quick drive/save checks.
 func _scan_nodes(prefix: String) -> Array:
@@ -3436,12 +3436,12 @@ func _run_ground_proof(dir: String) -> void:
 		await _frames(2)
 		var st: Dictionary = world.stats()
 		var sinf: Dictionary = world.scenery_info()
-		print("[ground] %s stats land_areas=%d water_areas=%d water_beds=%d pads=%d roads=%d dem_rings=%.0f cut=%.1f fill=%.1f" % [
+		print("[ground] %s stats land_areas=%d water_areas=%d water_beds=%d pads=%d roads=%d dem_passes=%.0f cut=%.1f fill=%.1f" % [
 			tag, int(st.get("land_areas", 0)), int(st.get("water_areas", 0)), int(st.get("water_beds", 0)),
-			int(st.get("building_pads", 0)), int(st.get("road_beds", 0)), float(st.get("dem_filter_rings", 0.0)),
+			int(st.get("building_pads", 0)), int(st.get("road_beds", 0)), float(st.get("dem_smooth_passes", 0.0)),
 			float(st.get("cut_max", 0.0)), float(st.get("fill_max", 0.0))])
-		if int(st.get("land_areas", 0)) <= 0 or int(st.get("water_beds", 0)) <= 0 or int(st.get("building_pads", 0)) <= 0 or int(st.get("road_beds", 0)) <= 0 or absf(float(st.get("dem_filter_rings", 0.0)) - 3.0) > 0.01:
-			print("[ground] FAIL: feature counts or filter rings wrong")
+		if int(st.get("land_areas", 0)) <= 0 or int(st.get("water_beds", 0)) <= 0 or int(st.get("building_pads", 0)) <= 0 or int(st.get("road_beds", 0)) <= 0 or absf(float(st.get("dem_smooth_passes", 0.0)) - 3.0) > 0.01:
+			print("[ground] FAIL: feature counts or DEM smoothing passes wrong")
 			failed = true
 		session.rig.visible = false
 		session.hud.visible = false

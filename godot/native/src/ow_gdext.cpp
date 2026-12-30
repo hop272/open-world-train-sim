@@ -808,7 +808,7 @@ public:
         d["cut_max"] = s.cut_max; d["fill_max"] = s.fill_max;
         d["land_areas"] = s.land_areas; d["water_areas"] = s.water_areas;
         d["water_beds"] = s.water_beds; d["building_pads"] = s.building_pads;
-        d["road_beds"] = s.road_beds; d["dem_filter_rings"] = s.dem_filter_rings;
+        d["road_beds"] = s.road_beds; d["dem_smooth_passes"] = s.dem_smooth_passes;
         d["ground_verts"] = (int)s.ground_verts;
         d["ballast_tris"] = (int)s.ballast_tris;
         d["sleeper_tris"] = (int)s.sleeper_tris;

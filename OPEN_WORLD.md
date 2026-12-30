@@ -132,15 +132,23 @@ tracing tile grid; `LINUX_TRAINSIM_OPENWORLD_DIR` moves the cache folder.
 
 - **Terrain**: Copernicus DEM height inside the corridor, shaped around
   the line so the track sits on a cutting or an embankment with a gentle
-  slope, never a wall. The ground height is the mean of three rings around
-  the point, each taking the second lowest of sixteen samples on a 100 m
-  ring plus the centre, so ground under trees and buildings (where the
-  DEM sits at canopy or roof height) stays closer to the true ground.
+  slope, never a wall. The natural ground comes from the raw Copernicus
+  DEM once per route area: a 10 m grid over the corridor is smoothed by
+  three passes: a 3 x 3 grey opening (lowest of the neighbours, then
+  highest, edge clamped) that removes single-cell spikes from tree clumps
+  and roofs, then a Gaussian roll with sigma 25 m. Both passes are
+  symmetric, so a slope keeps its height (a plane stays the same plane):
+  the ground is not pulled downhill the way the old three-ring filter did
+  (it lowered the land by 4.3 m on average and by up to 53 m on slopes).
+  The rail profile still follows the raw DEM with its own 90 m smooth and
+  2.5 % grade limit, and the ground is levelled to it: flat formation
+  under the track, cuttings and embankments at 1 : 2.5 beside it.
   Lakes get a flat water level and a carved bed; rivers follow the valley.
   Land under a still-water outline is carved from the water's bounding
   circle: inside 0.9 of the radius the bed sits 0.8 m below the water
-  level, then a 6.5 m lip sits 0.12 m below it, then a 40 m apron blends
-  back to the normal ground, so a pond is never buried by grass. Each
+  level, then a 9 m lip sits 0.12 m below it, then a bank rises at 0.45
+  rise/run back to the natural ground, so a pond is never buried by grass
+  and a high terrace beside a low pond gets a long steady bank. Each
   terrain chunk picks its building pads and water beds by world overlap
   with its own terrain rectangle, so a neighbouring chunk that also draws
   ground over a pond carves it the same way. Roads, street furniture,
@@ -160,8 +168,13 @@ tracing tile grid; `LINUX_TRAINSIM_OPENWORLD_DIR` moves the cache folder.
   and overgrown, each with textured ballast, sleepers and rails.
 - **Buildings**: each building stands flat on a levelled pad under its own
   OpenStreetMap footprint, with windows, doors, roofs and chimneys. The pad
-  takes the middle of the natural ground range under the footprint and blends
-  back to the natural slope over an apron; road shelves, water shores and
+  takes the middle of the natural ground range under the footprint (outer
+  rings of one multipolygon building share one level) and blends back to the
+  natural slope over an apron of 5 m plus 2.2 m per metre of cut or fill, at
+  most about 0.6 rise/run; water and road carving fades out under the pad rim
+  so a road or shore beside a raised pad blends into the apron, and a road
+  blends over its shoulder (3 m plus 2 m per metre of cut or fill, at most
+  about 0.75 rise/run); road shelves, water shores and
   bridge approach ramps beside the footprint do not set its level, and the
   pad cuts a ramp that passes through the footprint. Walls reach below the
   pad to the lowest footprint ground. A
@@ -222,8 +235,9 @@ tiles and the last route area. Nothing is written into the repository.
 - The world is built within about 240 m of the line and the terrain within
   about 360 m; beyond that only fog and sky remain.
 - In dense woodland and dense city the DEM can sit at canopy or roof
-  height. The ground filter lowers it toward the true ground, but a small
-  pond in deep cover can still sit in a hollow.
+  height. The 3 x 3 opening cuts single-cell canopy and roof spikes back
+  toward the true ground, but a wide clump of tall trees can still lift a
+  small pond or a clearing by a few metres.
 - The first drive over an area needs network access (Overpass, Nominatim,
   DEM and map tiles) unless the cache already holds that area.
 - Other railway lines are drawn as fixed tracks. Junctions and crossovers
@@ -241,8 +255,8 @@ tiles and the last route area. Nothing is written into the repository.
 - Still water shore: a small pond (radius up to 30 m) is carved by its
   bounding circle, so a coarse grid cannot slip between its outline points.
   A long lake is carved by its own outline: bed inside the outline, a flat
-  lip 6.5 m wide just below the water, then the bank rises to the DEM over
-  a 40 m apron. The Rannoch to Corrour lake (398 m radius) overhead view
+  lip 9 m wide just below the water, then the bank rises at 0.45 back to
+  the ground. The Rannoch to Corrour lake (398 m radius) overhead view
   at s 3358 now shows the lake sheet following the real shore with grass
   banks; the steep dark pit and the circular bowl with its straight rim
   are gone.

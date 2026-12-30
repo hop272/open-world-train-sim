@@ -152,6 +152,7 @@ struct BuildPad {
     std::vector<V2> outer;
     double x0 = 0, z0 = 0, x1 = 0, z1 = 0;
     double y = 0;
+    int group = -1;  // pads of one OSM multipolygon building share a level
 };
 struct RoadSeg {
     V2 a, b;
@@ -312,35 +313,47 @@ struct World::Impl {
         to_geo(x, z, lat, lon);
         for (const Dem &d : dems)
             if (d.contains(lat, lon)) return d.at(lat, lon);
-        // nearest tile fallback
-        for (const Dem &d : dems) return d.at(lat, lon);
-        return 0;
-    }
-    // One DEM filter ring: the centre sample plus 16 samples on a 100 m ring,
-    // taking the second lowest. Tree canopy and roof spikes are rejected while
-    // a street or clearing in the ring still pulls the value down.
-    double dem_ring_ground(double x, double z) const {
-        double v[17];
-        int k = 0;
-        v[k++] = dem_at_xy(x, z);
-        for (int j = 0; j < 16; ++j) {
-            double a = (double)j * (2.0 * kPi) / 16.0;
-            v[k++] = dem_at_xy(x + std::sin(a) * 100.0, z - std::cos(a) * 100.0);
+        if (dems.empty()) return 0.0;
+        // Nearest tile by centre: a point outside every tile takes the value of
+        // the tile whose ground is closest, never a blindly picked first tile.
+        const Dem *best = &dems.front();
+        double bd = 1e300;
+        for (const Dem &d : dems) {
+            double clat = d.y0 - 0.5 * d.dy * (double)d.h, clon = d.x0 + 0.5 * d.dx * (double)d.w;
+            double dlat = lat - clat, dlon = lon - clon;
+            double dd = dlat * dlat + dlon * dlon;
+            if (dd < bd) { bd = dd; best = &d; }
         }
-        std::sort(v, v + k);
-        return v[std::min(1, k - 1)];
+        return best->at(lat, lon);
     }
-    // Filtered ground: mean of three filter rings 70 m apart (smooth Result).
+    // Smoothed ground raster built from the raw DEM (DSM) once per route area.
+    // Local x/z grid in metres: a 3x3 grey opening removes single-cell spikes
+    // (tree clumps, roofs), then a Gaussian pass makes the ground roll. Both
+    // passes are symmetric, so slopes, valleys and hill tops keep their height
+    // (a plane stays the same plane) and no point is pulled downhill by a
+    // neighbourhood sample.
+    bool gr_ok = false;
+    double gr_x0 = 0, gr_z0 = 0, gr_cell = 10.0;
+    int gr_nx = 0, gr_nz = 0;
+    std::vector<float> gr_h;
+    // Raw DEM smoothed on the fly (before the raster exists or outside it).
+    double dem_soft_raw(double x, double z) const {
+        double s = dem_at_xy(x, z) * 0.4;
+        s += 0.15 * (dem_at_xy(x + 25.0, z) + dem_at_xy(x - 25.0, z) + dem_at_xy(x, z + 25.0) + dem_at_xy(x, z - 25.0));
+        return s;
+    }
+    // Natural ground: bilinear sample of the smoothed ground raster.
     double dem_ground_xy(double x, double z) const {
         if (dems.empty()) return 0.0;
-        static const double off[3][2] = {{0, 0}, {70, 0}, {35, -60}};
-        double sum = 0.0;
-        int n = 0;
-        for (const auto &o : off) {
-            sum += dem_ring_ground(x + o[0], z + o[1]);
-            n++;
-        }
-        return n > 0 ? sum / (double)n : 0.0;
+        if (!gr_ok || gr_nx < 2 || gr_nz < 2) return dem_soft_raw(x, z);
+        double fx = clampd((x - gr_x0) / gr_cell, 0.0, (double)gr_nx - 1.001);
+        double fz = clampd((z - gr_z0) / gr_cell, 0.0, (double)gr_nz - 1.001);
+        int ix = (int)fx, iz = (int)fz;
+        double tx = fx - ix, tz = fz - iz;
+        const float *p = &gr_h[(size_t)iz * gr_nx + ix];
+        double v0 = p[0] * (1.0 - tx) + p[1] * tx;
+        double v1 = p[gr_nx] * (1.0 - tx) + p[gr_nx + 1] * tx;
+        return v0 * (1.0 - tz) + v1 * tz;
     }
     // Still-water level from the lowest tenth of filtered DEM samples inside
     // the outline (same rule the scenery water mesh uses).
@@ -625,6 +638,110 @@ static bool load_dems(World::Impl &I, const WorldConfig &cfg) {
     return covers;
 }
 
+// Build the smoothed ground raster from the raw DEM for the corridor area.
+// The area comes from the route polyline if it is known, else from the loaded
+// window around the start point, plus a margin so water banks, road shoulders
+// and building pads stay inside. Cell 10 m; coarser only for a very long route.
+// Passes: 3x3 grey opening (min, max) then a Gaussian roll with sigma 25 m.
+static bool build_ground_raster(World::Impl &I, const WorldConfig &cfg) {
+    I.gr_ok = false;
+    if (I.dems.empty()) return false;
+    double minx = 1e30, maxx = -1e30, minz = 1e30, maxz = -1e30;
+    auto add = [&](double x, double z) {
+        minx = std::min(minx, x); maxx = std::max(maxx, x);
+        minz = std::min(minz, z); maxz = std::max(maxz, z);
+    };
+    if (cfg.route_lat.size() >= 2 && cfg.route_lat.size() == cfg.route_lon.size()) {
+        for (size_t i = 0; i < cfg.route_lat.size(); ++i) {
+            V2 p = I.to_local(cfg.route_lat[i], cfg.route_lon[i]);
+            add(p.x, p.z);
+        }
+    } else {
+        double reach = std::max(cfg.ahead, cfg.back) + cfg.ground_half + 200.0;
+        add(-reach, -reach); add(reach, reach);
+    }
+    double margin = cfg.ground_half + 200.0;
+    minx -= margin; maxx += margin; minz -= margin; maxz += margin;
+    double w = maxx - minx, h = maxz - minz;
+    if (w < 1.0 || h < 1.0) return false;
+    double cell = std::max(10.0, std::sqrt(w * h / 12000000.0));
+    int nx = (int)std::ceil(w / cell) + 1, nz = (int)std::ceil(h / cell) + 1;
+    if (nx < 3 || nz < 3 || nx > 8000 || nz > 8000) return false;
+    std::vector<float> raw((size_t)nx * nz);
+    for (int iz = 0; iz < nz; ++iz) {
+        double z = minz + iz * cell;
+        for (int ix = 0; ix < nx; ++ix) raw[(size_t)iz * nx + ix] = (float)I.dem_at_xy(minx + ix * cell, z);
+    }
+    // 3x3 grey opening (min then max, edge clamped): removes single-cell spikes
+    // (tree clumps, roofs) and leaves slopes unchanged.
+    auto pass3 = [&](const std::vector<float> &in, std::vector<float> &out, bool take_max) {
+        out.resize(in.size());
+        for (int iz = 0; iz < nz; ++iz) {
+            int z0 = std::max(0, iz - 1), z1 = std::min(nz - 1, iz + 1);
+            for (int ix = 0; ix < nx; ++ix) {
+                int x0 = std::max(0, ix - 1), x1 = std::min(nx - 1, ix + 1);
+                float v = in[(size_t)z0 * nx + x0];
+                for (int kz = z0; kz <= z1; ++kz)
+                    for (int kx = x0; kx <= x1; ++kx) {
+                        float q = in[(size_t)kz * nx + kx];
+                        v = take_max ? std::max(v, q) : std::min(v, q);
+                    }
+                out[(size_t)iz * nx + ix] = v;
+            }
+        }
+    };
+    std::vector<float> tmp, opened;
+    pass3(raw, tmp, false);
+    pass3(tmp, opened, true);
+    // Gaussian roll (sigma 25 m): separable, edge clamped.
+    double sigma = 25.0 / cell;
+    int rad = std::max(1, (int)std::ceil(2.5 * sigma));
+    std::vector<double> kern((size_t)(2 * rad + 1));
+    double ksum = 0.0;
+    for (int k = -rad; k <= rad; ++k) {
+        double v = std::exp(-0.5 * (double)(k * k) / (sigma * sigma));
+        kern[(size_t)(k + rad)] = v;
+        ksum += v;
+    }
+    for (double &v : kern) v /= ksum;
+    std::vector<float> hb((size_t)nx * nz, 0.0f), hc((size_t)nx * nz, 0.0f);
+    for (int iz = 0; iz < nz; ++iz)
+        for (int ix = 0; ix < nx; ++ix) {
+            double s = 0.0;
+            for (int k = -rad; k <= rad; ++k) {
+                int jx = std::max(0, std::min(nx - 1, ix + k));
+                s += (double)opened[(size_t)iz * nx + jx] * kern[(size_t)(k + rad)];
+            }
+            hb[(size_t)iz * nx + ix] = (float)s;
+        }
+    for (int iz = 0; iz < nz; ++iz)
+        for (int ix = 0; ix < nx; ++ix) {
+            double s = 0.0;
+            for (int k = -rad; k <= rad; ++k) {
+                int jz = std::max(0, std::min(nz - 1, iz + k));
+                s += (double)hb[(size_t)jz * nx + ix] * kern[(size_t)(k + rad)];
+            }
+            hc[(size_t)iz * nx + ix] = (float)s;
+        }
+    I.gr_x0 = minx; I.gr_z0 = minz; I.gr_cell = cell; I.gr_nx = nx; I.gr_nz = nz;
+    I.gr_h = std::move(hc);
+    I.gr_ok = true;
+    return true;
+}
+
+// Rebuild the smoothed ground raster when the final route reaches outside it
+// (the route can move a little after the first build, e.g. a platform start).
+static void ensure_ground_raster(World::Impl &I, const WorldConfig &cfg) {
+    if (!I.gr_ok) { build_ground_raster(I, cfg); return; }
+    for (const V2 &p : I.route_pts) {
+        double lx = (p.x - I.gr_x0) / I.gr_cell, lz = (p.z - I.gr_z0) / I.gr_cell;
+        if (lx < 0.0 || lz < 0.0 || lx > (double)(I.gr_nx - 1) || lz > (double)(I.gr_nz - 1)) {
+            build_ground_raster(I, cfg);
+            return;
+        }
+    }
+}
+
 
 // ---------------------------------------------------------------- ground features
 
@@ -643,9 +760,10 @@ static double ground_rule_point(const World::Impl &I, const WorldConfig &cfg, do
 }
 
 // Carve water into a ground height at one point. Still water: bed 0.8 m below
-// the water level inside the outline, a 9 m lip at level - 0.12 m, then a
-// 40 m apron rising gently back to the natural ground. Flowing water (river
-// or canal) follows the valley: a bed below the filtered DEM along its ribbon.
+// the water level inside the outline, a 9 m lip at level - 0.12 m, then a bank
+// at 0.45 rise/run (about 1 : 2.2) that climbs back to the natural ground.
+// Flowing water (river or canal) follows the valley: a bed below the smoothed
+// DEM along its ribbon.
 static double carve_water_at(const World::Impl &I, double x, double z, double g, double nat) {
     if (I.water_beds.empty()) return g;
     V2 p{x, z};
@@ -654,7 +772,7 @@ static double carve_water_at(const World::Impl &I, double x, double z, double g,
     double best = g;
     for (int wi : it->second) {
         const WaterBed &w = I.water_beds[(size_t)wi];
-        if (x < w.x0 - 50.0 || x > w.x1 + 50.0 || z < w.z0 - 50.0 || z > w.z1 + 50.0) continue;
+        if (x < w.x0 - 210.0 || x > w.x1 + 210.0 || z < w.z0 - 210.0 || z > w.z1 + 210.0) continue;
         if (w.flowing) {
             // River/channel: find the nearest point on the centreline and carve
             // the valley floor below the valley-following water surface. The
@@ -665,14 +783,16 @@ static double carve_water_at(const World::Impl &I, double x, double z, double g,
             double t = l2 > 1e-12 ? clampd(dot2(p - w.a, ab) / l2, 0.0, 1.0) : 0.0;
             V2 q = w.a + ab * t;
             double d = dist2(p, q);
-            double reach = w.hw + 16.0;
+            double reach = w.hw + 22.0;
             if (d <= reach) {
                 double natq = I.dem_ground_xy(q.x, q.z);
                 double cap = natq - 0.55;
                 if (d > w.hw + 6.0) {
-                    double e = (d - (w.hw + 6.0)) / 10.0;
+                    // Blend all the way back to the natural ground at the reach
+                    // edge, so the valley side has no step where it ends.
+                    double e = (d - (w.hw + 6.0)) / 16.0;
                     e = e * e * (3.0 - 2.0 * e);
-                    cap = cap + (nat - cap) * e * 0.65;
+                    cap = cap + (nat - cap) * e;
                 }
                 best = std::min(best, cap);
             }
@@ -690,20 +810,13 @@ static double carve_water_at(const World::Impl &I, double x, double z, double g,
             continue;
         }
         double d = (w.r <= 30.0) ? std::max(0.0, dist2(p, V2{w.cx, w.cz}) - w.r * 0.9) : ring_dist(p, w.outer);
-        // Lip 9 m, then a 40 m apron. The lip reaches past one 6.25 m grid
-        // cell diagonal so even a narrow riverbank polygon has its surrounding
-        // ground vertices below the water surface.
-        if (d <= 9.0) {
-            best = std::min(best, w.level - 0.12);
-        } else if (d <= 49.0) {
-            double e = d - 9.0;
-            double cap = w.level - 0.12 + e * 0.08;
-            if (best > cap) {
-                double t = e / 40.0;
-                t = t * t;
-                best = cap + (best - cap) * t;
-            }
-        }
+        // Lip 9 m, then a bank rising at 0.45. The lip reaches past one 6.25 m
+        // grid cell diagonal so even a narrow riverbank polygon has its
+        // surrounding ground vertices below the water surface. The bank line
+        // meets the natural ground by itself; a high terrace beside a low pond
+        // becomes a long steady bank, never a wall.
+        double cap = (d <= 9.0) ? (w.level - 0.12) : (w.level - 0.12 + (d - 9.0) * 0.45);
+        if (best > cap) best = cap;
     }
     return best;
 }
@@ -715,7 +828,12 @@ static double carve_road_at(const World::Impl &I, double x, double z, double g, 
     V2 p{x, z};
     auto it = I.road_cells.find(grid_key((int)std::floor(x / 64.0), (int)std::floor(z / 64.0)));
     if (it == I.road_cells.end()) return g;
-    double best_w = 0.0, best_target = g;
+    (void)nat;
+    // Apply every nearby road one after another. Each blend is continuous in
+    // space, so where two roads (a street and its pavement, a slip road and
+    // its parent) meet the ground changes over the shoulder instead of
+    // stepping. The shoulder is 3 m + 2 m per metre of cut/fill, so its slope
+    // stays below about 0.75.
     for (int si : it->second) {
         const RoadSeg &sg = I.road_segs[(size_t)si];
         double d = seg_dist(p, sg.a, sg.b);
@@ -725,23 +843,19 @@ static double carve_road_at(const World::Impl &I, double x, double z, double g, 
         double t = l2 > 1e-12 ? clampd(dot2(p - sg.a, ab) / l2, 0.0, 1.0) : 0.0;
         double road_y = sg.ya + (sg.yb - sg.ya) * t;
         double target = road_y - 0.10;
-        double shelf = sg.hw + (nat > target + 0.01 ? 4.6 : 0.45);
+        double delta = std::fabs(g - target);
+        double shelf = sg.hw + (g > target + 0.01 ? 4.6 : 0.45);
         double w = 1.0;
         if (d > shelf) {
-            double delta = std::fabs(g - target);
-            double shoulder = clampd(2.0 + delta * 1.6, 2.0, 60.0);
+            double shoulder = clampd(3.0 + delta * 2.0, 3.0, 70.0);
             double e = d - shelf;
             if (e >= shoulder) continue;
             double t2 = e / shoulder;
             t2 = t2 * t2 * (3.0 - 2.0 * t2);
             w = 1.0 - t2;
         }
-        if (w > best_w) {
-            best_w = w;
-            best_target = target;
-        }
+        g = g + (target - g) * w;
     }
-    if (best_w > 0.0) return g + (best_target - g) * best_w;
     return g;
 }
 
@@ -767,6 +881,8 @@ static double pre_pad_ground(const World::Impl &I, const WorldConfig &cfg, doubl
 static void grade_building_pads(World::Impl &I, const WorldConfig &cfg) {
     if (I.pads_graded) return;
     I.pad_cells.clear();
+    std::vector<double> plo(I.pads.size(), 1e30), phi(I.pads.size(), -1e30);
+    std::vector<int> pgroup(I.pads.size(), -1);
     for (size_t pi = 0; pi < I.pads.size(); ++pi) {
         BuildPad &pad = I.pads[pi];
         if (pad.outer.size() < 3) continue;
@@ -781,10 +897,29 @@ static void grade_building_pads(World::Impl &I, const WorldConfig &cfg) {
         sample(ring_centroid(pad.outer));
         if (lo > hi) continue;
         pad.y = 0.5 * (lo + hi);
-        int ax = (int)std::floor((pad.x0 - 20.0) / 24.0), bx = (int)std::floor((pad.x1 + 20.0) / 24.0);
-        int az = (int)std::floor((pad.z0 - 20.0) / 24.0), bz = (int)std::floor((pad.z1 + 20.0) / 24.0);
+        plo[pi] = lo; phi[pi] = hi; pgroup[pi] = pad.group;
+        int ax = (int)std::floor((pad.x0 - 70.0) / 24.0), bx = (int)std::floor((pad.x1 + 70.0) / 24.0);
+        int az = (int)std::floor((pad.z0 - 70.0) / 24.0), bz = (int)std::floor((pad.z1 + 70.0) / 24.0);
         for (int ix = ax; ix <= bx; ++ix)
             for (int iz = az; iz <= bz; ++iz) I.pad_cells[grid_key(ix, iz)].push_back((int)pi);
+    }
+    // Outer rings of one OSM multipolygon building (a mall with two wings, a
+    // school with a hall and a classroom block) share one finished level, so
+    // ground cannot jump between two ring pads a few metres apart.
+    std::unordered_map<int, std::pair<double, double>> groups;
+    for (size_t pi = 0; pi < I.pads.size(); ++pi) {
+        if (pgroup[pi] < 0 || plo[pi] > phi[pi]) continue;
+        auto it = groups.find(pgroup[pi]);
+        if (it == groups.end()) groups[pgroup[pi]] = {plo[pi], phi[pi]};
+        else {
+            it->second.first = std::min(it->second.first, plo[pi]);
+            it->second.second = std::max(it->second.second, phi[pi]);
+        }
+    }
+    for (size_t pi = 0; pi < I.pads.size(); ++pi) {
+        if (pgroup[pi] < 0 || plo[pi] > phi[pi]) continue;
+        auto it = groups.find(pgroup[pi]);
+        if (it != groups.end()) I.pads[pi].y = 0.5 * (it->second.first + it->second.second);
     }
     // Overlapping pads (a building outline and its parts, or courtyard wings)
     // share one finished level, so the ground under a footprint cannot step
@@ -838,8 +973,10 @@ static void grade_building_pads(World::Impl &I, const WorldConfig &cfg) {
     I.pads_graded = true;
 }
 
-// Apply one building pad at a point: 1 inside the footprint, smooth fall to 0
-// across an apron 2.5 m + 1.5 m per metre of cut/fill, capped at 14 m.
+// Apply one building pad at a point: 1 inside the footprint and a 2.5 m level
+// rim, then a smooth fall to 0 across an apron of 5 m + 2.2 m per metre of
+// cut/fill, capped at 60 m. The resulting bank stays at or below about 0.68
+// rise/run, even under a large store on a slope.
 static double pad_weight_at(const World::Impl &I, double x, double z, double natural, double &pad_y) {
     int ix = (int)std::floor(x / 24.0), iz = (int)std::floor(z / 24.0);
     auto it = I.pad_cells.find(grid_key(ix, iz));
@@ -849,15 +986,15 @@ static double pad_weight_at(const World::Impl &I, double x, double z, double nat
     int best_prio = 0;
     for (int pi : it->second) {
         const BuildPad &pad = I.pads[(size_t)pi];
-        if (x < pad.x0 - 20.0 || x > pad.x1 + 20.0 || z < pad.z0 - 20.0 || z > pad.z1 + 20.0) continue;
+        if (x < pad.x0 - 70.0 || x > pad.x1 + 70.0 || z < pad.z0 - 70.0 || z > pad.z1 + 70.0) continue;
         double w = 0.0;
         double d = point_in_ring(p, pad.outer) ? 0.0 : ring_dist(p, pad.outer);
-        if (d <= 5.0) {
-            w = 1.0; // footprint plus a 5 m level rim, so a 6.25 m ground cell sits flat
+        if (d <= 2.5) {
+            w = 1.0; // footprint plus a 2.5 m level rim, so a 6.25 m ground cell sits flat
         } else {
             double delta = std::fabs(pad.y - natural);
-            double apron = clampd(2.5 + delta * 1.5, 2.5, 14.0);
-            double e = d - 5.0;
+            double apron = clampd(5.0 + delta * 2.2, 5.0, 60.0);
+            double e = d - 2.5;
             if (e < apron) {
                 double t = e / apron;
                 w = 1.0 - t * t * (3.0 - 2.0 * t);
@@ -977,7 +1114,7 @@ static void load_ground_features(World::Impl &I, const WorldConfig &cfg, const J
         int idx = (int)I.water_beds.size();
         I.water_beds.push_back(std::move(w));
         add_cells(I.water_cells, idx, I.water_beds.back().x0, I.water_beds.back().z0,
-                  I.water_beds.back().x1, I.water_beds.back().z1, 64.0, 50.0);
+                  I.water_beds.back().x1, I.water_beds.back().z1, 64.0, 210.0);
         stats.water_areas++;
     };
     auto add_land_area = [&](const std::string &kind, const JValue &tags, const std::string &natural,
@@ -1131,6 +1268,7 @@ static void load_ground_features(World::Impl &I, const WorldConfig &cfg, const J
     }
     // Multipolygon relations (lakes, forests, building complexes): member
     // geometry is already in the OSM reply, so use it the same way as ways.
+    int pad_group_seq = 0;
     for (const JValue &e : els.arr) {
         if (e.s("type") != "relation") continue;
         const JValue *tags = e.get("tags");
@@ -1158,10 +1296,12 @@ static void load_ground_features(World::Impl &I, const WorldConfig &cfg, const J
         const std::string bpart = lower_str_ascii(tags->s("building:part"));
         bool is_building = (!building.empty() && building != "no") || (!bpart.empty() && bpart != "no");
         if (is_building) {
+            int group = ++pad_group_seq;
             for (auto &outer : outers) {
                 if (outer.size() < 3) continue;
                 BuildPad pad;
                 pad.outer = outer;
+                pad.group = group;
                 pad.x0 = pad.z0 = 1e30; pad.x1 = pad.z1 = -1e30;
                 for (const V2 &p : pad.outer) {
                     pad.x0 = std::min(pad.x0, p.x); pad.x1 = std::max(pad.x1, p.x);
@@ -1367,6 +1507,7 @@ bool World::load_data() {
     I.mlon = 111412.84 * std::cos(phi) - 93.5 * std::cos(3 * phi) + 0.118 * std::cos(5 * phi);
 
     if (!load_dems(I, cfg)) { error = "no .owdem tile in cache folder covers the start point"; return false; }
+    build_ground_raster(I, cfg);
     const bool map_nwr_only = (cfg.map_source == "nwr");
     const bool want_nwr = !cfg.nwr_zip.empty() && cfg.map_source != "osm";
     bool nwr_ok = false;
@@ -3700,9 +3841,10 @@ double World::ground_rule(double x, double z) const {
     double pw = pad_weight_at(I, x, z, nat, pad_y);
     bool feature = false;
     if (pw > 0.0) { g = g + (pad_y - g) * pw; feature = true; }
-    if (pw < 0.999) {
-        g = carve_water_at(I, x, z, g, nat);
-        g = carve_road_at(I, x, z, g, nat);
+    if (pw < 1.0) {
+        double gw = carve_water_at(I, x, z, g, nat);
+        gw = carve_road_at(I, x, z, gw, nat);
+        g = g + (gw - g) * (1.0 - pw);
     }
     if (!I.tracks.empty()) {
         double d = 0, f = 0;
@@ -3810,7 +3952,7 @@ static void build_ground_field_impl(World::Impl &I, const WorldConfig &cfg, Worl
                 double x = rp.x + lat.x * t, z = rp.z + lat.z * t;
                 size_t id = (size_t)i * I.nt + j;
                 wx[id] = x; wz[id] = z;
-                double nat = I.dem_at_xy(x, z);
+                double nat = I.dem_ground_xy(x, z);
                 I.gn[id] = nat;
                 drow[j] = 0; frow[j] = 0; flat[j] = 1;
                 if (tun) {
@@ -3849,7 +3991,7 @@ static void build_ground_field_impl(World::Impl &I, const WorldConfig &cfg, Worl
             double x = rp.x + lat.x * t, z = rp.z + lat.z * t;
             size_t id = (size_t)i * I.nt + j;
             wx[id] = x; wz[id] = z;
-            double nat = I.dem_at_xy(x, z);
+            double nat = I.dem_ground_xy(x, z);
             I.gn[id] = nat;
             double d = 0, f = 0;
             I.nearest_track(x, z, &d, &f);
@@ -3902,9 +4044,13 @@ static void build_ground_field_impl(World::Impl &I, const WorldConfig &cfg, Worl
                 double pad_y = g;
                 double pw = pad_weight_at(I, x, z, nat, pad_y);
                 if (pw > 0.0) { g = g + (pad_y - g) * pw; feature = true; }
-                if (pw < 0.999) {
-                    g = carve_water_at(I, x, z, g, nat);
-                    g = carve_road_at(I, x, z, g, nat);
+                if (pw < 1.0) {
+                    // Fade water and road carving out under the pad rim, so a
+                    // road or shore that meets a raised pad blends over its
+                    // apron instead of stopping in a cliff at the rim.
+                    double gw = carve_water_at(I, x, z, g, nat);
+                    gw = carve_road_at(I, x, z, gw, nat);
+                    g = g + (gw - g) * (1.0 - pw);
                 }
                 // A building pad keeps its own level; other ground near the
                 // line still keeps the 2.5 % side-slope rule.
@@ -4684,6 +4830,7 @@ bool World::load_and_build(const WorldConfig &c) {
         build_route();
         if (!error.empty()) return false;
     }
+    ensure_ground_raster(*impl_, cfg);
     prepare_tracks(*impl_, cfg);
     polish_tracks(*impl_);
     build_junctions(*this, *impl_, cfg);
@@ -5143,6 +5290,7 @@ bool World::prepare_stream(const WorldConfig &c) {
         build_route();
         if (!error.empty()) return false;
     }
+    ensure_ground_raster(*impl_, cfg);
     tm_mark("load", tm_load);
     report("Building track", 0.34);
     prepare_tracks(*impl_, cfg);
