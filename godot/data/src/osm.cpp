@@ -252,11 +252,10 @@ std::string default_cache_dir() {
 std::string default_nwr_dir() {
   std::vector<std::uint8_t> dummy;
   if (read_file("localdata/nwr/.keep", dummy)) return "localdata/nwr";
-  // Repository root detection: Cargo.toml beside src/openworld, or godot/.
-  if (read_file("Cargo.toml", dummy) || read_file("AGENTS.md", dummy)) return "localdata/nwr";
-  if (read_file("../Cargo.toml", dummy) || read_file("../AGENTS.md", dummy)) return "../localdata/nwr";
-  if (read_file("../../Cargo.toml", dummy) || read_file("../../AGENTS.md", dummy))
-    return "../../localdata/nwr";
+  // Repository root detection: AGENTS.md beside godot/.
+  if (read_file("AGENTS.md", dummy)) return "localdata/nwr";
+  if (read_file("../AGENTS.md", dummy)) return "../localdata/nwr";
+  if (read_file("../../AGENTS.md", dummy)) return "../../localdata/nwr";
   return join_path(default_cache_dir(), "nwr");
 }
 
@@ -271,7 +270,7 @@ CacheConfig default_cache_config() {
 std::string corridor_query(const Bbox& bbox) {
   const std::string b = fmt_bbox(bbox);
   std::ostringstream q;
-  // Same layers as the Rust Open World corridor query (corridor.rs): rail,
+  // Corridor query layers: rail,
   // stations, platforms, rail nodes, buildings, roads, water, land use,
   // barriers, trees, lamps and small street furniture.
   q << "[out:json][timeout:90];("

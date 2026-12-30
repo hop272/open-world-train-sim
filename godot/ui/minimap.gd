@@ -1,17 +1,6 @@
 extends Control
-# Follow-train mini map in the Rust Open World look (Rust game, branch main-rc
-# at 110c67de: ui/hud.rs MiniMapGeom): bottom right, a header row with
-# "ROUTE MAP", "HDG 000 N" and a 24 px compass rose, a route canvas, and a
-# footer with the next signal and station. The Rust map showed the whole line;
-# this one is a moving window around the train so the line, the train heading
-# and the route ahead for the next few km stay readable on any route length.
-#
-# Modes (F11): off, small, large. Default: small. The map is north-up; the
-# train is an amber arrow that turns with the train heading. The line behind
-# the train is grey, the route ahead is white, the next station is a pale blue
-# diamond and the next signal is a green / amber / red dot. Route points are
-# sampled once (~12 m) and the drawn window is sliced with a binary search, so
-# one frame costs a few hundred line segments, not the whole route.
+
+# Follow-train minimap, bottom right. Modes (F11): off, small, large.
 
 const FONT_REGULAR := "res://ui/fonts/LiberationSans-Regular.ttf"
 const FONT_BOLD := "res://ui/fonts/LiberationSans-Bold.ttf"
@@ -42,13 +31,11 @@ var _cfg: Dictionary = MODE_CFG[1]
 var _canvas: Control
 var _regular: Font = null
 var _bold: Font = null
-# Route geometry, sampled once.
 var _rs := PackedFloat32Array()
 var _rp := PackedVector2Array()
 var _total := 1.0
 var _stations: Array = []  # [{name, s}]
 var _signals: Array = []   # [{s}]
-# Per-frame train state.
 var _train := Vector2.ZERO
 var _heading := 0.0
 var _s := 0.0
@@ -56,7 +43,6 @@ var _limit_kmh := 0.0
 var _next_station: Dictionary = {}
 var _next_signal: Dictionary = {}
 var _has_train := false
-# Probe data for the proof: last draw and tracking values.
 var last_draw_us := 0
 var last_route_points := 0
 var last_train := Vector2.ZERO
@@ -68,7 +54,6 @@ var last_station_text := ""
 var last_signal_text := ""
 var last_center := Vector2.ZERO
 var last_scale := 1.0
-var _map_origin := Vector2.ZERO
 
 
 func _ready() -> void:
@@ -104,7 +89,6 @@ func mode_name() -> String:
 	return str(MODE_NAMES[clampi(mode, 0, 2)])
 
 
-# F11: small -> large -> off -> small.
 func cycle_mode() -> int:
 	mode = (mode + 1) % 3
 	_apply_mode()
@@ -153,8 +137,6 @@ func _apply_mode() -> void:
 		_canvas.queue_redraw()
 
 
-# Route geometry: world x/z points, optional path distance for each point.
-# Samples the line to about one point per 12 m so the draw is always cheap.
 func set_route(points: PackedVector2Array, _limits = null, total_len: float = 0.0, s_values = null, stations: Array = [], signals: Array = []) -> void:
 	_total = total_len if total_len > 0.0 else 1.0
 	_stations = stations.duplicate(true)
@@ -183,13 +165,6 @@ func set_train(pos_xz: Vector2, heading: float, s: float = 0.0, limit_kmh: float
 	_s = s
 	_limit_kmh = limit_kmh
 	_has_train = true
-	_next_station = next_station.duplicate() if next_station is Dictionary else {}
-	_next_signal = next_signal.duplicate() if next_signal is Dictionary else {}
-	_redraw()
-
-
-# Kept for older proof hooks and callers.
-func set_ahead(next_station: Dictionary, next_signal: Dictionary) -> void:
 	_next_station = next_station.duplicate() if next_station is Dictionary else {}
 	_next_signal = next_signal.duplicate() if next_signal is Dictionary else {}
 	_redraw()
@@ -228,7 +203,6 @@ func _aspect_col(aspect: String) -> Color:
 	return HUD_GREEN
 
 
-# First index with s >= value (binary search over the sampled route).
 func _lower_bound(value: float) -> int:
 	var lo := 0
 	var hi := _rs.size()
@@ -241,7 +215,6 @@ func _lower_bound(value: float) -> int:
 	return lo
 
 
-# World offset -> map pixel inside the canvas. North (-z) is up.
 func _to_px(world_xz: Vector2, center: Vector2, scale: float) -> Vector2:
 	var mw: float = float(_cfg["map_w"])
 	var mh: float = float(_cfg["map_h"])
@@ -263,7 +236,6 @@ func _draw() -> void:
 	var fsize: float = float(_cfg["font"])
 	var lsize: float = float(_cfg["label"])
 	var text_y: float = (header_h - fr.get_height(fsize)) * 0.5 + fr.get_ascent(fsize)
-	# ---- header row ----
 	_txt(fr, Vector2(SIDE_PAD, text_y), "ROUTE MAP", fsize, HUD_TEXT)
 	var cx: float = width - SIDE_PAD - 12.0
 	var cy: float = header_h * 0.5
@@ -278,7 +250,6 @@ func _draw() -> void:
 	var hdg_w: float = fr.get_string_size(hdg_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(fsize))).x
 	_txt(fr, Vector2(cx - 12.0 - 6.0 - hdg_w, text_y), hdg_txt, fsize, HUD_DIM)
 
-	# ---- footer: next signal and next station ----
 	var fy: float = header_h + GAP + float(_cfg["map_h"]) + 3.0 + fr.get_ascent(lsize)
 	var sig_txt := "SIGNAL  no signal ahead"
 	var sig_col := HUD_SUB
@@ -312,7 +283,6 @@ func _draw_canvas() -> void:
 	var half_m: float = float(_cfg["half_m"])
 	var fr := _f(false)
 	var fb := _f(true)
-	# Background: a quiet translucent panel so the line reads against any sky.
 	_canvas.draw_rect(Rect2(Vector2.ZERO, Vector2(mw, mh)), Color(0.025, 0.045, 0.065, 0.62), true)
 	_canvas.draw_rect(Rect2(Vector2.ZERO, Vector2(mw, mh)), Color(0.55, 0.60, 0.66, 0.35), false, 1.0)
 	last_route_points = 0
@@ -324,14 +294,11 @@ func _draw_canvas() -> void:
 	if not _has_train or _rs.size() < 2:
 		last_draw_us = Time.get_ticks_usec() - t0
 		return
-	# The map centre sits a little ahead of the train so the route ahead fills
-	# more of the window: about 2.9 km ahead in small mode, 5.5 km in large.
 	var ahead_dir := Vector2(sin(_heading), cos(_heading))
 	var scale: float = minf(mw / (2.0 * half_m), mh / (2.0 * half_m))
 	var center: Vector2 = _train + ahead_dir * (half_m * AHEAD_SHIFT)
 	last_center = center
 	last_scale = scale
-	# Draw the sampled route in the window: behind in grey, ahead in white.
 	var s_min: float = _s - half_m * 0.80
 	var s_max: float = _s + half_m * 1.55
 	var i0: int = maxi(0, _lower_bound(s_min) - 1)
@@ -353,7 +320,6 @@ func _draw_canvas() -> void:
 		prev_s = float(_rs[i])
 		prev_px = px
 		have_prev = true
-	# Next station marker: pale blue diamond with a short name label.
 	if not _next_station.is_empty() and _next_station.has("pos") and str(_next_station.get("name", "")) != "":
 		var sp: Vector2 = _to_px(_next_station["pos"], center, scale)
 		last_station_px = sp
@@ -367,7 +333,6 @@ func _draw_canvas() -> void:
 			var lx: float = clampf(sp.x + 7.0, 2.0, mw - fb.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(lsize))).x - 4.0)
 			var ly: float = clampf(sp.y + fb.get_ascent(lsize), fb.get_ascent(lsize) + 1.0, mh - 3.0)
 			_canvas_txt(fb, Vector2(lx, ly), label, lsize, STATION_COL)
-	# Next signal marker: dot in the aspect colour with its distance.
 	if not _next_signal.is_empty() and bool(_next_signal.get("known", false)) and _next_signal.has("pos"):
 		var gp: Vector2 = _to_px(_next_signal["pos"], center, scale)
 		last_signal_px = gp
@@ -382,7 +347,6 @@ func _draw_canvas() -> void:
 			var sx: float = clampf(gp.x - sw * 0.5, 2.0, mw - sw - 4.0)
 			var sy: float = clampf(gp.y - 8.0, fb.get_ascent(lsize2) + 1.0, mh - 3.0)
 			_canvas_txt(fb, Vector2(sx, sy), stxt, lsize2, scol)
-	# Train marker: amber arrow that turns with the heading.
 	var tp: Vector2 = _to_px(_train, center, scale)
 	last_train_px = tp
 	last_train = _train

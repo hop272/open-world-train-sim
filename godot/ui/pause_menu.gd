@@ -1,8 +1,7 @@
 extends CanvasLayer
-## OpenRails-style pause window, Key Commands page and Content Report page.
-## Match of the Rust Open World src/menu_pause.rs look and wording.
-## Black panel, thin white border, white text rows, thin white lines.
-## API: setup(host), open(notice), close(), is_menu_open(), set_notice(s),
+
+## Pause window, Key Commands page and Content Report page.
+## API: setup(host), open(notice), close(), set_notice(s),
 ##      handle_key(event_key) -> bool, refresh_report().
 
 const FONT_REGULAR := "res://ui/fonts/LiberationSans-Regular.ttf"
@@ -13,7 +12,6 @@ const WHITE := Color(1.0, 1.0, 1.0, 1.0)
 const DIM := Color(0.72, 0.72, 0.72, 1.0)
 const LINE := Color(0.92, 0.92, 0.92, 1.0)
 const HOVER := Color(0.16, 0.16, 0.16, 1.0)
-const PRESSED := Color(0.27, 0.27, 0.27, 1.0)
 const OVERLAY := Color(0.0, 0.0, 0.0, 0.12)
 
 const ROW_LABELS := [
@@ -27,9 +25,6 @@ const ROW_LABELS := [
 	["quit", "Quit Open World Train Sim (Alt + F4)"],
 ]
 
-# Godot Open World key list, matching the real bindings in train_session.gd,
-# main.gd and the pause menu. Split at PAUSE MENU for two columns. Actions
-# that cannot work yet (G, X, Z) are marked with * and explained in NOTES.
 const CONTROLS_TEXT := """DRIVING
   W / S, Up / Down ...... Throttle up / down
   D / A, Right / Left ... Brake apply / release
@@ -172,10 +167,6 @@ func close() -> void:
 	set_process(false)
 
 
-func is_menu_open() -> bool:
-	return visible and _mode == "menu"
-
-
 func set_notice(s: String) -> void:
 	_notice = s
 	_queue()
@@ -268,7 +259,6 @@ func handle_key(k: InputEventKey) -> bool:
 			back_to_menu()
 			return true
 		return false
-	# Pause menu rows.
 	match key:
 		KEY_ESCAPE, KEY_ENTER, KEY_KP_ENTER:
 			_trigger("resume")
@@ -364,7 +354,6 @@ func _layout() -> void:
 			_cond_rects.append({"key": key, "minus": minus, "value": val, "plus": plus, "y": cy})
 			row_i += 1
 		_live_rects["time"] = Rect2(rx + rw - 92.0, cy + 0.0, 0.0, 0.0)
-		# Time live button sits under the 4 time rows (after 4th row at cy).
 		var time_btn := Rect2(rx + rw - 92.0, _cond_rects[3]["y"] + 25.0, 92.0, 20.0)
 		_live_rects["time"] = time_btn
 		_live_rects["weather"] = Rect2(rx + rw - 108.0, _cond_rects[6]["y"] + 25.0, 108.0, 20.0)
@@ -489,7 +478,6 @@ func _on_draw() -> void:
 
 func _draw_pause(fr: Font, fb: Font) -> void:
 	_title(_panel, "Pause Menu")
-	# Left column rows: 300 px wide, thin white line below each row.
 	for i in range(ROW_LABELS.size()):
 		var r: Rect2 = _row_rects[i]
 		var id := "row:" + str(ROW_LABELS[i][0])
@@ -497,11 +485,9 @@ func _draw_pause(fr: Font, fb: Font) -> void:
 			_root.draw_rect(Rect2(_panel.position.x, r.position.y, 300.0, 33.0), HOVER, true)
 		_text(fr, r.position.x, r.position.y + (33.0 - fr.get_height(13.5)) * 0.5, str(ROW_LABELS[i][1]), 13.5, WHITE, r.size.x, HORIZONTAL_ALIGNMENT_CENTER)
 		_root.draw_line(Vector2(_panel.position.x, r.position.y + 32.5), Vector2(_panel.position.x + 300.0, r.position.y + 32.5), LINE, 1.0)
-	# Notice line under the rows (Rust SaveNoticeLabel: dim, centred).
 	var ny: float = _panel.position.y + 34.0 + float(ROW_LABELS.size()) * 33.0 + 6.0
 	if _notice != "":
 		_root.draw_multiline_string(fr, Vector2(_panel.position.x + 8.0, ny + fr.get_ascent(11.0)), _notice, HORIZONTAL_ALIGNMENT_CENTER, 284.0, 11, -1, DIM)
-	# Right column: working Open World Time and Weather controls.
 	var col_x: float = _panel.position.x + 300.0
 	_root.draw_line(Vector2(col_x, _panel.position.y + 34.0), Vector2(col_x, _panel.end.y), LINE, 1.0)
 	var rx: float = col_x + 8.0
@@ -585,7 +571,6 @@ func _draw_report(fr: Font, fb: Font) -> void:
 
 
 func refresh_report_silent() -> void:
-	# Refresh the report text in place while paused (counts can change as tiles load).
 	if _host != null and _host.has_method("_content_report_lines"):
 		_report_lines = _host._content_report_lines()
 

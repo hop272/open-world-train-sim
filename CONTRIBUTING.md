@@ -10,8 +10,10 @@ easiest to review and merge.
 3. Run these checks before you open the pull request:
 
    ```sh
-   cargo fmt --all --check
-   tools/proof_display.sh cargo test --release --offline
+   bash godot/tools/build_native.sh
+   GODOT_CPP=/path/to/godot-cpp bash godot/trains/native/build.sh
+   godot --headless --path godot --import
+   godot --path godot
    ```
 
 4. Open the pull request and say what you tested.

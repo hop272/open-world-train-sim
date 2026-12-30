@@ -10,51 +10,32 @@ Some third-party parts keep their own licences. They are listed below.
 
 | Project | Licence | Use |
 | --- | --- | --- |
-| [Bevy](https://bevyengine.org) 0.20.1 (`bevy`, `bevy_ui`) | MIT OR Apache-2.0 | Engine: rendering, UI, audio, input, windowing |
-| [ron](https://github.com/ron-rs/ron) 0.12.3 | MIT OR Apache-2.0 | Route and train data files |
-| [serde](https://serde.rs) 1.0.230 | MIT OR Apache-2.0 | Data file decoding |
-| [serde_json](https://github.com/serde-rs/json) 1.0.157 | MIT OR Apache-2.0 | OpenStreetMap and Open-Meteo JSON |
-| [ureq](https://github.com/algesten/ureq) 2.12.1 | MIT OR Apache-2.0 | Open World HTTPS fetch |
-| [flate2](https://github.com/rust-lang/flate2-rs) 1.1.11 | MIT OR Apache-2.0 | Copernicus DEM GeoTIFF sub-tile decompression |
-| [image](https://github.com/image-rs/image) 0.25.10 | MIT OR Apache-2.0 | Open World basemap tile decode |
-| [rusqlite](https://github.com/rusqlite/rusqlite) 0.44.0 (bundled SQLite) | MIT, SQLite public domain | OS Open Zoomstack GeoPackage read |
-| [zip](https://github.com/zip-rs/zip2) 9.10.1 | MIT | Network Rail Track Model and OS zip read |
-| Rust standard library and the crates Bevy pulls in | MIT OR Apache-2.0 (see each crate) | Build and run time |
-
-The repository does not include `Cargo.lock`. The versions above come from
-`Cargo.toml`. Each crate that Bevy pulls in has its own licence file. Most use
-MIT OR Apache-2.0; some use other licences such as BSD or Zlib. Check each
-crate before a release.
+| [godot-cpp](https://github.com/godotengine/godot-cpp) 4.5 | MIT | GDExtension C++ bindings, cloned by `godot/tools/get_godot_cpp.sh` |
+| [nlohmann/json](https://github.com/nlohmann/json) 3.11.3 | MIT | JSON read and write in the world core |
+| [miniz](https://github.com/richgel999/miniz) 3.0.0 | Public domain / Unlicense, with an MIT-style notice in the source | Zip and deflate read/write |
+| earcut | Vendored header, no licence text included in the repo | Polygon triangulation |
+| zstd 1.5.6, PROJ 9.5.1, libcurl headers | zstd: BSD-3-Clause or GPLv2; PROJ: MIT; libcurl: curl licence | Headers under `godot/data/third_party` |
 
 The game links against system libraries (Vulkan loader, X11, Wayland, ALSA,
 libxkbcommon). These are not bundled with this repository.
 
 ## Development tools
 
-`assets/sounds/generate.py`, `tools/openworld_proof.py`,
-`tools/test_openworld_proof.py`, `tools/proof_display.sh` and
+`tools/proof_display.sh`, `tools/make_appimage.sh` and
 `tools/openworld/build_basemap.py` are our own code. `tools/proof_display.sh`
 downloads Ubuntu packages into a private temp folder to provide a headless
 display and software Vulkan for proof runs; those packages keep their own
 licences and are not redistributed with this repository.
 
-## Shaders
-
-- `src/shaders/fsr.wesl`: FidelityFX Super Resolution 1 (EASU and RCAS), ported
-to WGSL for Bevy. Derived from AMD FidelityFX FSR1 `ffx_fsr1.h`.
-Licence: MIT. Copyright (C) 2021 Advanced Micro Devices, Inc.
-- `assets/shaders/terrain_overlay.wesl`: written for this project. It follows
-the OpenRails terrain shader approach. No OpenRails code is copied.
-
 ## Fonts
 
-- `assets/fonts/LiberationSans-Regular.ttf`
-- `assets/fonts/LiberationSans-Bold.ttf`
+- `godot/ui/fonts/LiberationSans-Regular.ttf`
+- `godot/ui/fonts/LiberationSans-Bold.ttf`
 
 Liberation Sans, version 2.1.5. Licence: SIL Open Font License 1.1.
 Copyright (c) 2010 Google Corporation. Copyright (c) 2012 Red Hat, Inc.
 Liberation is a trademark of Red Hat, Inc. The font files stay under the SIL
-Open Font License. The full licence text is in `assets/fonts/OFL.txt`.
+Open Font License. The full licence text is in `godot/ui/fonts/OFL.txt`.
 
 ## Map and track data
 
@@ -70,8 +51,9 @@ is used.
 
 ## Game content
 
-Routes, trains, sounds, textures, shapes and scenery in `assets/` and `src/`
-were made for this project, by hand or by generated code. They are part of
+Routes, trains, sounds, textures, shapes and scenery in `godot/` and
+`assets/openworld/basemap.bin` were made for this project, by hand or by
+generated code. They are part of
 Open World Train Sim, copyright © 2026 Struan (hop272), under the Anti-Capitalist
 Software License v1.4, except where a different licence is stated above.
 
@@ -80,14 +62,8 @@ Software License v1.4, except where a different licence is stated above.
   Wikipedia class pages and Railway Performance Society data. Facts are not
   copyrightable and no text was copied from those sources. Liveries are
   approximate; no trade marks or logos are included.
-- **Sample OpenRails route and train** (`assets/openrails/`): the `SampleLine`
-  route and the `Sample` train were written for this project. They follow the
-  *format* of MSTS/OpenRails text files. No MSTS or OpenRails files, shapes,
-  routes or trains are redistributed. The file
-  `assets/openrails/SampleLine/textures/CC0.txt` is a marker that the loader
-  checks; its text says CC0 1.0. The textures are our own work.
-- **Sounds** (`assets/sounds/*.wav`): eight 16-bit WAV files generated by
-  `assets/sounds/generate.py`, which is our own code. No recorded or
+- **Sounds** (`godot/trains/assets/sounds/*.wav`): eight 16-bit WAV files
+  made for this project by our own generator code. No recorded or
   third-party samples.
 
 ## OpenRails and MSTS
@@ -154,4 +130,4 @@ OpenStreetMap, elevation, model or texture data is stored in this repository.
   the game reads the zip read-only, never unpacks it and does not ship it.
   Credit line: `Contains Network Rail Track Model data © Network Rail (Open
   Government Licence v3.0)`.
-- **Open World PBR textures**: all Open World albedo, normal and roughness maps and the foliage and grass alpha cards are our own work. The game generates them at load time in `src/openworld/procedural.rs` from our own periodic noise and pattern code, so no texture image files are shipped. No third-party texture packs, photo scans or GPL assets are used and no textures.com content is used.
+- **Open World PBR textures**: all Open World albedo, normal and roughness maps and the foliage and grass alpha cards are our own work. The world core generates them at load time from our own periodic noise and pattern code, so no texture image files are shipped. No third-party texture packs, photo scans or GPL assets are used and no textures.com content is used.

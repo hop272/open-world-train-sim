@@ -45,7 +45,7 @@ def fetch_osm(cache, name, south, west, north, east):
         print("osm cache hit:", path, os.path.getsize(path), "bytes")
         return path
     bbox = "%.6f,%.6f,%.6f,%.6f" % (south, west, north, east)
-    # Same layers as the Rust Open World corridor query (corridor.rs):
+    # Same layers as the corridor query in godot/data/src/osm.cpp:
     # rail, stations, platforms, rail nodes, buildings, roads, water, land
     # use, barriers, trees, lamps and small street furniture.
     query = (

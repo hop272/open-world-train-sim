@@ -1,17 +1,33 @@
-/target/
-/target
-/Cargo.lock
+# Runtime data and local caches
 localdata/
 localdata/os
-files/
-logs/
 *.log
 .cache/
 __pycache__/
 *.pyc
+
+# Proof frames
 proof/
-proof-shots/
-shots/
-.VSCodeCounter/
-/proof_shots/
+
+# Exported game packages
 /dist/
+/build/
+/export/
+
+# Godot editor and import folders (hold local paths and imported assets)
+.godot/
+godot/.godot/
+godot/export/
+
+# Built GDExtension libraries
+*.so
+*.a
+*.o
+
+# C++ native build folders and the godot-cpp checkout
+godot/native/build/
+godot/native/third_party/godot-cpp/
+godot/trains/native/bin/
+godot/trains/native/build/
+godot/data/build/
+godot/lineside/build/
