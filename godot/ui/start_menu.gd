@@ -599,7 +599,7 @@ func _opt_value(key: String) -> String:
 		"quality":
 			return str(s.get("quality", "Medium"))
 		"fsr":
-			return "On" if bool(s.get("fsr", true)) else "Off"
+			return "On" if bool(s.get("fsr", false)) else "Off"
 		"sharpen":
 			return "On" if bool(s.get("sharpen", true)) else "Off"
 		"sharpen_amount":
@@ -685,7 +685,7 @@ func _opt_step(row: int, delta: int) -> void:
 			var i: int = OPT_QUALITIES.find(str(s.get("quality", "Medium")))
 			s["quality"] = OPT_QUALITIES[posmod((i if i >= 0 else 1) + delta, OPT_QUALITIES.size())]
 		"fsr":
-			s["fsr"] = not bool(s.get("fsr", true))
+			s["fsr"] = not bool(s.get("fsr", false))
 		"sharpen":
 			s["sharpen"] = not bool(s.get("sharpen", true))
 		"sharpen_amount":

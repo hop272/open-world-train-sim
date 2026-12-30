@@ -96,11 +96,11 @@ func _draw() -> void:
 	var fb := _f(true)
 	if fr == null or fb == null:
 		return
-	# Scale the text with the window height (720p base, capped at 1.5x for 1080p).
-	var ui: float = clampf(size.y / 720.0, 1.0, 1.5)
-	var cap_size: float = 13.0 * ui
-	var val_size: float = 15.0 * ui
-	var col_w: float = 118.0 * ui
+	# Scale the text with the window height (1080p base, small range).
+	var ui: float = clampf(size.y / 1080.0, 0.9, 1.15)
+	var cap_size: float = 11.0 * ui
+	var val_size: float = 13.0 * ui
+	var col_w: float = 88.0 * ui
 	# Open World uses mph and the local 24-hour clock.
 	var conv: float = 0.621371
 	var unit_txt := "mph"
@@ -195,9 +195,9 @@ func _draw() -> void:
 	last_colours = colours.duplicate()
 
 	# One column at the top left: caption, then the bold value.
-	var x := 14.0 * ui
-	var y := 12.0 * ui
-	var row_h: float = maxf(fr.get_height(cap_size), fb.get_height(val_size)) + 2.0 * ui
+	var x := 12.0 * ui
+	var y := 10.0 * ui
+	var row_h: float = maxf(fr.get_height(cap_size), fb.get_height(val_size)) + 0.5 * ui
 	var cap_h: float = fr.get_height(cap_size)
 	var val_h: float = fb.get_height(val_size)
 	for name in ROWS:
