@@ -1904,7 +1904,10 @@ func _preview_text() -> Array:
 	if bool(_plan.get("has_maxspeed", false)):
 		speed = "%.0f km/h" % float(_plan.get("maxspeed_kmh", 0.0))
 	var lines: Array = []
-	lines.append("Length: %.2f km by rail  ·  %d track(s)  ·  %d OSM way(s)" % [float(_plan.get("length_m", 0.0)) / 1000.0, int(_plan.get("tracks_max", 1)), int(_plan.get("way_count", 0))])
+	if str(_plan.get("source", "")) == "NWR":
+		lines.append("Length: %.2f km by rail  ·  %d track(s)  ·  %d NWR link(s) (NWR Track Model)" % [float(_plan.get("length_m", 0.0)) / 1000.0, int(_plan.get("tracks_max", 1)), int(_plan.get("links_used", _plan.get("way_count", 0)))])
+	else:
+		lines.append("Length: %.2f km by rail  ·  %d track(s)  ·  %d OSM way(s)" % [float(_plan.get("length_m", 0.0)) / 1000.0, int(_plan.get("tracks_max", 1)), int(_plan.get("way_count", 0))])
 	lines.append("Stations: %s" % st_text)
 	lines.append("Snap: start %.0f m, end %.0f m  ·  speed tag: %s" % [float(_plan.get("start_snap_m", 0.0)), float(_plan.get("end_snap_m", 0.0)), speed])
 	var el := "yes" if bool(_plan.get("electrified", false)) else "partly or no"

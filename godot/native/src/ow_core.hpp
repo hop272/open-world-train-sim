@@ -76,7 +76,8 @@ struct WorldConfig {
     // the start point in the heading direction.
     std::vector<double> route_lat, route_lon;
     // Network Rail Track Model zip and map source: "all" (NWR > OS > OSM),
-    // "nwr" (NWR + DEM only, no OpenStreetMap), "osm" (OSM only).
+    // "nwr" (NWR rail + DEM terrain, OpenStreetMap for stations, signals and
+    // lineside only), "osm" (OSM only).
     std::string nwr_zip;
     std::string map_source = "all";
 };

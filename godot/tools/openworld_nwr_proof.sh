@@ -2,7 +2,8 @@
 # NWR Track Model proof: imports a made-up Track Model zip (OW_NWR_ZIP), checks
 # bad-file errors, index build and reuse, the Options Map source row, plans
 # Stirling - Dunblane from NWR link geometry on the map, drives it on All
-# sources and on NWR only, and plans it on OSM only for the source report.
+# sources, NWR only and OSM only, checks the source report rows and the NWR
+# only HUD (next station, next signal, gradient).
 # Saves frames and prints [NWR_PROOF] lines and a final RESULT. Delete OUT_DIR,
 # OW_NWR_ZIP and the temporary folders after use; never commit.
 set -euo pipefail

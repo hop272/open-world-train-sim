@@ -673,8 +673,8 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 	var note := ""
 	var map_source := str(store.settings.get("map_source", "All")) if store != null else "All"
 	# Missing area data: download on the loading screen, with real file counts.
-	# NWR only uses NWR links plus DEM; no OpenStreetMap area is downloaded.
-	if map_source != "NWR only" and map_screen != null and map_screen.has_method("cached_area_for_point"):
+	# NWR only still downloads OpenStreetMap for stations, signals and lineside.
+	if map_screen != null and map_screen.has_method("cached_area_for_point"):
 		var cached: Dictionary = map_screen.cached_area_for_point(point)
 		if not cached.is_empty():
 			point["area"] = str(cached.get("area", ""))

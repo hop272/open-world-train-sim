@@ -2,9 +2,11 @@ extends RefCounted
 # NWR Track Model proof (OW_NWR_PROOF=<dir>, OW_NWR_ZIP=<zip>), run from main.gd.
 # Imports a made-up Track Model zip, checks bad-file errors, index build and
 # reuse, plans Stirling - Dunblane from NWR link geometry on the map, then
-# drives the route on All sources and on NWR only. Saves map and driving
-# frames, prints the source report, profile and memory. Temporary output only:
-# delete the folder after the run.
+# drives the route on All sources, NWR only and OSM only. Checks the source
+# report rows for all three modes and that the NWR only HUD shows a next
+# station, a next signal and the gradient. Saves map and driving frames,
+# prints the source report, profile and memory. Temporary output only: delete
+# the folder after the run.
 
 var failed := false
 var dir := ""
@@ -102,23 +104,55 @@ func _drive_mode(host, m, mode: String, tag: String) -> void:
 		int(st.get("nwr_switches_found", 0)), int(st.get("nwr_switches_used", 0)), int(st.get("nwr_switches_fallback", 0)),
 		int(st.get("nwr_profile_source", 0)), int(st.get("nwr_profile_links", 0)), int(st.get("nwr_profile_joints", 0)),
 		float(st.get("nwr_grad_min_pct", 0.0)), float(st.get("nwr_grad_max_pct", 0.0)), float(st.get("nwr_joint_step_max_pct", 0.0))])
-	print("[NWR_PROOF] %s report:\n%s" % [tag, str(world.source_report())])
+	var rep := str(world.source_report())
+	print("[NWR_PROOF] %s report:\n%s" % [tag, rep])
+	# Every mode must name the source of each data type on its own row.
+	for row in ["Route:", "Other rails:", "Terrain:", "Stations:", "Signals:", "Lineside:"]:
+		if rep.find(row) < 0:
+			_fail("%s: source report has no '%s' row" % [tag, row])
+	if tag == "02_nwr_only":
+		for need in ["Map source: NWR only", "Other rails: NWR links only", "OpenStreetMap rail is off", "Terrain: Copernicus DEM only", "OpenStreetMap land cover and water are off", "Stations: OpenStreetMap", "Signals: OpenStreetMap", "Lineside: OpenStreetMap"]:
+			if rep.find(need) < 0:
+				_fail("02_nwr_only: source report missing '%s'" % need)
 	var note := str(world.nwr_note())
 	if note != "":
 		print("[NWR_PROOF] %s nwr_note: %s" % [tag, note])
-	print("[NWR_PROOF] %s stats: route_len=%.0f m track_len=%.0f m ways=%d frogs=%d crossings=%d stations=%d buildings=%d" % [
+	print("[NWR_PROOF] %s stats: route_len=%.0f m track_len=%.0f m ways=%d frogs=%d crossings=%d stations=%d platforms=%d" % [
 		tag, float(st.get("routes_last_s", 0.0)) - float(st.get("routes_first_s", 0.0)), float(st.get("track_len", 0.0)),
-		int(st.get("ways", 0)), int(st.get("frogs", 0)), int(st.get("crossings", 0)), int(st.get("stations", 0)), int(st.get("buildings_placed", 0))])
-	# Drive a stretch at line speed so the frame shows the track ahead and the HUD.
-	session.sim.set_s_front(minf(path.length - 40.0, 220.0))
+		int(st.get("ways", 0)), int(st.get("frogs", 0)), int(st.get("crossings", 0)), int(st.get("stations", 0)), int(st.get("platforms", 0))])
+	# Drive a stretch where a station and a signal both lie ahead, so the frame
+	# shows the track ahead and the HUD with a next station, signal and grade.
+	var drive_s := minf(path.length - 60.0, 220.0)
+	for cand in [220.0, 350.0, 500.0, 700.0, 900.0, 1200.0, 1600.0, 2000.0]:
+		if float(cand) < path.length - 120.0:
+			var nsx: Dictionary = session._next_station_ahead(float(cand))
+			var nsg: Dictionary = session._next_signal_ahead(float(cand), path.speed_limit_for(float(cand), session.sim.consist_length()))
+			if not nsx.is_empty() and bool(nsg.get("known", false)) and float(nsg.get("dist_m", 0.0)) > 250.0 and float(nsx.get("dist_m", 0.0)) > 150.0:
+				drive_s = float(cand)
+				break
+	session.sim.set_s_front(drive_s)
 	session.sim.set_throttle(5)
-	session.sim.set_speed_mps(28.0)
+	session.sim.set_speed_mps(20.0)
 	session.refresh_view()
 	var s0: float = session.sim.get_s_front()
-	for i in range(45):
+	for i in range(30):
 		await host.get_tree().process_frame
 	await RenderingServer.frame_post_draw
 	var s1: float = session.sim.get_s_front()
+	var nst: Dictionary = session._next_station_ahead(s1)
+	var nsig: Dictionary = session._next_signal_ahead(s1, path.speed_limit_for(s1, session.sim.consist_length()))
+	var grd: float = float(path.sample(s1).get("grade", 0.0))
+	var hv: Dictionary = session.hud.last_values if session.hud != null else {}
+	print("[NWR_PROOF] %s hud: s=%.0f station='%s' (%.0f m) signal_known=%s aspect='%s' (%.0f m) grade=%.2f%% | HUD STATION='%s' SIGNAL='%s' GRADE='%s' | stations_ahead=%d signals_ahead=%d" % [
+		tag, s1, str(nst.get("name", "")), float(nst.get("dist_m", 0.0)), str(nsig.get("known", false)), str(nsig.get("aspect", "")), float(nsig.get("dist_m", 0.0)), grd,
+		str(hv.get("STATION", "")), str(hv.get("SIGNAL", "")), str(hv.get("GRADE", "")), session._stations_ahead.size(), session._signals_ahead.size()])
+	if tag == "02_nwr_only":
+		if nst.is_empty() or str(nst.get("name", "")) == "" or str(hv.get("STATION", "--")) == "--":
+			_fail("02_nwr_only: HUD has no next station ahead (HUD STATION='%s')" % str(hv.get("STATION", "")))
+		if not bool(nsig.get("known", false)) or str(hv.get("SIGNAL", "No signal ahead")) == "No signal ahead":
+			_fail("02_nwr_only: HUD has no next signal ahead (HUD SIGNAL='%s')" % str(hv.get("SIGNAL", "")))
+		if str(hv.get("GRADE", "")) == "":
+			_fail("02_nwr_only: HUD has no gradient")
 	print("[NWR_PROOF] %s drive: s %.1f -> %.1f m speed=%.1f km/h rss=%.0f MB" % [tag, s0, s1, session.sim.speed_kmh(), _rss_mb()])
 	await _shot(host, "%s_drive.png" % tag)
 	session.sim.set_throttle(0)
@@ -213,16 +247,10 @@ func run(host, out_dir: String) -> void:
 	print("[NWR_PROOF] options Map source cycle: %s" % str(seq))
 	if seq != ["All", "NWR only", "OSM only", "All"]:
 		_fail("Map source row did not cycle correctly: %s" % str(seq))
-	# 4. Drive the route on All sources and on NWR only.
+	# 4. Drive the route in all three Map source modes.
 	await _drive_mode(host, m, "All", "01_all")
 	await _drive_mode(host, m, "NWR only", "02_nwr_only")
-	# 5. OSM only plan for the source report (OSM rail tiles must load).
-	var osm_plan: Dictionary = await _plan_mode(host, m, "OSM only")
-	_print_plan("03_osm_only", m)
-	if m._preview_state == "ready" and not osm_plan.is_empty():
-		await _shot(host, "03_osm_only_map_plan.png")
-	else:
-		print("[NWR_PROOF] OSM only map plan not ready: state=%s error='%s' (OSM tiles need network)" % [str(m._preview_state), str(m._preview_error)])
+	await _drive_mode(host, m, "OSM only", "03_osm_only")
 	host._stop_drive()
 	if host._menu_layer != null:
 		host._menu_layer.visible = true

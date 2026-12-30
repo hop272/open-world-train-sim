@@ -1047,6 +1047,8 @@ static void load_ground_features(World::Impl &I, const WorldConfig &cfg, const J
             }
             continue;
         }
+        // ---- NWR only: land cover and water are off; buildings and roads stay.
+        const bool land_off = (cfg.map_source == "nwr");
         // ---- highways: road beds and verges
         if (!highway.empty() && highway != "bus_stop" && highway != "elevator" && highway != "via_ferrata") {
             if (tags->has("bridge") || tags->has("tunnel") || tags->has("covered")) continue;
@@ -1085,6 +1087,7 @@ static void load_ground_features(World::Impl &I, const WorldConfig &cfg, const J
             }
             continue;
         }
+        if (land_off) continue;
         // ---- waterways: rivers and canals as valley-following beds.
         // A closed river polygon tagged natural=water is still water, not a
         // line around its bank.
@@ -1166,6 +1169,7 @@ static void load_ground_features(World::Impl &I, const WorldConfig &cfg, const J
             }
             continue;
         }
+        if (cfg.map_source == "nwr") continue; // NWR only: no OpenStreetMap land cover or water
         std::string kind = area_kind_of(*tags);
         if (kind.empty()) continue;
         for (auto &outer : outers) {
@@ -1210,17 +1214,29 @@ bool World::load_data() {
     }
     JValue root;
     const JValue *els = nullptr;
-    if (map_nwr_only) {
-        // Map source NWR only: OpenStreetMap is off for terrain and rail.
-        I.node_tags.clear();
-    } else {
+    // Map source NWR only: OpenStreetMap still supplies stations, platforms,
+    // signals, bridges, tunnels and other lineside, but not rail, land cover or water.
     std::string osm_path = cfg.cache_dir + "/osm_" + cfg.area + ".json";
     std::string text;
-    if (!read_text_file(osm_path, text)) { error = "missing OSM cache file " + osm_path; return false; }
-    JParser parser(text);
-    if (!parser.parse(root)) { error = "bad OSM JSON in " + osm_path; return false; }
-    els = root.get("elements");
-    if (!els || els->type != JValue::Arr) { error = "OSM JSON has no elements"; return false; }
+    bool osm_ok = read_text_file(osm_path, text);
+    if (osm_ok) {
+        JParser parser(text);
+        if (!parser.parse(root)) osm_ok = false;
+        else {
+            els = root.get("elements");
+            if (!els || els->type != JValue::Arr) { els = nullptr; osm_ok = false; }
+        }
+    }
+    if (!osm_ok) {
+        els = nullptr;
+        if (map_nwr_only) {
+            I.nwr_note += "OpenStreetMap file missing or bad for lineside: " + osm_path + ". ";
+        } else {
+            error = text.empty() ? ("missing OSM cache file " + osm_path) : ("bad OSM JSON in " + osm_path);
+            return false;
+        }
+    }
+    if (els) {
 
     static const std::set<std::string> dead_keys = {"abandoned", "disused", "dismantled", "razed", "removed", "lifted", "proposed", "construction"};
     auto is_dead = [&](const JValue &tags) {
@@ -1246,6 +1262,7 @@ bool World::load_data() {
         if (type != "way") continue;
         const JValue *tags = e.get("tags");
         if (!tags) continue;
+        if (map_nwr_only) continue; // Map source NWR only: OpenStreetMap rail is off
         std::string rw = tags->s("railway");
         if (rw != "rail" && rw != "light_rail") continue; // live standard-gauge rail only
         std::string gauge = tags->s("gauge");
@@ -3815,57 +3832,70 @@ static void load_rail_spans(World &W, World::Impl &I, const WorldConfig &c) {
     W.spans = I.spans;
 }
 
-// Plain words for the log and the Content report: which source supplied the
-// route, the other rails and the terrain.
+// Plain words for the log and the Content report: one row for each data type
+// (route, other rails, terrain, stations, signals, lineside) shows its source
+// for the active map source mode.
 static std::string make_source_report(const WorldStats &st, const WorldConfig &cfg, bool nwr_used, std::string &nwr_note) {
     std::string mode = cfg.map_source == "nwr" ? "NWR only" : (cfg.map_source == "osm" ? "OSM only" : "All sources");
-    std::string route_src, other_src, terrain_src, lineside_src;
+    const std::string cnt = std::to_string(st.stations) + " stations, " + std::to_string(st.platforms) + " platforms on this world";
+    const std::string osm_terrain = "Copernicus DEM ground + OpenStreetMap land cover, water, buildings and roads";
+    const std::string osm_stations = "OpenStreetMap stations and platforms (" + cnt + ")";
+    const std::string osm_signals = "OpenStreetMap signal nodes and signal boxes";
+    const std::string osm_lineside = "OpenStreetMap platforms, buildings, roads, paths, bridges, tunnels and lineside scenery";
+    std::string route_src, other_src, terrain_src, stations_src, signals_src, lineside_src;
     if (cfg.map_source == "osm") {
-        route_src = "OpenStreetMap rail";
+        route_src = "OpenStreetMap rail (NWR is off)";
         other_src = "OpenStreetMap rail";
-        terrain_src = "Copernicus DEM ground + OpenStreetMap buildings, roads, lineside";
-        lineside_src = "OpenStreetMap";
+        terrain_src = osm_terrain;
+        stations_src = osm_stations;
+        signals_src = osm_signals;
+        lineside_src = osm_lineside;
+    } else if (cfg.map_source == "nwr") {
+        if (nwr_used) {
+            route_src = "NWR Track Model link geometry" + std::string(st.nwr_profile_links > 0 ? " (vertical profile from NWR/DEM along the links)" : "");
+            other_src = "NWR links only (" + std::to_string(st.nwr_links_loaded) + " in the corridor window); OpenStreetMap rail is off";
+        } else {
+            route_src = "none (NWR only, no links loaded)";
+            other_src = "none";
+        }
+        terrain_src = "Copernicus DEM only; OpenStreetMap land cover and water are off";
+        stations_src = "OpenStreetMap stations and platforms (" + cnt + "), matched to the NWR route";
+        signals_src = osm_signals;
+        lineside_src = osm_lineside;
     } else if (nwr_used) {
         route_src = "NWR Track Model link geometry" + std::string(st.nwr_profile_links > 0 ? " (vertical profile from NWR/DEM along the links)" : "");
-        if (cfg.map_source == "nwr") {
-            other_src = "NWR links only (" + std::to_string(st.nwr_links_loaded) + " in the corridor window); OpenStreetMap rail is off";
-            terrain_src = "Copernicus DEM only (OpenStreetMap off for terrain and rail)";
-            lineside_src = "off (NWR only: no OpenStreetMap platforms, roads or buildings)";
-        } else {
-            other_src = "NWR links first (" + std::to_string(st.nwr_links_loaded) + " in the corridor window); OpenStreetMap rail only for gaps outside 30 m of NWR (" + std::to_string(st.nwr_links_dropped_osm) + " OSM edges dropped as duplicates); OS Open Zoomstack has no rail layer in this build";
-            terrain_src = "Copernicus DEM ground + OpenStreetMap buildings, roads and lineside";
-            lineside_src = "OpenStreetMap";
-        }
-    } else if (cfg.map_source == "nwr") {
-        route_src = "none (NWR only, no links loaded)";
-        other_src = "none";
-        terrain_src = "Copernicus DEM only (OpenStreetMap off)";
-        lineside_src = "off";
+        other_src = "NWR links first (" + std::to_string(st.nwr_links_loaded) + " in the corridor window); OpenStreetMap rail only for gaps outside 30 m of NWR (" + std::to_string(st.nwr_links_dropped_osm) + " OSM edges dropped as duplicates); OS Open Zoomstack has no rail layer in this build";
+        terrain_src = osm_terrain;
+        stations_src = osm_stations;
+        signals_src = osm_signals;
+        lineside_src = osm_lineside;
     } else {
         route_src = "OpenStreetMap rail (NWR not used: " + std::string(cfg.nwr_zip.empty() ? "no zip chosen" : "index open failed") + ")";
         other_src = "OpenStreetMap rail";
-        terrain_src = "Copernicus DEM ground + OpenStreetMap buildings, roads, lineside";
-        lineside_src = "OpenStreetMap";
+        terrain_src = osm_terrain;
+        stations_src = osm_stations;
+        signals_src = osm_signals;
+        lineside_src = osm_lineside;
     }
     std::string prof;
     if (st.nwr_profile_source == 1) prof = "NWR link heights";
     else if (st.nwr_profile_source == 2) prof = "DEM sampled along each NWR link + 90 m smoothing";
     else if (st.nwr_profile_source == 3) prof = "NWR link heights where present, DEM elsewhere";
-    char buf[1400];
+    char buf[1600];
     std::snprintf(buf, sizeof(buf),
-                  "Map source: %s. Route: %s. Other rails: %s. Terrain: %s. Lineside: %s. NWR profile: %s; links on route=%d, gradient range %.2f%%..%.2f%%, joints=%d, worst step at a joint=%.3f%%; NWR switch nodes found=%d used=%d fallback=%d",
-                  mode.c_str(), route_src.c_str(), other_src.c_str(), terrain_src.c_str(), lineside_src.c_str(),
+                  "Map source: %s.\nRoute: %s.\nOther rails: %s.\nTerrain: %s.\nStations: %s.\nSignals: %s.\nLineside: %s.\nNWR profile: %s; links on route=%d, gradient range %.2f%%..%.2f%%, joints=%d, worst step at a joint=%.3f%%; NWR switch nodes found=%d used=%d fallback=%d",
+                  mode.c_str(), route_src.c_str(), other_src.c_str(), terrain_src.c_str(), stations_src.c_str(), signals_src.c_str(), lineside_src.c_str(),
                   prof.empty() ? "none (OpenStreetMap/DEM)" : prof.c_str(), st.nwr_profile_links, st.nwr_grad_min_pct, st.nwr_grad_max_pct,
                   st.nwr_profile_joints, st.nwr_joint_step_max_pct, st.nwr_switches_found, st.nwr_switches_used, st.nwr_switches_fallback);
     std::string rep = buf;
     if (!nwr_note.empty()) {
-        rep += " ";
+        rep += "\n";
         rep += nwr_note;
     }
     if (st.nwr_switches_found > 0) {
-        rep += " Turnouts: NWR nodes with switch geometry (3 links) drive the switch assemblies; the Track Model has no separate switch-blade records, so the link curves are the switch geometry and the Hermite turnout remains the fallback.";
+        rep += "\nTurnouts: NWR nodes with switch geometry (3 links) drive the switch assemblies; the Track Model has no separate switch-blade records, so the link curves are the switch geometry and the Hermite turnout remains the fallback.";
     } else if (nwr_used) {
-        rep += " Turnouts: no NWR switch nodes in this corridor window; turnouts stay as the Hermite fallback.";
+        rep += "\nTurnouts: no NWR switch nodes in this corridor window; turnouts stay as the Hermite fallback.";
     }
     return rep;
 }
