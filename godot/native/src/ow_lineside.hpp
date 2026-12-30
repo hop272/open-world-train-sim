@@ -25,6 +25,16 @@ struct Board {
     double fx = 0, fy = 0, fz = 1;    // unit vector the board face looks along
 };
 
+// One placed tree (instanced by the Godot extension, never baked into a tile mesh).
+struct TreeInstance {
+    float x = 0.0f, y = 0.0f, z = 0.0f;   // trunk base, world metres
+    float yaw = 0.0f;                     // radians about Y
+    float height = 10.0f, width = 6.0f;   // metres
+    float r = 1.0f, g = 1.0f, b = 1.0f;   // foliage tint
+    float seed = 0.0f;                    // per-tree shape seed
+    int proto = 0;                        // 0 = broadleaf, 1 = conifer
+};
+
 struct CrossInfo {
     double x = 0, y = 0, z = 0; // deck centre (world)
     int tracks = 0;
@@ -98,6 +108,8 @@ struct Output {
     // Scenery (godot/scenery): buildings, signals, trees, bushes, barriers, water,
     // roads, rail bridges + tunnels. Counts per source dataset as name/value pairs.
     MeshData s_building, s_signal, s_tree, s_bush, s_barrier, s_water, s_road, s_structure;
+    std::vector<TreeInstance> trees;    // placed trees (instanced by the Godot extension)
+    double tree_tris = 0.0;             // full-detail triangle budget of the placed trees
     std::vector<std::pair<std::string, int>> scenery_stats;
     std::vector<std::array<double, 3>> signal_marks, building_marks;  // world (x, y, z)
     std::vector<std::array<double, 3>> lamp_marks;                     // platform lamp heads (x, y, z)

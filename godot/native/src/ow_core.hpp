@@ -122,6 +122,8 @@ struct TileGeom {
     // Scenery of this tile (streamed): buildings, signals, trees, bushes, barriers,
     // water, scenery roads, rail bridges + tunnels, with the tile's scenery counts.
     owx::MeshData s_building, s_signal, s_tree, s_bush, s_barrier, s_water, s_road, s_structure;
+    std::vector<owx::TreeInstance> s_trees;  // instanced trees of this tile (not baked)
+    double tree_tris = 0.0;                  // full-detail triangle budget of s_trees
     std::vector<std::pair<std::string, int>> scenery_stats;  // this tile's scenery counts
     std::vector<std::array<double, 3>> s_signal_marks, s_building_marks;
     double scenery_tris = 0.0;

@@ -172,10 +172,24 @@ struct SceneryCounts {
   int clearances_violations = 0;  // self-check: placed items found inside the track clearance
 };
 
+// One placed tree, drawn by instancing. x/y/z is the trunk base (world metres),
+// yaw turns the prototype around the vertical axis, height and width are the
+// full tree height and crown width in metres, r/g/b multiply the baked foliage
+// texture and seed varies the shape of one tree against its neighbours.
+struct TreeInstance {
+  float x = 0.0f, y = 0.0f, z = 0.0f;
+  float yaw = 0.0f;
+  float height = 10.0f, width = 6.0f;
+  float r = 1.0f, g = 1.0f, b = 1.0f;
+  float seed = 0.0f;
+  int proto = 0;  // 0 = broadleaf, 1 = conifer
+};
+
 struct SceneryScene {
   Mesh building_mesh;   // walls, roofs, chimneys, windows, doors
   Mesh signal_mesh;     // signal posts + heads, catenary masts, wires
-  Mesh tree_mesh;       // trunks + crowns
+  std::vector<TreeInstance> tree_instances;  // placed trees (instanced, not baked)
+  double tree_tris = 0.0;                    // full-detail triangle budget of the placed trees
   Mesh bush_mesh;       // bushes, hedges, scrub
   Mesh barrier_mesh;    // walls, fences, guard rails, lamps, traffic signals, furniture
   Mesh water_mesh;

@@ -92,47 +92,18 @@ void add_blob(Mesh& m, V2 p, double cy, double r, double up_k, double down_k, Co
   }
 }
 
-void add_cone(Mesh& m, V2 p, double y0, double y1, double r, Col col, double ang, bool cap_bottom, int sides = 6) {
-  Vec3 apex = W(p, y1);
-  Vec3 ring[8];
-  for (int k = 0; k < sides; ++k) {
-    double a = ang + k * 2.0 * 3.14159265358979 / sides;
-    ring[k] = W(p + V2{std::cos(a), std::sin(a)} * r, y0);
-  }
-  for (int k = 0; k < sides; ++k) {
-    Vec3 a = ring[k], b = ring[(k + 1) % sides];
-    tri_auto(m, a, b, apex, mul(col, 1.05));
-    if (cap_bottom) tri_auto(m, b, a, W(p, y0 - 0.02 * r), mul(col, 0.72));
-  }
-}
+// Full-detail (LOD0) triangles of one tree of each prototype: [0] broadleaf,
+// [1] conifer. The prototype meshes are built in godot/core/tree_mesh.gd; keep
+// these numbers in step with the counts that script prints at startup. They are
+// only used for triangle statistics, because the trees are drawn by instancing
+// and no tree geometry is baked into the tile mesh.
+const double kTreeTris[2] = {440.0, 210.0};
 
-void add_trunk(Mesh& m, V2 p, double y0, double y1, double r, Col bark, double ang, int sides = 5) {
-  Vec3 top = W(p, y1), bot = W(p, y0);
-  Vec3 ring[8];
-  for (int k = 0; k < sides; ++k) {
-    double a = ang + k * 2.0 * 3.14159265358979 / sides;
-    ring[k] = W(p + V2{std::cos(a), std::sin(a)} * r, y1);
-  }
-  Vec3 ring0[8];
-  for (int k = 0; k < sides; ++k) ring0[k] = Vec3{ring[k].x, y0, ring[k].z};
-  for (int k = 0; k < sides; ++k) {
-    Vec3 a = ring0[k], b = ring0[(k + 1) % sides], c = ring[(k + 1) % sides], d = ring[k];
-    Col c1 = mul(bark, 0.85 + 0.25 * (double)(k % 2));
-    tri_auto(m, a, b, c, c1);
-    tri_auto(m, a, c, d, c1);
-  }
-  (void)top; (void)bot;
-}
-
-Col bark_colour(std::uint32_t seed) {
-  double v = 0.85 + 0.3 * hash01(seed, 5, 11);
-  if (seed % 5 == 0) return mul(Col{0.62f, 0.60f, 0.55f}, v);  // birch bark
-  return mul(Col{0.36f, 0.29f, 0.22f}, v);
-}
-
-void add_tree(Mesh& m, V2 p, double gy, double H, double W, Sp sp, std::uint32_t seed) {
+// Add one placed tree. The look (trunk, branches, leaf cards, LODs) comes from
+// the shared prototype mesh; this only records where it stands, its size, turn,
+// colour tint and shape seed. Placement rules are unchanged.
+void add_tree(Ctx& c, V2 p, double gy, double H, double W, Sp sp, std::uint32_t seed) {
   SpeciesInfo si = species_info(sp);
-  double ang = hash01(seed, 1, 7) * 6.2831853;
   // Per-tree colour: brightness, a warm/cool hue shift and a little yellowing
   // so a stand of the same species does not read as one flat green mass.
   Col leaf = si.leaf;
@@ -140,35 +111,24 @@ void add_tree(Mesh& m, V2 p, double gy, double H, double W, Sp sp, std::uint32_t
   leaf.r = (float)((double)leaf.r * v * (0.86 + 0.30 * hash01(seed, 6, 7)));
   leaf.g = (float)((double)leaf.g * v * (0.88 + 0.24 * hash01(seed, 7, 7)));
   leaf.b = (float)((double)leaf.b * v * (0.80 + 0.26 * hash01(seed, 8, 7)));
-  Col bark = bark_colour(seed);
-  if (si.conifer) {
-    double r0 = std::min(0.48 * W, 0.30 * H);
-    add_trunk(m, p, gy - 0.35, gy + 0.36 * H, clampd(0.028 * H, 0.07, 0.32), bark, ang);
-    // Four overlapping skirts down to a pointed leader: a layered low-poly fir.
-    add_cone(m, p, gy + 0.16 * H, gy + 0.56 * H, r0 * 1.24, mul(leaf, 0.82), ang, true, 7);
-    add_cone(m, p, gy + 0.36 * H, gy + 0.74 * H, r0 * 1.02, mul(leaf, 0.94), ang + 0.45, true, 7);
-    add_cone(m, p, gy + 0.56 * H, gy + 0.90 * H, r0 * 0.78, mul(leaf, 1.04), ang + 0.9, true, 6);
-    add_cone(m, p, gy + 0.76 * H, gy + 1.02 * H, r0 * 0.48, mul(leaf, 1.14), ang + 1.3, true, 6);
-  } else {
-    double rk = clampd(0.032 * H, 0.08, 0.42);
-    add_trunk(m, p, gy - 0.35, gy + 0.58 * H, rk, bark, ang);
-    // A rounded crown built from a main clump plus uneven side and top lobes,
-    // each with its own size, height and light/shade variation.
-    double r1 = 0.90 + 0.24 * hash01(seed, 11, 7);
-    double r2 = 0.86 + 0.30 * hash01(seed, 12, 7);
-    add_blob(m, p + V2{std::cos(ang), std::sin(ang)} * (0.05 * W), gy + 0.64 * H, 0.50 * W, 0.86, 0.62, leaf, ang, 7);
-    for (int k = 0; k < 4; ++k) {
-      double a = ang + 1.15 + k * 1.57 + 0.35 * (hash01(seed, 20 + k, 7) - 0.5);
-      double rad = (0.22 + 0.10 * hash01(seed, 30 + k, 7)) * W;
-      double cy = gy + (0.46 + 0.24 * hash01(seed, 40 + k, 7)) * H;
-      double br = (0.28 + 0.10 * hash01(seed, 50 + k, 7)) * W;
-      Col lc = mul(leaf, 0.82 + 0.34 * hash01(seed, 60 + k, 7));
-      V2 off{std::cos(a), std::sin(a)};
-      add_blob(m, p + off * rad, cy, br * r1, 0.82, 0.70, lc, a, 6);
-    }
-    double ta = ang + 2.4;
-    add_blob(m, p + V2{std::cos(ta), std::sin(ta)} * (0.06 * W), gy + 0.84 * H, 0.30 * W * r2, 0.80, 0.62, mul(leaf, 1.14), ta + 0.4, 6);
-  }
+  // Tint = leaf colour / prototype base leaf colour, so the species palette
+  // still sets the colour and the baked leaf texture supplies leaf shape only.
+  Col ref = si.conifer ? Col{0.31f, 0.47f, 0.31f} : Col{0.48f, 0.62f, 0.32f};
+  TreeInstance t;
+  t.x = (float)p.x;
+  // Sink the trunk base a little into the ground so no gap shows on a slope.
+  t.y = (float)(gy - 0.035 * H);
+  t.z = (float)(-p.y);
+  t.yaw = (float)(hash01(seed, 1, 7) * 6.2831853);
+  t.height = (float)H;
+  t.width = (float)W;
+  t.r = (float)clampd(leaf.r / ref.r, 0.55, 1.40);
+  t.g = (float)clampd(leaf.g / ref.g, 0.55, 1.40);
+  t.b = (float)clampd(leaf.b / ref.b, 0.55, 1.40);
+  t.seed = (float)hash01(seed, 9, 11);
+  t.proto = si.conifer ? 1 : 0;
+  c.sc->tree_instances.push_back(t);
+  c.sc->tree_tris += kTreeTris[t.proto];
 }
 
 void add_bush(Mesh& m, V2 p, double gy, double size, std::uint32_t seed) {
@@ -194,7 +154,6 @@ double seg_dist(V2 p, V2 a, V2 b, V2* foot = nullptr) {
 
 void build_vegetation(Ctx& c) {
   SceneryCounts& cnt = c.sc->counts;
-  Mesh& tm = c.sc->tree_mesh;
   Mesh& bm = c.sc->bush_mesh;
   const double clearance = c.opt->clearance_half_m;
   const double dens = clampd(c.opt->vegetation_density, 0.2, 1.2);
@@ -232,7 +191,7 @@ void build_vegetation(Ctx& c) {
     if (blocked(p, s, off, radius)) continue;
     if (!clear_of_tracks(p, radius)) continue;
     double gy = c.ground(p);
-    add_tree(tm, p, gy, H, W, sp, seed);
+    add_tree(c, p, gy, H, W, sp, seed);
     c.check_clearance(p, radius, "mapped tree");
     cnt.trees_placed++;
   }
@@ -289,7 +248,7 @@ void build_vegetation(Ctx& c) {
             double W = H * si.width_ratio * (0.9 + 0.2 * hash01((long long)along, 9, seed));
             double radius = 0.5 * W;
             if (!blocked(p, s, off, radius) && clear_of_tracks(p, radius)) {
-              add_tree(tm, p, c.ground(p), H, W, sp, seed + (std::uint32_t)(along * 31));
+              add_tree(c, p, c.ground(p), H, W, sp, seed + (std::uint32_t)(along * 31));
               cnt.trees_placed++;
             }
           }
@@ -344,7 +303,7 @@ void build_vegetation(Ctx& c) {
           double W = H * si.width_ratio * (0.9 + 0.2 * hash01(ix, iy, 208));
           double radius = 0.5 * W;
           if (blocked(p, s, off, radius) || !clear_of_tracks(p, radius)) continue;
-          add_tree(tm, p, c.ground(p), H, W, sp, (std::uint32_t)(ix * 73856093) ^ (std::uint32_t)(iy * 19349663));
+          add_tree(c, p, c.ground(p), H, W, sp, (std::uint32_t)(ix * 73856093) ^ (std::uint32_t)(iy * 19349663));
           cnt.trees_placed++;
         } else if (do_bush) {
           double size = 0.55 + 0.65 * hash01(ix, iy, 209);
@@ -401,7 +360,7 @@ void build_vegetation(Ctx& c) {
           double W = H * si.width_ratio * (0.90 + 0.20 * hash01(ix, iy, 308));
           double radius = 0.5 * W;
           if (blocked(p, s, off, radius) || !clear_of_tracks(p, radius)) continue;
-          add_tree(tm, p, c.ground(p), H, W, sp, (std::uint32_t)(ix * 73856093) ^ (std::uint32_t)(iy * 19349663) ^ 0x5bd1e995u);
+          add_tree(c, p, c.ground(p), H, W, sp, (std::uint32_t)(ix * 73856093) ^ (std::uint32_t)(iy * 19349663) ^ 0x5bd1e995u);
           c.check_clearance(p, radius, "mapped tree");
           cnt.trees_woodland++;
           cnt.trees_placed++;
@@ -503,7 +462,7 @@ void build_vegetation(Ctx& c) {
           double W = H * inf.width_ratio * (0.9 + 0.2 * h3);
           double radius = 0.5 * W;
           if (blocked(p, ps, poff, radius) || !clear_of_tracks(p, radius)) continue;
-          add_tree(tm, p, c.ground(p), H, W, sp, (std::uint32_t)(key * 2654435761u));
+          add_tree(c, p, c.ground(p), H, W, sp, (std::uint32_t)(key * 2654435761u));
           c.check_clearance(p, radius, "mapped tree");
           cnt.trees_lineside++;
           cnt.trees_placed++;

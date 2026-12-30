@@ -4536,6 +4536,7 @@ void World::build_lineside() {
     s_mesh_tris = {(int)s_building.tri_count(), (int)s_signal.tri_count(), (int)s_tree.tri_count(),
                    (int)s_bush.tri_count(), (int)s_barrier.tri_count(), (int)s_water.tri_count(),
                    (int)s_road.tri_count(), (int)s_structure.tri_count()};
+    s_mesh_tris[2] = (int)std::llround(out.tree_tris);  // trees are instanced, counted by budget
     scenery_stats = std::move(out.scenery_stats);
     s_signal_marks = std::move(out.signal_marks);
     s_building_marks = std::move(out.building_marks);
@@ -4739,6 +4740,7 @@ int TileGeom::size_bytes() const {
                                    &s_building, &s_signal, &s_tree, &s_bush, &s_barrier, &s_water, &s_road,
                                    &s_structure})
         n += (int)((m->pos.size() + m->nrm.size() + m->col.size() + m->idx.size()) * 4);
+    n += (int)(s_trees.size() * sizeof(owx::TreeInstance));
     return n;
 }
 
@@ -5272,6 +5274,8 @@ void World::build_tile_geom(int k, TileGeom &out) const {
             out.s_building = std::move(so.s_building);
             out.s_signal = std::move(so.s_signal);
             out.s_tree = std::move(so.s_tree);
+            out.s_trees = std::move(so.trees);
+            out.tree_tris = so.tree_tris;
             out.s_bush = std::move(so.s_bush);
             out.s_barrier = std::move(so.s_barrier);
             out.s_water = std::move(so.s_water);
@@ -5315,6 +5319,7 @@ void World::build_tile_geom(int k, TileGeom &out) const {
             const owx::MeshData *scm[8] = {&out.s_building, &out.s_signal, &out.s_tree, &out.s_bush,
                                            &out.s_barrier, &out.s_water, &out.s_road, &out.s_structure};
             for (int m = 0; m < 8; ++m) self->s_mesh_tris[(size_t)m] += (int)scm[m]->tri_count();
+            self->s_mesh_tris[2] += (int)std::llround(out.tree_tris);  // instanced tree budget
             self->scenery_tris += out.scenery_tris;
             self->rail_bridges += out.rail_bridges;
             self->rail_tunnels += out.rail_tunnels;
