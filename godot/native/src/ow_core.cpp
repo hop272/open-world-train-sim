@@ -2875,6 +2875,26 @@ void add_tinted_box(MeshBuf &m, const Vec3 &c, Vec3 ax, Vec3 ay, Vec3 az, float 
     for (uint32_t i = v0; i < m.vert_count(); ++i) m.add_color(cr, cg, cb, ca);
 }
 
+float stone_hash(uint32_t x);
+
+// Per-sleeper tint (rgb): concrete is a light grey variation; timber gets a
+// brown-black creosote variation, some sleepers darker and some greyer.
+void sleeper_tint(double a, int ti, bool concrete, float *cr, float *cg, float *cb) {
+    float h0 = stone_hash((uint32_t)(a * 131.0 + ti * 17.0));
+    if (concrete) {
+        float t = 0.84f + 0.16f * h0;
+        *cr = t; *cg = t; *cb = t;
+        return;
+    }
+    float h1 = stone_hash((uint32_t)(a * 977.0 + ti * 53.0 + 7.0));
+    float tone = 0.74f + 0.32f * h0;
+    *cr = tone * (1.00f + 0.07f * h1);
+    *cg = tone * (0.95f + 0.05f * (1.0f - h1));
+    *cb = tone * (0.86f + 0.12f * (1.0f - h1));
+    if (h1 < 0.16f) { *cr *= 0.72f; *cg *= 0.72f; *cb *= 0.70f; }
+    else if (h1 > 0.84f) { *cr *= 0.96f; *cg *= 1.00f; *cb *= 1.06f; }
+}
+
 float stone_hash(uint32_t x) {
     x ^= x >> 16; x *= 0x7feb352dU; x ^= x >> 15; x *= 0x846ca68bU; x ^= x >> 16;
     return (float)(x & 0xFFFFFFu) / 16777216.0f;
@@ -4531,9 +4551,10 @@ void World::build_track() {
                 V2 l = perp2(tan);
                 Vec3 c{p.x, y - rh - 0.08 + eps, p.z};
                 bool concrete = (ti % 3) != 0;
-                float tint = 0.86f + 0.14f * stone_hash((uint32_t)(a * 131.0 + ti * 17.0));
+                float sr = 0, sg = 0, sb = 0;
+                sleeper_tint(a, ti, concrete, &sr, &sg, &sb);
                 add_tinted_box(sleepers, c, Vec3{l.x, 0, l.z}, up, Vec3{tan.x, 0, tan.z},
-                               (float)(cfg.sleeper_len * 0.5), 0.08f, 0.13f, tint, tint, tint, concrete ? 0.0f : 1.0f);
+                               (float)(cfg.sleeper_len * 0.5), 0.08f, 0.13f, sr, sg, sb, concrete ? 0.0f : 1.0f);
                 for (int side = 0; side < 2; ++side) {
                     V2 rc = p + l * (side ? g * 0.5 : -g * 0.5);
                     add_plate_clips(steel, rc, l, tan, y - rh + eps + 0.020);
@@ -4569,7 +4590,9 @@ void World::build_track() {
                         double a = prof[e][0], b = prof[e][1] * scale_h;
                         Vec3 pos{rc.x + l.x * a, y + b, rc.z + l.z * a};
                         Vec3 n{en[e].x * l.x, en[e].y, en[e].x * l.z};
-                        rails.add_vertex(pos, norm3(n), 0.0f, v);
+                        // U = height in the rail profile: 0 at the foot bottom, 1 at the rail top.
+                        float hfrac = (float)((b + 0.175 * scale_h) / (0.175 * scale_h));
+                        rails.add_vertex(pos, norm3(n), hfrac, v);
                     }
                 }
                 for (size_t i = 0; i + 1 < tr.pts.size(); ++i) {
@@ -5177,6 +5200,14 @@ static void emit_track_piece(const WorldConfig &cfg, const Track &tr, const std:
                     float cr = gst * (0.97f + 0.05f * r1);
                     float cg = gst * (0.97f + 0.04f * r3);
                     float cb = gst * (0.96f + 0.05f * r2);
+                    // Oil and dirt down the four foot (between the rails), fading to the shoulders.
+                    double fo = std::fabs(lat);
+                    double f4 = fo <= 0.55 ? 1.0 : (fo >= 1.55 ? 0.0 : 1.0 - (fo - 0.55));
+                    f4 = f4 * f4 * (3.0 - 2.0 * f4);
+                    float oilm = (float)(f4 * (0.50 + 0.50 * r2));
+                    cr *= 1.0f - 0.52f * oilm;
+                    cg *= 1.0f - 0.55f * oilm;
+                    cb *= 1.0f - 0.54f * oilm;
                     add_ballast_stone(ballast, c, ax, az, (float)size, cr, cg, cb, seed);
                 }
             }
@@ -5208,7 +5239,9 @@ static void emit_track_piece(const WorldConfig &cfg, const Track &tr, const std:
                     double pa = prof[e][0], pb = prof[e][1] * scale_h;
                     Vec3 pos{rc.x + l.x * pa, smp.y + pb, rc.z + l.z * pa};
                     Vec3 n{en[e].x * l.x, en[e].y, en[e].x * l.z};
-                    rails.add_vertex(pos, norm3(n), 0.0f, v);
+                    // U = height in the rail profile: 0 at the foot bottom, 1 at the rail top.
+                    float hfrac = (float)((pb + 0.175 * scale_h) / (0.175 * scale_h));
+                    rails.add_vertex(pos, norm3(n), hfrac, v);
                 }
             }
             for (size_t k = 0; k + 1 < cnt; ++k) {
@@ -5256,9 +5289,10 @@ static void build_track_tile(const World::Impl &I, const WorldConfig &cfg, const
             Vec3 c{p.x, y - cfg.rail_height - 0.08 + eps, p.z};
             int ti = sr.track + 1;
             bool concrete = (ti % 3) != 0;
-            float tint = 0.86f + 0.14f * stone_hash((uint32_t)(a * 131.0 + ti * 17.0));
+            float sr = 0, sg = 0, sb = 0;
+            sleeper_tint(a, ti, concrete, &sr, &sg, &sb);
             add_tinted_box(out.sleepers, c, Vec3{l.x, 0, l.z}, Vec3{0, 1, 0}, Vec3{tan.x, 0, tan.z},
-                           (float)(cfg.sleeper_len * 0.5), 0.08f, 0.13f, tint, tint, tint, concrete ? 0.0f : 1.0f);
+                           (float)(cfg.sleeper_len * 0.5), 0.08f, 0.13f, sr, sg, sb, concrete ? 0.0f : 1.0f);
             for (int side = 0; side < 2; ++side) {
                 V2 rc = p + l * (side ? cfg.gauge * 0.5 : -cfg.gauge * 0.5);
                 add_plate_clips(out.steel, rc, l, tan, y - cfg.rail_height + eps + 0.020);

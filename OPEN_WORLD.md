@@ -165,7 +165,13 @@ tracing tile grid; `LINUX_TRAINSIM_OPENWORLD_DIR` moves the cache folder.
   wires and droppers, signals, platforms, and switch rails where another
   line joins the driven line. Every other railway line near the route is
   drawn too: loops, sidings and yards in a duller tone, disused lines rusty
-  and overgrown, each with textured ballast, sleepers and rails.
+  and overgrown, each with textured ballast, sleepers and rails. Weathered
+  track look: timber sleepers are matte dark creosoted wood with a tone and
+  grain per sleeper, grey bleaching on the top face and damp dark patches;
+  only the flat top of the rail head is polished worn steel, while the head
+  sides, web and foot are brown-orange rust that darkens to dirt at the
+  foot; base plates and clips are dark rusty steel; a dark oil and dirt
+  stain runs down the four foot on the ballast and fades to the shoulders.
 - **Buildings**: each building stands flat on a levelled pad under its own
   OpenStreetMap footprint, with windows, doors, roofs and chimneys. The pad
   takes the middle of the natural ground range under the footprint (outer

@@ -19,6 +19,8 @@ uniform float surface_detail = 1.0;
 uniform float sleeper_spacing_m = 0.65;
 uniform float sleeper_ao_strength = 0.46;
 uniform float sleeper_start_m = 0.30;
+// Oil and dirt down the four foot (between the rails), fading to the shoulders.
+uniform float four_foot_strength = 0.78;
 uniform vec3 tint : source_color = vec3(1.0, 1.0, 1.0);
 uniform sampler2D refl_tex : filter_linear_mipmap, repeat_disable;
 uniform mat4 refl_matrix;
@@ -78,6 +80,15 @@ void fragment() {
 		halo *= smoothstep(0.18, 0.26, UV.x) * smoothstep(0.18, 0.26, 1.0 - UV.x);
 		alb *= 1.0 - sleeper_ao_strength * halo;
 		ao *= 1.0 - 0.30 * halo;
+		// Oil and dirt down the four foot (between the rails): a dark stain that
+		// fades out to the shoulders. The map UV is fixed to the track, so the
+		// stain stays still.
+		float four = 1.0 - smoothstep(0.07, 0.36, abs(UV.x - 0.5));
+		float oiln = texture(albedo_tex, vec2(UV.x * 0.8, arc * 0.12) + vec2(0.37, 0.13)).g;
+		float oil = four * (0.40 + 0.60 * smoothstep(0.22, 0.72, oiln)) * four_foot_strength;
+		alb = mix(alb, alb * vec3(0.40, 0.385, 0.37), oil);
+		rough = mix(rough, rough * 0.84, oil);
+		ao *= 1.0 - 0.18 * oil;
 	}
 	alb *= mix(1.0, 0.58, wetness * 0.78);
 	alb = mix(alb, vec3(0.80, 0.84, 0.90), snow * 0.85);
