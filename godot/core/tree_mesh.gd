@@ -115,10 +115,16 @@ static func build() -> Dictionary:
 	grass_mat.set_shader_parameter("leaf_tex", grass_tex)
 	grass_mat.set_shader_parameter("bark_tex", bark_tex)
 	grass_mat.set_shader_parameter("jitter", Vector3.ZERO)
-	grass_mat.set_shader_parameter("lod1_dist", 100000.0)
-	grass_mat.set_shader_parameter("lod2_dist", 200000.0)
-	grass_mat.set_shader_parameter("fade_start", 45.0)
-	grass_mat.set_shader_parameter("fade_end", 66.0)
+	# Grass uses its own smooth three-level handoff instead of the hard tree LOD
+	# switch. Each level shrinks into the ground while the next grows in, over
+	# wide bands, so there is no pop or hard ring at any distance.
+	grass_mat.set_shader_parameter("lod_blend", 1.0)
+	grass_mat.set_shader_parameter("lod0_fade_start", 26.0)
+	grass_mat.set_shader_parameter("lod0_fade_end", 46.0)
+	grass_mat.set_shader_parameter("lod1_fade_start", 86.0)
+	grass_mat.set_shader_parameter("lod1_fade_end", 122.0)
+	grass_mat.set_shader_parameter("fade_start", 140.0)
+	grass_mat.set_shader_parameter("fade_end", 210.0)
 
 	var bb: Geo = Geo.new()
 	var bl: Geo = Geo.new()
@@ -146,7 +152,7 @@ static func build() -> Dictionary:
 		grass.append(_single_mesh(gf, grass_mat))
 		grass_tris.append(gf.idx.size() / 3)
 
-	var report := "[tree] prototypes: broadleaf tris=%d verts=%d (bark %d + leaves %d), conifer tris=%d verts=%d (bark %d + leaves %d); bushes shrub/gorse/bramble tris=%s, grass tuft/clump tris=%s; textures leaf 256x256 RGBA x4 + bark 128x128 RGB, %d bytes; tree LOD 70/240 m fade 650..820 m, bush LOD 42/115 m fade 240..320 m, grass fade 42..62 m" % [
+	var report := "[tree] prototypes: broadleaf tris=%d verts=%d (bark %d + leaves %d), conifer tris=%d verts=%d (bark %d + leaves %d); bushes shrub/gorse/bramble tris=%s, grass tuft/clump total tris=%s (LOD0 10/22 + LOD1 4/6 + LOD2 2/2); textures leaf 256x256 RGBA x4 + bark 128x128 RGB, %d bytes; tree LOD 70/240 m fade 650..820 m, bush LOD 42/115 m fade 240..320 m, grass LOD bands 26..46 / 86..122 m fade 140..210 m" % [
 		(bb.idx.size() + bl.idx.size()) / 3, bb.v.size() + bl.v.size(), bb.idx.size() / 3, bl.idx.size() / 3,
 		(cb.idx.size() + cl.idx.size()) / 3, cb.v.size() + cl.v.size(), cb.idx.size() / 3, cl.idx.size() / 3,
 		str(bush_tris), str(grass_tris),
@@ -720,24 +726,27 @@ static func _make_bush(bark: Geo, leaf: Geo, kind: int) -> void:
 # ---------------------------------------------------------------- grass -----
 # One grass blade quad, rooted at base_pt and leaning out by `lean` along its
 # yaw direction. The texture is full-card: blades grow up from the bottom edge.
-static func _blade(g: Geo, base_pt: Vector3, yaw: float, lean: float, half_w: float, h: float, shade: float, card_id: int) -> void:
+static func _blade(g: Geo, base_pt: Vector3, yaw: float, lean: float, half_w: float, h: float, shade: float, card_id: int, lod: float = 0.0) -> void:
 	var dir := Vector3(sin(yaw), 0.0, cos(yaw))
 	var side := Vector3(cos(yaw), 0.0, -sin(yaw))
 	var top := base_pt + Vector3(0.0, h, 0.0) + dir * lean
 	var sn := Vector3(dir.x * 0.30, 1.0, dir.z * 0.30).normalized()
 	var c := Color(shade, shade, shade, 1.0)
 	var cid := float(card_id + 1) / 255.0
-	var i0 := g.vert(base_pt - side * half_w, sn, c, Vector2(0.0, 1.0), 0.0, cid)
-	var i1 := g.vert(base_pt + side * half_w, sn, c, Vector2(1.0, 1.0), 0.0, cid)
-	var i2 := g.vert(top + side * half_w, sn, c, Vector2(1.0, 0.0), 0.0, cid)
-	var i3 := g.vert(top - side * half_w, sn, c, Vector2(0.0, 0.0), 0.0, cid)
+	var i0 := g.vert(base_pt - side * half_w, sn, c, Vector2(0.0, 1.0), lod, cid)
+	var i1 := g.vert(base_pt + side * half_w, sn, c, Vector2(1.0, 1.0), lod, cid)
+	var i2 := g.vert(top + side * half_w, sn, c, Vector2(1.0, 0.0), lod, cid)
+	var i3 := g.vert(top - side * half_w, sn, c, Vector2(0.0, 0.0), lod, cid)
 	g.tri(i0, i1, i2)
 	g.tri(i0, i2, i3)
 
 
-# Grass prototypes: 0 = small tuft (5 crossed blade cards), 1 = clump (3 tufts
-# around a point, 10 cards). One LOD only; the shader fades them into the
-# ground between 42 and 62 m, well before a second LOD would be visible.
+# Grass prototypes: 0 = small tuft, 1 = clump. Each carries three LOD levels
+# in one vertex buffer (UV2.x is the level): LOD0 is the detailed near grass
+# (5 cross cards for a tuft, 11 for a clump, 10/22 triangles); LOD1 is a few
+# wider cards (2/3 cards, 4/6 triangles); LOD2 is one wide card (2 triangles)
+# that the shader turns to face the camera. The shader hand-offs between levels
+# and the final fade into the ground are gradual, so nothing pops.
 static func _make_grass(leaf: Geo, kind: int) -> void:
 	var st := [3301 + kind * 911]
 	var cid := 0
@@ -748,7 +757,7 @@ static func _make_grass(leaf: Geo, kind: int) -> void:
 			var h := 0.78 + 0.22 * _rnd(st)
 			var lean := 0.10 + 0.22 * _rnd(st)
 			var base_pt := Vector3((_rnd(st) - 0.5) * 0.08, 0.0, (_rnd(st) - 0.5) * 0.08)
-			_blade(leaf, base_pt, yaw, lean, 0.34 + 0.14 * _rnd(st), h, 0.78 + 0.26 * _rnd(st), cid)
+			_blade(leaf, base_pt, yaw, lean, 0.34 + 0.14 * _rnd(st), h, 0.78 + 0.26 * _rnd(st), cid, 0.0)
 			cid += 1
 	else:
 		for t in range(3):
@@ -760,8 +769,21 @@ static func _make_grass(leaf: Geo, kind: int) -> void:
 				var h := 0.62 + 0.34 * _rnd(st)
 				var lean := 0.12 + 0.24 * _rnd(st)
 				var base_pt := centre + Vector3((_rnd(st) - 0.5) * 0.07, 0.0, (_rnd(st) - 0.5) * 0.07)
-				_blade(leaf, base_pt, yaw, lean, 0.26 + 0.12 * _rnd(st), h, 0.74 + 0.28 * _rnd(st), cid)
+				_blade(leaf, base_pt, yaw, lean, 0.26 + 0.12 * _rnd(st), h, 0.74 + 0.28 * _rnd(st), cid, 0.0)
 				cid += 1
+	# LOD1: fewer, wider crossed cards cover the same ground with less cost.
+	var n1 := 2 if kind == 0 else 3
+	var spread := 0.06 if kind == 0 else 0.22
+	for i in range(n1):
+		var yaw1 := PI * float(i) / float(n1) + 0.22 + 0.10 * (_rnd(st) - 0.5)
+		var h1 := 0.92 + 0.08 * _rnd(st)
+		var lean1 := 0.05 + 0.05 * _rnd(st)
+		var bp1 := Vector3((_rnd(st) - 0.5) * spread * 2.0, 0.0, (_rnd(st) - 0.5) * spread * 2.0)
+		_blade(leaf, bp1, yaw1, lean1, 0.58 + 0.08 * _rnd(st), h1, 0.82 + 0.12 * _rnd(st), cid, 1.0)
+		cid += 1
+	# LOD2: one wide card; the shader billboards it about the vertical axis.
+	_blade(leaf, Vector3.ZERO, 0.0, 0.0, 0.92, 1.0, 0.86, cid, 2.0)
+	cid += 1
 
 
 static func _single_mesh(leaf: Geo, mat: ShaderMaterial) -> ArrayMesh:

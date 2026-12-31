@@ -68,7 +68,8 @@ SpeciesInfo species_info(Sp s) {
 // [1] clump. The prototype meshes are built in godot/core/tree_mesh.gd; keep
 // these numbers in step with the counts that script prints at startup. They are
 // only used for triangle statistics, because the plants are drawn by instancing
-// and no plant geometry is baked into the tile mesh.
+// and no plant geometry is baked into the tile mesh. Grass prototypes also carry
+// two cheaper distance levels; these numbers are the near (detail) level.
 const double kTreeTris[2] = {440.0, 210.0};
 const double kBushTris[3] = {290.0, 344.0, 280.0};
 const double kGrassTris[2] = {10.0, 22.0};
@@ -675,10 +676,12 @@ void build_vegetation(Ctx& c) {
 
   // ---------------------------------------------------------------- grass tufts
   // Short alpha-tested grass tufts and clumps: dense just off the ballast
-  // shoulder, sparse out to 30 m, and scattered in fields near the line. They
-  // stay off the rails and ballast (track clearance), platforms, roads, water,
-  // buildings and bridge/tunnel spans. The shader fades them into the ground
-  // at 42..62 m so the ground texture carries the distance.
+  // shoulder, then spread out in steps on both sides of the line and across
+  // open mapped ground out to 220 m. They stay off the rails and ballast (track
+  // clearance), platforms, roads, water, buildings and bridge/tunnel spans.
+  // The shader cross-fades three levels (detailed near cards, simpler mid
+  // cards, one billboard far card) and fades the far level into the ground
+  // texture before the mapped placement ends, so no ring is visible.
   auto grass_blocked = [&](V2 p, double s, double off, double radius) -> bool {
     if (c.building_grid.inside(p)) return true;
     if (c.water_grid.inside(p)) return true;
@@ -702,24 +705,26 @@ void build_vegetation(Ctx& c) {
     }
     long long si0 = (long long)std::floor(gs0 / step);
     long long si1 = (long long)std::ceil(gs1 / step);
-    // Four lateral rows per side: dense just past the ballast shoulder, then
-    // sparser out to 45 m. Multi-track stretches are wide, so the outer rows
-    // carry the grass where the nearest-track clearance leaves a wide gap
+    // Six lateral rows per side: dense just past the ballast shoulder, then
+    // sparser out to about 110 m. Multi-track stretches are wide, so the outer
+    // rows carry the grass where the nearest-track clearance leaves a wide gap
     // beside the line.
     for (long long si = si0; si <= si1; ++si) {
       double s = (double)si * step;
       for (int side_i = 0; side_i < 2; ++side_i) {
         double side = side_i == 0 ? 1.0 : -1.0;
-        for (int row = 0; row < 4; ++row) {
-          long long key = si * 16 + side_i * 8 + row * 2;
+        for (int row = 0; row < 6; ++row) {
+          long long key = si * 64 + side_i * 32 + row * 2;
           double h1 = hash01(key, 1, 701), h2 = hash01(key, 2, 702), h3 = hash01(key, 3, 703);
-          double prob = row == 0 ? 0.94 : (row == 1 ? 0.90 : (row == 2 ? 0.42 : 0.20));
+          double prob = row == 0 ? 0.94 : (row == 1 ? 0.90 : (row == 2 ? 0.42 : (row == 3 ? 0.20 : (row == 4 ? 0.24 : 0.14))));
           if (h3 >= prob * dens) continue;
           double lat;
           if (row == 0) lat = clearance + 0.40 + 3.6 * h1;
           else if (row == 1) lat = clearance + 3.4 + 5.0 * h1;
           else if (row == 2) lat = clearance + 7.4 + 13.0 * h1;
-          else lat = clearance + 20.4 + 22.0 * h1;
+          else if (row == 3) lat = clearance + 20.4 + 22.0 * h1;
+          else if (row == 4) lat = clearance + 42.4 + 32.0 * h1;
+          else lat = clearance + 72.4 + 40.0 * h1;
           V2 p = c.pos_right(s + h2 * step, side * lat);
           double ps = 0, poff = 0;
           if (!c.reach(p, 0.0, &ps, &poff) || !c.owned(ps)) continue;
@@ -732,7 +737,8 @@ void build_vegetation(Ctx& c) {
       }
     }
   }
-  // Grass in fields and open green ground near the line (out to 140 m).
+  // Grass in fields and open green ground near the line. The density steps down
+  // with distance: 0..70 m dense, 70..140 m thinner, 140..220 m sparse far cards.
   for (const AreaFeature& a : c.data->areas) {
     if (a.kind != "farmland" && a.kind != "green" && a.kind != "waste") continue;
     std::vector<V2> poly;
@@ -761,10 +767,12 @@ void build_vegetation(Ctx& c) {
         if (!point_in_poly(p, poly)) continue;
         double s = 0, off = 0;
         if (!c.reach(p, 0.0, &s, &off)) continue;
-        if (std::fabs(off) > 140.0) continue;
+        double aoff = std::fabs(off);
+        if (aoff > 220.0) continue;
         if (!c.owned(s)) continue;
         double r = hash01(ix, iy, 803);
-        if (r > 0.36 * dens) continue;
+        double p_field = aoff <= 70.0 ? 0.40 : (aoff <= 140.0 ? 0.24 : 0.11);
+        if (r > p_field * dens) continue;
         double hh = 0.32 + 0.32 * hash01(ix, iy, 804);
         if (grass_blocked(p, s, off, 0.12)) continue;
         int proto = hash01(ix, iy, 805) < 0.45 ? 0 : 1;

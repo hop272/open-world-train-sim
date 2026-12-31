@@ -19,6 +19,14 @@ uniform float lod1_dist = 70.0;                      // metres: LOD0 -> LOD1
 uniform float lod2_dist = 240.0;                     // metres: LOD1 -> LOD2
 uniform float fade_start = 650.0;                    // metres: far trees start to shrink
 uniform float fade_end = 820.0;                      // metres: trees gone
+// Grass uses a smooth three-level handoff (lod_blend = 1): the old level shrinks
+// into the ground while the next grows in over a wide band. No hard LOD switch
+// and no hard ring. Tree and bush materials keep lod_blend = 0.
+uniform float lod_blend = 0.0;
+uniform float lod0_fade_start = 26.0;                // metres: near tufts start to hand off
+uniform float lod0_fade_end = 46.0;                  // metres: mid cards fully in
+uniform float lod1_fade_start = 86.0;                // metres: mid cards start to hand off
+uniform float lod1_fade_end = 122.0;                 // metres: far card fully in
 uniform float backlight_strength = 0.40;
 uniform vec3 backlight_tint : source_color = vec3(0.85, 1.0, 0.5);
 
@@ -36,19 +44,55 @@ void vertex() {
 	vec3 base = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
 	vec3 eye = INV_VIEW_MATRIX[3].xyz;
 	float d = distance(base, eye);
-	float lod = d < lod1_dist ? 0.0 : (d < lod2_dist ? 1.0 : 2.0);
-	// Collapse vertices of detail levels this distance does not use.
-	float keep = UV2.x > lod + 0.5 ? 0.0 : 1.0;
-	// Fade distant trees out by shrinking them into their trunk base.
-	float fade = clamp((fade_end - d) / max(fade_end - fade_start, 1.0), 0.0, 1.0);
-	// Move every leaf card a little differently for every tree: the crown shape
-	// changes from tree to tree without extra meshes.
-	float card = step(0.001, UV2.y);
-	float s = INSTANCE_CUSTOM.a;
-	float k = UV2.y * 37.0 + s * 73.0;
-	vec3 h = vec3(tree_hash(k), tree_hash(k + 1.7), tree_hash(k + 3.9)) - 0.5;
-	VERTEX += h * jitter * card;
-	VERTEX *= keep * fade;
+	if (lod_blend > 0.5) {
+		// Grass: cross-fade three geometry levels by shrinking each into its
+		// base over overlapping bands, then fade the last level into the ground.
+		float t01 = smoothstep(lod0_fade_start, lod0_fade_end, d);
+		float t12 = smoothstep(lod1_fade_start, lod1_fade_end, d);
+		float tout = smoothstep(fade_start, fade_end, d);
+		float level = UV2.x;
+		float w = 0.0;
+		if (level < 0.5) w = 1.0 - t01;
+		else if (level < 1.5) w = t01 * (1.0 - t12);
+		else w = t12 * (1.0 - tout);
+		vec3 v = VERTEX;
+		// The far level is one card: turn it about the vertical axis to face
+		// the camera, using the instance's own horizontal axes so the
+		// per-instance width and height scale stay intact.
+		if (level > 1.5) {
+			vec3 cam = eye - base;
+			vec3 mx = MODEL_MATRIX[0].xyz;
+			vec3 mz = MODEL_MATRIX[2].xyz;
+			float lx = 0.0;
+			float lz = 0.0;
+			float lmx = length(mx);
+			float lmz = length(mz);
+			if (lmx > 1e-6 || lmz > 1e-6) {
+				lx = dot(cam, mx / max(lmx, 1e-6));
+				lz = dot(cam, mz / max(lmz, 1e-6));
+			}
+			float ll = sqrt(lx * lx + lz * lz);
+			if (ll > 1e-4) {
+				vec2 side = vec2(-lz, lx) / ll;
+				v = vec3(side.x * VERTEX.x, VERTEX.y, side.y * VERTEX.x);
+			}
+		}
+		VERTEX = v * w;
+	} else {
+		float lod = d < lod1_dist ? 0.0 : (d < lod2_dist ? 1.0 : 2.0);
+		// Collapse vertices of detail levels this distance does not use.
+		float keep = UV2.x > lod + 0.5 ? 0.0 : 1.0;
+		// Fade distant trees out by shrinking them into their trunk base.
+		float fade = clamp((fade_end - d) / max(fade_end - fade_start, 1.0), 0.0, 1.0);
+		// Move every leaf card a little differently for every tree: the crown shape
+		// changes from tree to tree without extra meshes.
+		float card = step(0.001, UV2.y);
+		float s = INSTANCE_CUSTOM.a;
+		float k = UV2.y * 37.0 + s * 73.0;
+		vec3 h = vec3(tree_hash(k), tree_hash(k + 1.7), tree_hash(k + 3.9)) - 0.5;
+		VERTEX += h * jitter * card;
+		VERTEX *= keep * fade;
+	}
 	v_wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	v_wnrm = normalize(MODEL_NORMAL_MATRIX * NORMAL);
 	v_uv = UV;
