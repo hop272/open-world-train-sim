@@ -840,6 +840,7 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 		point["opts"] = {}
 	point["opts"]["nwr_zip"] = str(store.settings.get("nwr_zip", "")) if store != null else ""
 	point["opts"]["map_source"] = map_source
+	point["opts"]["default_limit_kmh"] = float(point.get("limit_kmh", 160.0))
 	# Lazy route data tiles: the start tile(s) are in the world config, the rest
 	# stream from the worker threads while driving.
 	var tp = point.get("_tile_plan", {})
@@ -952,6 +953,14 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 		var sr := str(world.source_report())
 		if sr != "":
 			print("[game] source report:\n", sr)
+		if world.has_method("speed_report"):
+			var spr := str(world.speed_report())
+			if spr != "":
+				print("[game] speed report:\n", spr)
+		if world.has_method("gradient_report"):
+			var grr := str(world.gradient_report())
+			if grr != "":
+				print("[game] gradient report:\n", grr)
 	session = load("res://trains/scripts/train_session.gd").new()
 	add_child(session)
 	session.world = world

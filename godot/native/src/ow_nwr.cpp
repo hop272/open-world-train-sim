@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -320,6 +321,435 @@ std::string Store::status_text(const Info& info) {
                   info.has_z ? ", links carry heights" : ", links have no heights (DEM profile)",
                   info.zip_path.c_str(), info.index_hit ? "reused" : "built", info.index_path.c_str());
     return buf;
+}
+
+// ---------------------------------------------------------------- gradient / speed tables
+
+namespace {
+
+bool parse_number_prefix(const std::string& raw, double& out, size_t* used = nullptr) {
+    std::string s = trim(raw);
+    if (s.empty()) return false;
+    // A decimal comma is used by some tables (0,75).
+    if (s.find('.') == std::string::npos) {
+        size_t c = s.find(',');
+        if (c != std::string::npos && c + 1 < s.size() && std::isdigit((unsigned char)s[c + 1])) s[c] = '.';
+    }
+    char* end = nullptr;
+    double v = std::strtod(s.c_str(), &end);
+    if (end == s.c_str() || !std::isfinite(v)) return false;
+    out = v;
+    if (used) *used = (size_t)(end - s.c_str());
+    return true;
+}
+
+// Speed text in km/h. An explicit unit wins ("70 mph", "110 km/h"); a bare
+// number uses default_mph (Great Britain rail tables and OSM maxspeed in GB).
+bool parse_speed_kmh(const std::string& raw, bool default_mph, double& out_kmh) {
+    std::string s = lower(trim(raw));
+    if (s.empty()) return false;
+    if (s.find("none") != std::string::npos || s.find("unknown") != std::string::npos ||
+        s.find("signals") != std::string::npos || s.find("variable") != std::string::npos)
+        return false;
+    double v = 0.0;
+    if (!parse_number_prefix(s, v)) return false;
+    bool mph = default_mph;
+    if (s.find("mph") != std::string::npos) mph = true;
+    else if (s.find("km/h") != std::string::npos || s.find("kmh") != std::string::npos ||
+             s.find("kph") != std::string::npos) mph = false;
+    else if (s.find("knot") != std::string::npos) v *= 1.852;
+    if (mph) v *= 1.609344;
+    if (!(v > 0.0) || v > 500.0) return false;
+    out_kmh = v;
+    return true;
+}
+
+// Gradient text in percent: percent ("1.5%", "1.5"), per-mille ("15â€°",
+// "15 per mille"), ratio ("1 in 120", "1:120", "1/120") and a bare reciprocal
+// greater than 20 ("120" = 1 in 120).
+bool parse_grade_pct(const std::string& raw, double& out_pct) {
+    std::string s = lower(trim(raw));
+    if (s.empty()) return false;
+    if (s.find("level") != std::string::npos && s.find_first_of("0123456789") == std::string::npos) {
+        out_pct = 0.0;
+        return true;
+    }
+    std::string compact;
+    for (char c : s) if (c != ' ' && c != '\t') compact += c;
+    bool neg = !compact.empty() && compact[0] == '-';
+    bool percent = compact.find('%') != std::string::npos;
+    bool permille = compact.find("\xE2\x80\xB0") != std::string::npos || compact.find("permil") != std::string::npos ||
+                    compact.find("per1000") != std::string::npos || compact.find("mm/m") != std::string::npos;
+    double v = 0.0;
+    if (!parse_number_prefix(compact, v)) return false;
+    double mag = std::fabs(v);
+    // Ratio forms: 1 in N, 1:N, 1/N (or a unit "N" column).
+    size_t in_pos = compact.find("in");
+    size_t sep_pos = compact.find(':');
+    if (sep_pos == std::string::npos) sep_pos = compact.find('/');
+    if (in_pos != std::string::npos && mag > 0.0 && mag <= 1.0) {
+        double den = 0.0;
+        if (parse_number_prefix(compact.substr(in_pos + 2), den) && den > 0.0) mag = 100.0 / den;
+    } else if (sep_pos != std::string::npos && mag > 0.0 && mag <= 1.0) {
+        double den = 0.0;
+        if (parse_number_prefix(compact.substr(sep_pos + 1), den) && den > 0.0) mag = 100.0 / den;
+    } else if (percent) {
+        // mag is percent
+    } else if (permille) {
+        mag /= 10.0;
+    } else if (mag > 20.0) {
+        mag = 100.0 / mag;
+    }
+    if (!std::isfinite(mag)) return false;
+    if (mag > 25.0) return false;
+    out_pct = neg ? -mag : mag;
+    return true;
+}
+
+bool split_line(const std::string& line, char delim, std::vector<std::string>& out) {
+    out.clear();
+    std::string cur;
+    bool quoted = false;
+    for (size_t i = 0; i < line.size(); ++i) {
+        char c = line[i];
+        if (quoted) {
+            if (c == '"') {
+                if (i + 1 < line.size() && line[i + 1] == '"') { cur += '"'; ++i; }
+                else quoted = false;
+            } else cur += c;
+        } else if (c == '"') {
+            quoted = true;
+        } else if (c == delim) {
+            out.push_back(trim(cur));
+            cur.clear();
+        } else cur += c;
+    }
+    out.push_back(trim(cur));
+    return !out.empty();
+}
+
+template <class Fn>
+void read_csv_text(const std::string& text, Fn fn) {
+    std::vector<std::string> lines;
+    size_t at = 0;
+    while (at <= text.size()) {
+        size_t nl = text.find('\n', at);
+        std::string line = nl == std::string::npos ? text.substr(at) : text.substr(at, nl - at);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        lines.push_back(line);
+        if (nl == std::string::npos) break;
+        at = nl + 1;
+    }
+    char delim = ',';
+    size_t header_idx = 0;
+    while (header_idx < lines.size() && trim(lines[header_idx]).empty()) ++header_idx;
+    if (header_idx >= lines.size()) return;
+    std::string head = lines[header_idx];
+    if (head.find(';') != std::string::npos) delim = ';';
+    else if (head.find('\t') != std::string::npos) delim = '\t';
+    std::vector<std::string> names;
+    split_line(head, delim, names);
+    if (names.empty()) return;
+    std::vector<std::string> cells;
+    for (size_t i = header_idx + 1; i < lines.size(); ++i) {
+        if (trim(lines[i]).empty()) continue;
+        if (trim(lines[i])[0] == '#') continue;
+        split_line(lines[i], delim, cells);
+        std::map<std::string, std::string> rec;
+        for (size_t k = 0; k < names.size() && k < cells.size(); ++k)
+            if (!names[k].empty()) rec[names[k]] = cells[k];
+        fn(rec);
+    }
+}
+
+template <class Fn>
+void read_dbf_rows(const std::vector<uint8_t>& bytes, Fn fn) {
+    Dbf dbf;
+    if (!dbf.parse(bytes)) return;
+    std::map<std::string, std::string> rec;
+    for (size_t i = 0; i < dbf.records; ++i) {
+        if (!dbf.record(i, rec)) continue;
+        fn(rec);
+    }
+}
+
+template <class Fn>
+void read_table_bytes(const std::vector<uint8_t>& bytes, const std::string& ext, Fn fn) {
+    if (ext == "dbf") read_dbf_rows(bytes, fn);
+    else if (ext == "csv" || ext == "txt") read_csv_text(std::string(bytes.begin(), bytes.end()), fn);
+}
+
+bool is_gradient_name(const std::string& low) {
+    return low.find("gradient") != std::string::npos || low.find("grade") != std::string::npos;
+}
+bool is_speed_name(const std::string& low) {
+    return low.find("speed") != std::string::npos || low.find("linespeed") != std::string::npos;
+}
+
+bool gradient_row_from(const std::map<std::string, std::string>& rec, GradientRow& row) {
+    row = GradientRow();
+    row.elr = pick(rec, {"elr", "elrcode", "engineerslinereference"});
+    row.track_id = pick(rec, {"trackid", "track", "trackno", "trackcode"});
+    bool hs = false, he = false;
+    row.start = pick_num(rec, {"start", "startchainage", "startmiles", "startmileage", "from", "begin"}, &hs);
+    row.end = pick_num(rec, {"end", "endchainage", "endmiles", "endmileage", "to", "finish"}, &he);
+    if (!hs || !he) return false;
+    std::string text;
+    for (const auto& kv : rec) {
+        std::string k = norm_key(kv.first);
+        if (k.empty() || kv.second.empty()) continue;
+        bool is_g = k.find("grad") != std::string::npos || k.find("incline") != std::string::npos || k.find("slope") != std::string::npos;
+        if (!is_g) continue;
+        if (k.find("start") != std::string::npos || k.find("end") != std::string::npos) continue;
+        if (k.find("note") != std::string::npos || k.find("source") != std::string::npos || k.find("desc") != std::string::npos) continue;
+        text = kv.second;
+        break;
+    }
+    if (text.empty()) return false;
+    if (!parse_grade_pct(text, row.grade_pct)) return false;
+    // Keep every row with start < end, with the sign along increasing chainage.
+    if (row.end < row.start) {
+        std::swap(row.start, row.end);
+        row.grade_pct = -row.grade_pct;
+    }
+    return true;
+}
+
+bool speed_row_from(const std::map<std::string, std::string>& rec, SpeedRow& row) {
+    row = SpeedRow();
+    row.elr = pick(rec, {"elr", "elrcode", "engineerslinereference"});
+    row.track_id = pick(rec, {"trackid", "track", "trackno", "trackcode"});
+    bool hs = false, he = false;
+    row.start = pick_num(rec, {"start", "startchainage", "startmiles", "startmileage", "from", "begin"}, &hs);
+    row.end = pick_num(rec, {"end", "endchainage", "endmiles", "endmileage", "to", "finish"}, &he);
+    if (!hs || !he) return false;
+    if (row.end < row.start) std::swap(row.start, row.end);
+    auto parse_field_speed = [&](const std::string& key, const std::string& val, double& out) -> bool {
+        bool def_mph = true;
+        if (key.find("mph") != std::string::npos) def_mph = true;
+        else if (key.find("kph") != std::string::npos || key.find("kmh") != std::string::npos ||
+                 key.find("km") != std::string::npos || key.find("metric") != std::string::npos) def_mph = false;
+        return parse_speed_kmh(val, def_mph, out);
+    };
+    for (const auto& kv : rec) {
+        std::string k = norm_key(kv.first);
+        if (k.empty() || kv.second.empty()) continue;
+        bool is_speed = k.find("speed") != std::string::npos || k.find("limit") != std::string::npos || k == "psr";
+        if (!is_speed) continue;
+        if (k.find("freight") != std::string::npos || k.find("goods") != std::string::npos ||
+            k.find("reason") != std::string::npos || k.find("note") != std::string::npos ||
+            k.find("source") != std::string::npos || k.find("desc") != std::string::npos ||
+            k.find("category") != std::string::npos || k.find("type") != std::string::npos)
+            continue;
+        bool fwd = k.find("forward") != std::string::npos || k.find("fwd") != std::string::npos;
+        bool bwd = k.find("backward") != std::string::npos || k.find("bwd") != std::string::npos;
+        double kmh = 0.0;
+        if (!parse_field_speed(k, kv.second, kmh)) continue;
+        if (fwd) { row.has_forward = true; row.forward_kmh = kmh; row.has_any = true; }
+        else if (bwd) { row.has_backward = true; row.backward_kmh = kmh; row.has_any = true; }
+        else if (!row.has_base) { row.has_base = true; row.base_kmh = kmh; row.has_any = true; }
+    }
+    return row.has_any;
+}
+
+bool read_file_bytes(const std::string& path, std::vector<uint8_t>& out) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    f.seekg(0, std::ios::end);
+    std::streamoff n = f.tellg();
+    if (n <= 0 || n > 512LL * 1024 * 1024) return false;
+    f.seekg(0, std::ios::beg);
+    out.resize((size_t)n);
+    return (bool)f.read((char*)out.data(), n);
+}
+
+std::string file_name_of(const std::string& path) {
+    size_t p = path.find_last_of("/\\");
+    return p == std::string::npos ? path : path.substr(p + 1);
+}
+
+}  // namespace
+
+GradientData load_gradients(const std::string& nwr_zip_path) {
+    GradientData out;
+    if (nwr_zip_path.empty()) return out;
+    std::error_code ec;
+    if (!fs::exists(nwr_zip_path, ec)) return out;
+    auto add_bytes = [&](const std::vector<uint8_t>& bytes, const std::string& ext, const std::string& label) {
+        size_t before = out.rows.size();
+        read_table_bytes(bytes, ext, [&](const std::map<std::string, std::string>& rec) {
+            GradientRow row;
+            if (gradient_row_from(rec, row)) out.rows.push_back(row);
+        });
+        if (out.rows.size() > before) {
+            if (!out.source.empty()) out.source += ", ";
+            out.source += label;
+        }
+    };
+    auto scan_zip = [&](const std::string& zip_path) {
+        Zip zip;
+        if (!zip.open(zip_path)) return;
+        for (const ZipEntry& e : zip.entries) {
+            if (e.ext != "dbf" && e.ext != "csv" && e.ext != "txt") continue;
+            if (!is_gradient_name(lower(e.name))) continue;
+            std::vector<uint8_t> bytes;
+            if (!zip.read(e, bytes)) continue;
+            add_bytes(bytes, e.ext, file_name_of(zip_path) + ":" + e.name);
+        }
+    };
+    // The Track Model zip itself (a gradient layer inside it).
+    std::string low = lower(nwr_zip_path);
+    if (low.size() >= 4 && low.substr(low.size() - 4) == ".zip") scan_zip(nwr_zip_path);
+    // Free gradient tables beside it: *.zip, *.csv, *.dbf whose name says gradient/grade.
+    fs::path parent = fs::path(nwr_zip_path).parent_path();
+    if (!parent.empty() && fs::is_directory(parent, ec)) {
+        std::vector<fs::path> files;
+        for (const auto& de : fs::directory_iterator(parent, ec)) {
+            if (ec) break;
+            if (!de.is_regular_file(ec)) continue;
+            files.push_back(de.path());
+        }
+        std::sort(files.begin(), files.end());
+        for (const fs::path& p : files) {
+            std::string pstr = p.string();
+            std::string nm = lower(p.filename().string());
+            if (!is_gradient_name(nm)) continue;
+            if (pstr == nwr_zip_path) continue;
+            std::string ext = lower(p.extension().string());
+            if (!ext.empty() && ext[0] == '.') ext.erase(ext.begin());
+            if (ext == "zip") scan_zip(pstr);
+            else if (ext == "csv" || ext == "dbf" || ext == "txt") {
+                std::vector<uint8_t> bytes;
+                if (read_file_bytes(pstr, bytes)) add_bytes(bytes, ext, p.filename().string());
+            }
+        }
+    }
+    return out;
+}
+
+SpeedData load_nwr_speeds(const std::string& nwr_zip_path) {
+    SpeedData out;
+    if (nwr_zip_path.empty()) return out;
+    std::error_code ec;
+    if (!fs::exists(nwr_zip_path, ec)) return out;
+    auto add_bytes = [&](const std::vector<uint8_t>& bytes, const std::string& ext, const std::string& label) {
+        size_t before = out.rows.size();
+        read_table_bytes(bytes, ext, [&](const std::map<std::string, std::string>& rec) {
+            SpeedRow row;
+            if (speed_row_from(rec, row)) out.rows.push_back(row);
+        });
+        if (out.rows.size() > before) {
+            if (!out.source.empty()) out.source += ", ";
+            out.source += label;
+        }
+    };
+    auto scan_zip = [&](const std::string& zip_path) {
+        Zip zip;
+        if (!zip.open(zip_path)) return;
+        for (const ZipEntry& e : zip.entries) {
+            if (e.ext != "dbf" && e.ext != "csv" && e.ext != "txt") continue;
+            if (!is_speed_name(lower(e.name))) continue;
+            std::vector<uint8_t> bytes;
+            if (!zip.read(e, bytes)) continue;
+            add_bytes(bytes, e.ext, file_name_of(zip_path) + ":" + e.name);
+        }
+    };
+    std::string low = lower(nwr_zip_path);
+    if (low.size() >= 4 && low.substr(low.size() - 4) == ".zip") scan_zip(nwr_zip_path);
+    fs::path parent = fs::path(nwr_zip_path).parent_path();
+    if (!parent.empty() && fs::is_directory(parent, ec)) {
+        std::vector<fs::path> files;
+        for (const auto& de : fs::directory_iterator(parent, ec)) {
+            if (ec) break;
+            if (!de.is_regular_file(ec)) continue;
+            files.push_back(de.path());
+        }
+        std::sort(files.begin(), files.end());
+        for (const fs::path& p : files) {
+            std::string pstr = p.string();
+            std::string nm = lower(p.filename().string());
+            if (!is_speed_name(nm)) continue;
+            if (pstr == nwr_zip_path) continue;
+            std::string ext = lower(p.extension().string());
+            if (!ext.empty() && ext[0] == '.') ext.erase(ext.begin());
+            if (ext == "zip") scan_zip(pstr);
+            else if (ext == "csv" || ext == "dbf" || ext == "txt") {
+                std::vector<uint8_t> bytes;
+                if (read_file_bytes(pstr, bytes)) add_bytes(bytes, ext, p.filename().string());
+            }
+        }
+    }
+    return out;
+}
+
+bool gradient_at(const std::vector<GradientRow>& rows, const std::string& elr,
+                 const std::string& track_id, double chainage, double& grade_pct) {
+    if (rows.empty()) return false;
+    std::string want_elr = lower(trim(elr));
+    std::string want_track = lower(trim(track_id));
+    int best_rank = -1;
+    double best_span = 0.0;
+    bool found = false;
+    const double eps = 1e-4;
+    for (const GradientRow& r : rows) {
+        std::string re = lower(trim(r.elr));
+        std::string rt = lower(trim(r.track_id));
+        if (!re.empty() && !want_elr.empty() && re != want_elr) continue;
+        if (!rt.empty() && !want_track.empty() && rt != want_track) continue;
+        double lo = std::min(r.start, r.end), hi = std::max(r.start, r.end);
+        if (chainage < lo - eps || chainage > hi + eps) continue;
+        int rank = 0;
+        if (!re.empty() && re == want_elr) rank += 2;
+        if (!rt.empty() && rt == want_track) rank += 2;
+        double span = hi - lo;
+        if (rank > best_rank || (rank == best_rank && span < best_span)) {
+            best_rank = rank;
+            best_span = span;
+            grade_pct = r.grade_pct;
+            found = true;
+        }
+    }
+    return found;
+}
+
+bool speed_at(const std::vector<SpeedRow>& rows, const std::string& elr,
+              const std::string& track_id, double chainage, bool forward, double& kmh) {
+    if (rows.empty()) return false;
+    std::string want_elr = lower(trim(elr));
+    std::string want_track = lower(trim(track_id));
+    int best_rank = -1;
+    double best_span = 0.0;
+    bool found = false;
+    const double eps = 1e-4;
+    for (const SpeedRow& r : rows) {
+        std::string re = lower(trim(r.elr));
+        std::string rt = lower(trim(r.track_id));
+        if (!re.empty() && !want_elr.empty() && re != want_elr) continue;
+        if (!rt.empty() && !want_track.empty() && rt != want_track) continue;
+        double lo = std::min(r.start, r.end), hi = std::max(r.start, r.end);
+        if (chainage < lo - eps || chainage > hi + eps) continue;
+        double v = 0.0;
+        if (forward) {
+            if (r.has_forward) v = r.forward_kmh;
+            else if (r.has_base) v = r.base_kmh;
+            else continue;
+        } else {
+            if (r.has_backward) v = r.backward_kmh;
+            else if (r.has_base) v = r.base_kmh;
+            else continue;
+        }
+        int rank = 0;
+        if (!re.empty() && re == want_elr) rank += 2;
+        if (!rt.empty() && rt == want_track) rank += 2;
+        double span = hi - lo;
+        if (rank > best_rank || (rank == best_rank && span < best_span)) {
+            best_rank = rank;
+            best_span = span;
+            kmh = v;
+            found = true;
+        }
+    }
+    return found;
 }
 
 // ---------------------------------------------------------------- Store

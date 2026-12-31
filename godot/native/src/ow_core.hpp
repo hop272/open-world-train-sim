@@ -87,6 +87,8 @@ struct WorldConfig {
     // lineside only), "osm" (OSM only).
     std::string nwr_zip;
     std::string map_source = "all";
+    // Default line limit in km/h where the route has no speed data.
+    double default_limit_kmh = 160.0;
     // Route data tiles (lazy pipeline): build from the start-area OSM tiles
     // only, take the rail graph and structures from rail_osm_file, and apply
     // the other route tiles while driving (queue_osm_tile).
@@ -245,6 +247,15 @@ public:
     // Tiles whose geometry must be rebuilt after data changes; clears the list.
     std::vector<int> take_dirty_tiles();
     void shutdown_data_thread();
+
+    // Route speed limit and gradient profiles from free data (OSM tags and
+    // Network Rail gradient/speed tables). Aligned with route_polyline(1.0).
+    // Speed 0 means no speed data (caller keeps its default limit).
+    // Grade -999 means no real gradient data (caller keeps the terrain fit).
+    std::vector<float> route_speed_profile() const;
+    std::vector<float> route_grade_profile() const;
+    std::string speed_report_text() const;
+    std::string gradient_report_text() const;
 
     // Helpers used by the Godot wrapper for cameras.
     double rail_level_at_s(double s) const;

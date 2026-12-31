@@ -6,6 +6,7 @@
 #include "ow/scenery_consts.hpp"
 
 #include <fstream>
+#include <iomanip>
 #include <iterator>
 #include "ow_json.hpp"
 
@@ -76,6 +77,19 @@ struct RawEdge {
     std::string usage, service;
     bool main_line = false;
     bool tunnel = false;  // bore: part of the route graph, not drawn as an open-air track
+};
+
+// One live railway way from OpenStreetMap that carries a speed limit or a
+// gradient tag. Stored for every map source, also when NWR draws the rail.
+struct OsmTagEdge {
+    long long way_id = 0;
+    std::vector<V2> pts;
+    bool has_base = false, has_fwd = false, has_bwd = false;
+    double base_kmh = 0.0, fwd_kmh = 0.0, bwd_kmh = 0.0;
+    bool has_grade = false;
+    double grade_pct = 0.0;  // signed along the way point order
+    bool main_line = true;
+    int penalty_m = 0;       // siding / yard ways lose to the running line
 };
 
 struct Track {
@@ -183,6 +197,17 @@ struct World::Impl {
     std::vector<float> g_land; // per ground vertex land-cover weights (4 floats)
 
     std::vector<RawEdge> raw;
+    std::vector<OsmTagEdge> osm_tags;
+    // Free Network Rail gradient / speed tables read in place from localdata/nwr.
+    ownwr::GradientData nwr_gradients;
+    ownwr::SpeedData nwr_speeds;
+    // Per route sample profiles (aligned with route_pts):
+    std::vector<float> route_speed_kmh;   // 0 = no speed data
+    std::vector<unsigned char> route_speed_src; // 0 default gap, 1 OSM, 2 NWR table
+    std::vector<float> route_grade_pct;   // -999 = no real gradient data
+    std::vector<unsigned char> route_grade_src; // 0 terrain fit, 1 OSM, 2 NWR table
+    std::vector<long long> route_speed_way, route_grade_way;
+    std::string speed_report, gradient_report;
     std::map<long long, std::string> node_tags;
     std::map<long long, std::vector<std::pair<int, bool>>> node_adj; // node -> (raw edge, at start)
 
@@ -1623,6 +1648,468 @@ static void adjust_route_start_to_platform(World::Impl &I, const ow::JValue &els
     }
 }
 
+// ---------------------------------------------------------------- speed limits and gradients
+
+static bool parse_num_prefix(const std::string &raw, double &out) {
+    std::string s = raw;
+    size_t a = 0, b = s.size();
+    while (a < b && (unsigned char)s[a] <= ' ') a++;
+    while (b > a && (unsigned char)s[b - 1] <= ' ') b--;
+    s = s.substr(a, b - a);
+    if (s.empty()) return false;
+    if (s.find('.') == std::string::npos) {
+        size_t c = s.find(',');
+        if (c != std::string::npos && c + 1 < s.size() && std::isdigit((unsigned char)s[c + 1])) s[c] = '.';
+    }
+    char *end = nullptr;
+    double v = std::strtod(s.c_str(), &end);
+    if (end == s.c_str() || !std::isfinite(v)) return false;
+    out = v;
+    return true;
+}
+
+// OSM maxspeed text in km/h. Explicit unit wins; a bare number uses mph in
+// Great Britain (the country rule of OSM maxspeed) and km/h elsewhere.
+static bool parse_speed_tag_kmh(const std::string &raw, bool default_mph, double &out_kmh) {
+    std::string s = lower_str_ascii(raw);
+    if (s.empty()) return false;
+    if (s.find("none") != std::string::npos || s.find("unknown") != std::string::npos ||
+        s.find("signals") != std::string::npos || s.find("variable") != std::string::npos)
+        return false;
+    double v = 0.0;
+    if (!parse_num_prefix(s, v)) return false;
+    bool mph = default_mph;
+    if (s.find("mph") != std::string::npos) mph = true;
+    else if (s.find("km/h") != std::string::npos || s.find("kmh") != std::string::npos ||
+             s.find("kph") != std::string::npos) mph = false;
+    else if (s.find("knot") != std::string::npos) v *= 1.852;
+    if (mph) v *= 1.609344;
+    if (!(v > 0.0) || v > 500.0) return false;
+    out_kmh = v;
+    return true;
+}
+
+// OSM incline/gradient text in percent: percent, per-mille, ratio (1 in N,
+// 1:N, 1/N) or a bare reciprocal above 20. "up" and "down" without a number
+// have no magnitude and are ignored.
+static bool parse_grade_tag_pct(const std::string &raw, double &out_pct) {
+    std::string s = lower_str_ascii(raw);
+    if (s.empty()) return false;
+    std::string c;
+    for (char ch : s) if (ch != ' ' && ch != '\t') c += ch;
+    if (c.empty()) return false;
+    bool neg = c[0] == '-';
+    bool percent = c.find('%') != std::string::npos;
+    bool permille = c.find("\xE2\x80\xB0") != std::string::npos || c.find("permil") != std::string::npos ||
+                    c.find("per1000") != std::string::npos || c.find("mm/m") != std::string::npos;
+    double v = 0.0;
+    if (!parse_num_prefix(c, v)) return false;
+    double mag = std::fabs(v);
+    size_t in_pos = c.find("in");
+    size_t sep = c.find(':');
+    if (sep == std::string::npos) sep = c.find('/');
+    if (in_pos != std::string::npos && mag > 0.0 && mag <= 1.0) {
+        double den = 0.0;
+        if (parse_num_prefix(c.substr(in_pos + 2), den) && den > 0.0) mag = 100.0 / den;
+    } else if (sep != std::string::npos && mag > 0.0 && mag <= 1.0) {
+        double den = 0.0;
+        if (parse_num_prefix(c.substr(sep + 1), den) && den > 0.0) mag = 100.0 / den;
+    } else if (percent) {
+        // already percent
+    } else if (permille) {
+        mag /= 10.0;
+    } else if (mag > 20.0) {
+        mag = 100.0 / mag;
+    }
+    if (!std::isfinite(mag) || mag > 25.0) return false;
+    out_pct = neg ? -mag : mag;
+    return true;
+}
+
+static bool osm_way_is_dead(const JValue &tags) {
+    static const std::set<std::string> dead = {"abandoned", "disused", "dismantled", "razed", "removed", "lifted", "proposed", "construction"};
+    for (const char *k : {"abandoned:railway", "disused:railway", "razed:railway", "construction:railway", "proposed:railway", "dismantled:railway", "removed:railway"})
+        if (tags.has(k)) return true;
+    for (const auto &d : dead) {
+        std::string v = tags.s(d.c_str());
+        if (v == "yes" || v == "railway") return true;
+    }
+    return false;
+}
+
+// Keep every live rail way that carries a speed or gradient tag, with its
+// local polyline. This runs for every map source, including NWR only, so the
+// driven route can use OSM speed tags even when NWR draws the rails.
+static void collect_osm_tag_edges(World::Impl &I, const JValue &els) {
+    I.osm_tags.clear();
+    const bool default_mph = I.run_side < 0;
+    for (const JValue &e : els.arr) {
+        if (e.s("type") != "way") continue;
+        const JValue *tags = e.get("tags");
+        if (!tags) continue;
+        std::string rw = tags->s("railway");
+        if (rw != "rail" && rw != "light_rail") continue;
+        std::string gauge = tags->s("gauge");
+        if (!gauge.empty() && gauge != "1435") continue;
+        std::string service = tags->s("service");
+        if (service == "derail" || service == "runaway") continue;
+        if (osm_way_is_dead(*tags)) continue;
+        OsmTagEdge te;
+        double v = 0.0;
+        if (parse_speed_tag_kmh(tags->s("maxspeed"), default_mph, v)) { te.has_base = true; te.base_kmh = v; }
+        if (parse_speed_tag_kmh(tags->s("maxspeed:forward"), default_mph, v)) { te.has_fwd = true; te.fwd_kmh = v; }
+        if (parse_speed_tag_kmh(tags->s("maxspeed:backward"), default_mph, v)) { te.has_bwd = true; te.bwd_kmh = v; }
+        for (const char *k : {"railway:gradient", "gradient", "railway:incline", "incline", "grade"}) {
+            double g = 0.0;
+            if (parse_grade_tag_pct(tags->s(k), g)) { te.has_grade = true; te.grade_pct = g; break; }
+        }
+        if (!te.has_base && !te.has_fwd && !te.has_bwd && !te.has_grade) continue;
+        const JValue *nodes = e.get("nodes");
+        const JValue *geom = e.get("geometry");
+        if (!nodes || !geom || nodes->arr.size() != geom->arr.size() || nodes->arr.size() < 2) continue;
+        for (size_t i = 0; i < geom->arr.size(); ++i) {
+            const JValue &g = geom->arr[i];
+            te.pts.push_back(I.to_local(g.n("lat"), g.n("lon")));
+        }
+        te.way_id = (long long)e.n("id");
+        std::string usage = tags->s("usage");
+        te.main_line = service.empty() && (usage == "main" || usage == "branch" || usage.empty());
+        te.penalty_m = service.empty() ? 0 : (usage == "main" || usage == "branch" ? 10 : 25);
+        I.osm_tags.push_back(std::move(te));
+    }
+}
+
+// Build the per-sample speed and gradient profile of the route from OSM tags,
+// Network Rail gradient/speed tables and, for the rest, the existing terrain
+// fit. Also writes the two plain-words reports.
+static void build_route_profile(World::Impl &I, const WorldConfig &cfg) {
+    const int n = (int)I.route_pts.size();
+    I.route_speed_kmh.assign((size_t)std::max(0, n), 0.0f);
+    I.route_speed_src.assign((size_t)std::max(0, n), 0);
+    I.route_speed_way.assign((size_t)std::max(0, n), 0);
+    I.route_grade_pct.assign((size_t)std::max(0, n), -999.0f);
+    I.route_grade_src.assign((size_t)std::max(0, n), 0);
+    I.route_grade_way.assign((size_t)std::max(0, n), 0);
+    I.speed_report.clear();
+    I.gradient_report.clear();
+    if (n < 2) return;
+    const double step = I.r_step > 0.1 ? I.r_step : 1.0;
+    const double s_first = I.route_s0;
+    // Route unit tangent per sample (direction of increasing s).
+    std::vector<V2> rtan((size_t)n, V2{1, 0});
+    for (int i = 0; i < n; ++i) {
+        V2 a = I.route_pts[(size_t)std::max(0, i - 1)], b = I.route_pts[(size_t)std::min(n - 1, i + 1)];
+        V2 d = b - a;
+        double l = len2(d);
+        if (l > 1e-9) rtan[(size_t)i] = V2{d.x / l, d.z / l};
+    }
+
+    // ---- NWR link segment grid: map a route sample to its nearest NWR link
+    // and chainage (start/end are in miles, the chainage unit of the tables).
+    struct NwrSeg { int link; V2 a, b; double l2, l, arc0; };
+    std::vector<NwrSeg> nseg;
+    std::vector<double> link_len(I.nwr_links.size(), 0.0);
+    const bool have_nwr_tables = !I.nwr_speeds.rows.empty() || !I.nwr_gradients.rows.empty();
+    std::unordered_map<long long, std::vector<int>> ngrid;
+    double ngx0 = 0, ngz0 = 0;
+    const double ncell = 64.0;
+    if (have_nwr_tables && !I.nwr_links.empty() && !I.route_pts.empty()) {
+        double minx = I.route_pts[0].x, minz = I.route_pts[0].z;
+        for (const V2 &p : I.route_pts) { minx = std::min(minx, p.x); minz = std::min(minz, p.z); }
+        ngx0 = minx - ncell; ngz0 = minz - ncell;
+        auto cell_of = [&](double x, double z) -> long long {
+            long long ix = (long long)std::floor((x - ngx0) / ncell);
+            long long iz = (long long)std::floor((z - ngz0) / ncell);
+            return (ix << 32) ^ (iz & 0xffffffffLL);
+        };
+        for (size_t li = 0; li < I.nwr_links.size(); ++li) {
+            const ownwr::Link &L = I.nwr_links[li];
+            if (L.pts.size() < 2 || !L.has_ch) continue;
+            std::vector<V2> lp;
+            lp.reserve(L.pts.size());
+            for (const ownwr::LatLon &p : L.pts) lp.push_back(I.to_local(p.lat, p.lon));
+            double arc = 0.0;
+            for (size_t k = 0; k + 1 < lp.size(); ++k) {
+                V2 ab = lp[k + 1] - lp[k];
+                double l = len2(ab);
+                if (l < 1e-6) continue;
+                NwrSeg sg;
+                sg.link = (int)li; sg.a = lp[k]; sg.b = lp[k + 1]; sg.l = l; sg.l2 = l * l; sg.arc0 = arc;
+                int si = (int)nseg.size();
+                nseg.push_back(sg);
+                arc += l;
+                double x0 = std::min(sg.a.x, sg.b.x), x1 = std::max(sg.a.x, sg.b.x);
+                double z0 = std::min(sg.a.z, sg.b.z), z1 = std::max(sg.a.z, sg.b.z);
+                int ix0 = (int)std::floor((x0 - ngx0) / ncell), ix1 = (int)std::floor((x1 - ngx0) / ncell);
+                int iz0 = (int)std::floor((z0 - ngz0) / ncell), iz1 = (int)std::floor((z1 - ngz0) / ncell);
+                if (ix1 - ix0 > 400 || iz1 - iz0 > 400) continue;
+                for (int ix = ix0; ix <= ix1; ++ix)
+                    for (int iz = iz0; iz <= iz1; ++iz)
+                        ngrid[(long long)(ix << 32) ^ (iz & 0xffffffffLL)].push_back(si);
+            }
+            link_len[li] = arc;
+        }
+    }
+    auto nwr_hit = [&](int i, int &out_link, double &out_ch, bool &out_inc) -> bool {
+        if (nseg.empty()) return false;
+        const V2 p = I.route_pts[(size_t)i];
+        long long cx = (long long)std::floor((p.x - ngx0) / ncell);
+        long long cz = (long long)std::floor((p.z - ngz0) / ncell);
+        double best = 1e30;
+        int bi = -1;
+        double bu = 0.0;
+        for (int dx = -1; dx <= 1; ++dx) {
+            for (int dz = -1; dz <= 1; ++dz) {
+                auto it = ngrid.find((long long)((cx + dx) << 32) ^ ((cz + dz) & 0xffffffffLL));
+                if (it == ngrid.end()) continue;
+                for (int si : it->second) {
+                    const NwrSeg &sg = nseg[(size_t)si];
+                    V2 ab = sg.b - sg.a;
+                    double u = clampd(dot2(V2{p.x - sg.a.x, p.z - sg.a.z}, ab) / sg.l2, 0.0, 1.0);
+                    V2 q = sg.a + ab * u;
+                    double d2 = (p.x - q.x) * (p.x - q.x) + (p.z - q.z) * (p.z - q.z);
+                    if (d2 < best) { best = d2; bi = si; bu = u; }
+                }
+            }
+        }
+        if (bi < 0 || best > 35.0 * 35.0) return false;
+        const NwrSeg &sg = nseg[(size_t)bi];
+        const ownwr::Link &L = I.nwr_links[(size_t)sg.link];
+        double tot = link_len[(size_t)sg.link];
+        if (!(tot > 1e-6)) return false;
+        double arc = sg.arc0 + sg.l * bu;
+        out_link = sg.link;
+        out_ch = L.start_ch + (arc / tot) * (L.end_ch - L.start_ch);
+        V2 dir = (sg.b - sg.a);
+        double dl = len2(dir);
+        double along = dl > 1e-9 ? (rtan[(size_t)i].x * dir.x + rtan[(size_t)i].z * dir.z) / dl : 1.0;
+        bool link_inc = L.end_ch >= L.start_ch;
+        out_inc = link_inc ? (along >= 0.0) : (along < 0.0);
+        return true;
+    };
+
+    // ---- OSM rail way matching for each sample.
+    auto osm_match = [&](int i, bool for_speed, int &out_edge, bool &out_fwd) -> bool {
+        if (I.osm_tags.empty()) return false;
+        const V2 p = I.route_pts[(size_t)i];
+        double best_score = 1e30, best_raw = 1e30;
+        int bi = -1;
+        bool bfwd = true;
+        for (int ei = 0; ei < (int)I.osm_tags.size(); ++ei) {
+            const OsmTagEdge &te = I.osm_tags[(size_t)ei];
+            if (for_speed && !(te.has_base || te.has_fwd || te.has_bwd)) continue;
+            if (!for_speed && !te.has_grade) continue;
+            for (size_t k = 0; k + 1 < te.pts.size(); ++k) {
+                V2 a = te.pts[k], b = te.pts[k + 1];
+                V2 ab = b - a;
+                double l2 = dot2(ab, ab);
+                if (l2 < 1e-9) continue;
+                double u = clampd(dot2(V2{p.x - a.x, p.z - a.z}, ab) / l2, 0.0, 1.0);
+                V2 q = a + ab * u;
+                double d2 = (p.x - q.x) * (p.x - q.x) + (p.z - q.z) * (p.z - q.z);
+                double raw = std::sqrt(d2);
+                double score = raw + (double)te.penalty_m;
+                if (score < best_score) {
+                    double l = std::sqrt(l2);
+                    double align = (rtan[(size_t)i].x * ab.x + rtan[(size_t)i].z * ab.z) / l;
+                    best_score = score;
+                    best_raw = raw;
+                    bi = ei;
+                    bfwd = align >= 0.0;
+                }
+            }
+        }
+        if (bi < 0 || best_raw > 35.0) return false;
+        out_edge = bi;
+        out_fwd = bfwd;
+        return true;
+    };
+
+    // ---- per-sample profile.
+    for (int i = 0; i < n; ++i) {
+        int nlink = -1;
+        double nch = 0.0;
+        bool ninc = true;
+        bool nok = have_nwr_tables && nwr_hit(i, nlink, nch, ninc);
+        if (nok && !I.nwr_speeds.rows.empty()) {
+            const ownwr::Link &L = I.nwr_links[(size_t)nlink];
+            double kmh = 0.0;
+            if (ownwr::speed_at(I.nwr_speeds.rows, L.elr, L.track_id, nch, ninc, kmh)) {
+                I.route_speed_kmh[(size_t)i] = (float)kmh;
+                I.route_speed_src[(size_t)i] = 2;
+            }
+        }
+        if (I.route_speed_src[(size_t)i] == 0) {
+            int ei = -1;
+            bool fwd = true;
+            if (osm_match(i, true, ei, fwd)) {
+                const OsmTagEdge &te = I.osm_tags[(size_t)ei];
+                double kmh = 0.0;
+                bool ok = false;
+                if (fwd) {
+                    if (te.has_fwd) { kmh = te.fwd_kmh; ok = true; }
+                    else if (te.has_base) { kmh = te.base_kmh; ok = true; }
+                } else {
+                    if (te.has_bwd) { kmh = te.bwd_kmh; ok = true; }
+                    else if (te.has_base) { kmh = te.base_kmh; ok = true; }
+                }
+                if (ok) {
+                    I.route_speed_kmh[(size_t)i] = (float)kmh;
+                    I.route_speed_src[(size_t)i] = 1;
+                    I.route_speed_way[(size_t)i] = te.way_id;
+                }
+            }
+        }
+        if (nok && !I.nwr_gradients.rows.empty()) {
+            const ownwr::Link &L = I.nwr_links[(size_t)nlink];
+            double g = 0.0;
+            if (ownwr::gradient_at(I.nwr_gradients.rows, L.elr, L.track_id, nch, g)) {
+                I.route_grade_pct[(size_t)i] = (float)(ninc ? g : -g);
+                I.route_grade_src[(size_t)i] = 2;
+            }
+        }
+        if (I.route_grade_src[(size_t)i] == 0) {
+            int ei = -1;
+            bool fwd = true;
+            if (osm_match(i, false, ei, fwd)) {
+                const OsmTagEdge &te = I.osm_tags[(size_t)ei];
+                I.route_grade_pct[(size_t)i] = (float)(fwd ? te.grade_pct : -te.grade_pct);
+                I.route_grade_src[(size_t)i] = 1;
+                I.route_grade_way[(size_t)i] = te.way_id;
+            }
+        }
+    }
+
+    // ---- reports: source per stretch and gaps.
+    struct Stretch { int a, b; int src; double val; long long way; };
+    auto runs = [&](bool speed) {
+        std::vector<Stretch> out;
+        for (int i = 0; i < n; ++i) {
+            int src = speed ? (int)I.route_speed_src[(size_t)i] : (int)I.route_grade_src[(size_t)i];
+            double val = speed ? (double)I.route_speed_kmh[(size_t)i] : (double)I.route_grade_pct[(size_t)i];
+            long long way = speed ? I.route_speed_way[(size_t)i] : I.route_grade_way[(size_t)i];
+            bool same = !out.empty() && out.back().src == src && out.back().way == way &&
+                        std::fabs(out.back().val - val) < (speed ? 0.05 : 0.005);
+            if (same) out.back().b = i;
+            else out.push_back(Stretch{i, i, src, val, way});
+        }
+        return out;
+    };
+    auto dist_of = [&](int i0, int i1) -> std::pair<double, double> {
+        return {s_first + i0 * step, s_first + (i1 + 1) * step};
+    };
+    auto geo_of = [&](int i, double &lat, double &lon) {
+        I.to_geo(I.route_pts[(size_t)i].x, I.route_pts[(size_t)i].z, lat, lon);
+    };
+    auto osm_ways_with = [&](bool speed) {
+        int c = 0;
+        for (const OsmTagEdge &te : I.osm_tags) {
+            if (speed && (te.has_base || te.has_fwd || te.has_bwd)) ++c;
+            if (!speed && te.has_grade) ++c;
+        }
+        return c;
+    };
+    double route_end = s_first + (n - 1) * step;
+
+    // Speed report.
+    {
+        std::vector<Stretch> rs = runs(true);
+        double d_osm = 0, d_nwr = 0, d_gap = 0;
+        for (const Stretch &r : rs) {
+            auto dd = dist_of(r.a, r.b);
+            double len = dd.second - dd.first;
+            if (r.src == 1) d_osm += len;
+            else if (r.src == 2) d_nwr += len;
+            else d_gap += len;
+        }
+        std::ostringstream rep;
+        rep << "Speed limits for the route (" << std::fixed << std::setprecision(1) << (route_end - s_first) << " m):\n";
+        rep << "  Sources: OpenStreetMap maxspeed tags on " << osm_ways_with(true) << " railway ways; ";
+        if (I.nwr_speeds.rows.empty()) rep << "Network Rail speed table: not found";
+        else rep << "Network Rail speed table: " << I.nwr_speeds.source << " (" << I.nwr_speeds.rows.size() << " rows)";
+        rep << "\n  Route use: OSM " << d_osm << " m, NWR table " << d_nwr << " m, no speed data (default "
+            << std::setprecision(0) << cfg.default_limit_kmh << " km/h) " << std::setprecision(1) << d_gap << " m.\n";
+        rep << "  Stretches with speed data:\n";
+        bool any = false;
+        for (const Stretch &r : rs) {
+            if (r.src == 0) continue;
+            auto dd = dist_of(r.a, r.b);
+            any = true;
+            char buf[300];
+            std::snprintf(buf, sizeof(buf), "    %.1f-%.1f m (%.1f m): %.1f km/h (%.0f mph)  [%s]", dd.first, dd.second, dd.second - dd.first,
+                          r.val, r.val / 1.609344, r.src == 2 ? ("NWR speed table " + I.nwr_speeds.source).c_str() : ("OSM maxspeed way " + std::to_string(r.way)).c_str());
+            rep << buf << "\n";
+        }
+        if (!any) rep << "    (none)\n";
+        rep << "  Gaps with no speed data (default " << std::setprecision(0) << cfg.default_limit_kmh << " km/h):\n";
+        bool gap_any = false;
+        for (const Stretch &r : rs) {
+            if (r.src != 0) continue;
+            auto dd = dist_of(r.a, r.b);
+            double lat = 0, lon = 0;
+            geo_of(r.a, lat, lon);
+            gap_any = true;
+            char buf[300];
+            std::snprintf(buf, sizeof(buf), "    %.1f-%.1f m (%.1f m)  start %.5f,%.5f", dd.first, dd.second, dd.second - dd.first, lat, lon);
+            rep << buf << "\n";
+        }
+        if (!gap_any) rep << "    (none)\n";
+        I.speed_report = rep.str();
+        std::ofstream f(cfg.cache_dir + "/speed_profile_report.txt", std::ios::binary);
+        if (f) f << I.speed_report;
+        if (std::getenv("OW_SPEED_REPORT_STDERR")) std::fprintf(stderr, "%s", I.speed_report.c_str());
+    }
+
+    // Gradient report.
+    {
+        std::vector<Stretch> rs = runs(false);
+        double d_osm = 0, d_nwr = 0, d_terrain = 0;
+        for (const Stretch &r : rs) {
+            auto dd = dist_of(r.a, r.b);
+            double len = dd.second - dd.first;
+            if (r.src == 1) d_osm += len;
+            else if (r.src == 2) d_nwr += len;
+            else d_terrain += len;
+        }
+        std::ostringstream rep;
+        rep << "Gradients for the route (" << std::fixed << std::setprecision(1) << (route_end - s_first) << " m):\n";
+        rep << "  Sources: Network Rail gradient table: ";
+        if (I.nwr_gradients.rows.empty()) rep << "not loaded (no gradient/grade file in localdata/nwr or inside the Track Model zip)";
+        else rep << I.nwr_gradients.source << " (" << I.nwr_gradients.rows.size() << " rows)";
+        rep << "; OpenStreetMap gradient/incline tags on " << osm_ways_with(false) << " railway ways; terrain fit = existing DEM/NWR-link profile.\n";
+        rep << "  Route use: NWR gradient table " << d_nwr << " m, OSM gradient tags " << d_osm << " m, terrain fit " << d_terrain << " m.\n";
+        rep << "  Stretches with real gradient data:\n";
+        bool any = false;
+        for (const Stretch &r : rs) {
+            if (r.src == 0) continue;
+            auto dd = dist_of(r.a, r.b);
+            any = true;
+            char buf[300];
+            std::snprintf(buf, sizeof(buf), "    %.1f-%.1f m (%.1f m): %+.2f%%  [%s]", dd.first, dd.second, dd.second - dd.first, r.val,
+                          r.src == 2 ? ("NWR gradient table " + I.nwr_gradients.source).c_str() : ("OSM gradient way " + std::to_string(r.way)).c_str());
+            rep << buf << "\n";
+        }
+        if (!any) rep << "    (none)\n";
+        rep << "  Gaps with no real gradient data (terrain fit used):\n";
+        bool gap_any = false;
+        for (const Stretch &r : rs) {
+            if (r.src != 0) continue;
+            auto dd = dist_of(r.a, r.b);
+            double lat = 0, lon = 0;
+            geo_of(r.a, lat, lon);
+            gap_any = true;
+            char buf[300];
+            std::snprintf(buf, sizeof(buf), "    %.1f-%.1f m (%.1f m)  start %.5f,%.5f", dd.first, dd.second, dd.second - dd.first, lat, lon);
+            rep << buf << "\n";
+        }
+        if (!gap_any) rep << "    (none)\n";
+        I.gradient_report = rep.str();
+        std::ofstream f(cfg.cache_dir + "/gradient_profile_report.txt", std::ios::binary);
+        if (f) f << I.gradient_report;
+        if (std::getenv("OW_GRADIENT_REPORT_STDERR")) std::fprintf(stderr, "%s", I.gradient_report.c_str());
+    }
+}
+
 bool World::load_data() {
     Impl &I = *impl_;
     const WorldConfig &cfg = this->cfg;
@@ -1815,6 +2302,9 @@ bool World::load_data() {
         I.run_country = detect_running_country(cfg, nwr_route, els);
         I.run_side = country_is_left_hand(I.run_country) ? -1 : 1;
     }
+    // Free speed and gradient data from the OSM rail ways: read for every map
+    // source (also NWR only) so the line limit still comes from OSM tags.
+    if (rail_els) collect_osm_tag_edges(I, *rail_els);
     // Planned NWR route from a station: start at a platform of that station on
     // the track that serves the platform (OSM platform way, not the station point).
     if (nwr_ok && els && cfg.map_source != "osm" && cfg.route_lat.size() >= 2)
@@ -1822,7 +2312,11 @@ bool World::load_data() {
     // Network Rail Track Model first: read only the links and nodes in the
     // corridor window from the on-disk index, add them as rail edges and drop
     // OSM rail edges that duplicate a NWR line (within 30 m).
-    if (nwr_ok) load_nwr_window(I, cfg, stats);
+    if (nwr_ok) {
+        I.nwr_speeds = ownwr::load_nwr_speeds(cfg.nwr_zip);
+        I.nwr_gradients = ownwr::load_gradients(cfg.nwr_zip);
+        load_nwr_window(I, cfg, stats);
+    }
     if (!I.raw.empty() && els && !cfg.lazy_data) load_ground_features(I, cfg, *els, stats);
     if (I.raw.empty()) {
         if (cfg.map_source == "nwr") error = "map source NWR only: no NWR links near this route";
@@ -3181,6 +3675,7 @@ void World::build_route() {
             stats.nwr_grad_max_pct = gmax > -1e29 ? gmax : 0.0;
             stats.nwr_joint_step_max_pct = stepmax;
         }
+        build_route_profile(I, cfg);
         return;
     }
     // Heading vector in (east, south).
@@ -3331,6 +3826,7 @@ void World::build_route() {
     double rmin = 1e30, rmax = -1e30;
     for (double v : I.R) { rmin = std::min(rmin, v); rmax = std::max(rmax, v); }
     stats.rails_min = rmin; stats.rails_max = rmax;
+    build_route_profile(I, cfg);
 }
 
 // ---------------------------------------------------------------- helpers on raw edges
@@ -5234,6 +5730,15 @@ void World::build_track() {
 // ---------------------------------------------------------------- public
 
 double World::rail_level_at_s(double s) const { return impl_ ? impl_->rail_level(s) : 0.0; }
+
+std::vector<float> World::route_speed_profile() const {
+    return impl_ ? impl_->route_speed_kmh : std::vector<float>();
+}
+std::vector<float> World::route_grade_profile() const {
+    return impl_ ? impl_->route_grade_pct : std::vector<float>();
+}
+std::string World::speed_report_text() const { return impl_ ? impl_->speed_report : std::string(); }
+std::string World::gradient_report_text() const { return impl_ ? impl_->gradient_report : std::string(); }
 
 bool World::route_frame(double s, Vec2 &p, Vec2 &dir, Vec2 &lat) const {
     if (!impl_) return false;

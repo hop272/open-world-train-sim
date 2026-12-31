@@ -484,6 +484,10 @@ public:
             CharString cs = String(opts["country"]).strip_edges().utf8();
             cfg.country = cs.get_data();
         }
+        if (opts.has("default_limit_kmh")) {
+            double dl = (double)opts["default_limit_kmh"];
+            if (dl > 0.0) cfg.default_limit_kmh = dl;
+        }
         read_opt(opts, "stream_behind", behind_);
         read_opt(opts, "stream_ahead", ahead_);
         read_opt(opts, "stream_hysteresis", hyst_);
@@ -915,6 +919,22 @@ public:
 
     String source_report() const { return String::utf8(world_.source_report.c_str()); }
     String nwr_note() const { return String::utf8(world_.nwr_note.c_str()); }
+    String speed_report() const { return String::utf8(world_.speed_report_text().c_str()); }
+    String gradient_report() const { return String::utf8(world_.gradient_report_text().c_str()); }
+    PackedFloat32Array route_speed_profile() const {
+        PackedFloat32Array out;
+        std::vector<float> v = world_.route_speed_profile();
+        out.resize((int)v.size());
+        for (int i = 0; i < (int)v.size(); ++i) out.set(i, v[(size_t)i]);
+        return out;
+    }
+    PackedFloat32Array route_grade_profile() const {
+        PackedFloat32Array out;
+        std::vector<float> v = world_.route_grade_profile();
+        out.resize((int)v.size());
+        for (int i = 0; i < (int)v.size(); ++i) out.set(i, v[(size_t)i]);
+        return out;
+    }
 
     Vector3 rail_point(double s, double lateral, double above_rail) const {
         ow::Vec3 p = world_.rail_point(s, lateral, above_rail);
@@ -1312,6 +1332,10 @@ protected:
         ClassDB::bind_method(D_METHOD("stats"), &OWWorld::stats);
         ClassDB::bind_method(D_METHOD("source_report"), &OWWorld::source_report);
         ClassDB::bind_method(D_METHOD("nwr_note"), &OWWorld::nwr_note);
+        ClassDB::bind_method(D_METHOD("speed_report"), &OWWorld::speed_report);
+        ClassDB::bind_method(D_METHOD("gradient_report"), &OWWorld::gradient_report);
+        ClassDB::bind_method(D_METHOD("route_speed_profile"), &OWWorld::route_speed_profile);
+        ClassDB::bind_method(D_METHOD("route_grade_profile"), &OWWorld::route_grade_profile);
         ClassDB::bind_method(D_METHOD("rail_point", "s", "lateral", "above_rail"), &OWWorld::rail_point);
         ClassDB::bind_method(D_METHOD("rail_level", "s"), &OWWorld::rail_level);
         ClassDB::bind_method(D_METHOD("ground_height", "x", "z"), &OWWorld::ground_height);

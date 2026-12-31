@@ -83,6 +83,47 @@ struct RoutePlan {
     bool from_index = false;
 };
 
+// One gradient row from a Network Rail Track Gradient table, in percent.
+// `start` and `end` are chainage in miles along the ELR track.
+struct GradientRow {
+    std::string elr;
+    std::string track_id;
+    double start = 0.0, end = 0.0;
+    double grade_pct = 0.0;  // +1.0 = 1 in 100 rising with increasing chainage
+};
+
+// One line speed row from a Network Rail speed table, in km/h.
+struct SpeedRow {
+    std::string elr;
+    std::string track_id;
+    double start = 0.0, end = 0.0;
+    bool has_any = false, has_base = false;
+    double base_kmh = 0.0;
+    bool has_forward = false, has_backward = false;
+    double forward_kmh = 0.0, backward_kmh = 0.0;
+};
+
+struct GradientData {
+    std::vector<GradientRow> rows;
+    std::string source;
+};
+
+struct SpeedData {
+    std::vector<SpeedRow> rows;
+    std::string source;
+};
+
+// Read free Network Rail gradient / speed tables in place (no unpacking, no
+// downloads): the Track Model zip may hold a Track Gradient / Line Speed DBF or
+// CSV layer, and separate *.zip or *.csv / *.dbf files beside it whose name
+// holds gradient/grade or speed are read too. Empty rows means none was found.
+GradientData load_gradients(const std::string& nwr_zip_path);
+SpeedData load_nwr_speeds(const std::string& nwr_zip_path);
+bool gradient_at(const std::vector<GradientRow>& rows, const std::string& elr,
+                 const std::string& track_id, double chainage, double& grade_pct);
+bool speed_at(const std::vector<SpeedRow>& rows, const std::string& elr,
+              const std::string& track_id, double chainage, bool forward, double& kmh);
+
 class Store {
 public:
     Store();

@@ -93,9 +93,11 @@ func set_samples(s: PackedFloat32Array, x: PackedFloat32Array, y: PackedFloat32A
 
 # Build a path from the world core's route (OWWorld on branch main-rc-cpp):
 # route_polyline(step, 0, 0) gives the rail-top points along the drivable
-# line. Heading and grade come from the point deltas; the line limit is
-# max_limit_kmh until the game applies its own limit profile with
-# apply_limits().
+# line. Heading and terrain grade come from the point deltas. The world core
+# also supplies the data-driven line speed profile (OSM maxspeed tags and
+# Network Rail speed tables; 0 = no data -> max_limit_kmh default) and real
+# gradient profile (NWR gradient tables and OSM tags; -999 = none -> keep the
+# terrain grade).
 static func from_world(world, step: float = 1.0, max_limit_kmh: float = 160.0):
 	var p = new()
 	var pts: PackedVector3Array = world.route_polyline(step, 0.0, 0.0)
@@ -110,6 +112,13 @@ static func from_world(world, step: float = 1.0, max_limit_kmh: float = 160.0):
 	var l_a := PackedFloat32Array()
 	var dist := 0.0
 	var n: int = pts.size()
+	var spd_prof := PackedFloat32Array()
+	var grd_prof := PackedFloat32Array()
+	if world.has_method("route_speed_profile"):
+		spd_prof = world.route_speed_profile()
+	if world.has_method("route_grade_profile"):
+		grd_prof = world.route_grade_profile()
+	var prof_n: int = spd_prof.size()
 	for i in range(n):
 		var p0: Vector3 = pts[i]
 		# A 4 m central baseline keeps heading and grade steady between samples;
@@ -122,13 +131,22 @@ static func from_world(world, step: float = 1.0, max_limit_kmh: float = 160.0):
 		var flat: float = Vector2(d.x, d.z).length()
 		var heading: float = atan2(d.x, d.z)
 		var grade: float = clampf((d.y / maxf(flat, 0.001)) * 100.0, -5.0, 5.0)
+		var lim: float = max_limit_kmh
+		var grd: float = grade
+		if prof_n > 0:
+			var pi: int = i if prof_n == n else int(round(float(i) * float(prof_n - 1) / float(maxi(n - 1, 1))))
+			var pv: float = spd_prof[pi]
+			if pv > 0.0:
+				lim = pv
+			if pi < grd_prof.size() and grd_prof[pi] > -900.0:
+				grd = grd_prof[pi]
 		s_a.append(dist)
 		x_a.append(p0.x)
 		y_a.append(p0.y)
 		z_a.append(p0.z)
 		h_a.append(heading)
-		g_a.append(grade)
-		l_a.append(max_limit_kmh)
+		g_a.append(grd)
+		l_a.append(lim)
 	p.set_samples(s_a, x_a, y_a, z_a, h_a, g_a, l_a)
 	return p
 
