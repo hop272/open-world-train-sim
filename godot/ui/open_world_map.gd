@@ -12,6 +12,7 @@ signal quit_requested
 
 const FONT_REGULAR := "res://ui/fonts/LiberationSans-Regular.ttf"
 const FONT_BOLD := "res://ui/fonts/LiberationSans-Bold.ttf"
+const RouteTileStream = preload("res://core/route_tile_stream.gd")
 
 const USER_AGENT := "OpenWorldTrainSim/0.2.0 (Open World Mode; https://github.com/hop272/open-world-train-sim)"
 const OVERPASS_MIRRORS := [
@@ -1356,7 +1357,105 @@ func _point_route_pts(point: Dictionary) -> PackedFloat64Array:
 func cached_area_for_point(point: Dictionary) -> Dictionary:
 	if _ow == null:
 		return {}
-	return _find_cached_area(_point_route_pts(point))
+	var pts := _point_route_pts(point)
+	var cache := _corridor_cache_dir()
+	if cache == "" or pts.is_empty():
+		return {}
+	RouteTileStream.ensure_cache(cache)
+	var plan := _route_tile_prepare(point, pts, cache)
+	var chunks: Array = plan.get("chunks", [])
+	if chunks.is_empty():
+		return {}
+	var rail_file := str(plan.get("rail_osm_file", ""))
+	if rail_file == "" or not FileAccess.file_exists(rail_file):
+		var old2 := _find_cached_area(pts)
+		if not old2.is_empty():
+			return old2
+		return {}
+	# DEM tiles must cover the route profile.
+	var d := DirAccess.open(cache)
+	if d == null:
+		return {}
+	var dems: Array = []
+	for f in d.get_files():
+		if f.ends_with(".owdem"):
+			var b: Dictionary = _ow.owdem_bounds(cache.path_join(f))
+			if bool(b.get("ok", false)):
+				dems.append(b)
+	if dems.is_empty():
+		return {}
+	var count := int(pts.size() / 2)
+	for i in range(count):
+		var la := pts[i * 2]
+		var lo := pts[i * 2 + 1]
+		var hit := false
+		for db in dems:
+			if la >= float(db["south"]) - 1e-9 and la <= float(db["north"]) + 1e-9 and lo >= float(db["west"]) - 1e-9 and lo <= float(db["east"]) + 1e-9:
+				hit = true
+				break
+		if not hit:
+			return {}
+	# The start tile(s) must be in the versioned tile cache; later tiles may
+	# still be missing and are fetched while driving.
+	for i in plan.get("start_indices", []):
+		if not RouteTileStream.file_ok(str(chunks[int(i)]["file"])):
+			# An older cache with the single merged OSM file still works on the
+			# old path: use it instead of downloading again.
+			var old := _find_cached_area(pts)
+			if not old.is_empty():
+				return old
+			return {}
+	return {"area": str(plan.get("area", "")), "_tile_plan": plan, "_rail_osm_file": rail_file}
+
+
+func _line_tiles_for_pts(pts: PackedFloat64Array) -> Array:
+	if not _preview_line_tiles.is_empty():
+		return _preview_line_tiles
+	var out: Array = []
+	var seen := {}
+	var n := int(pts.size() / 2)
+	for i in range(n):
+		var la := pts[i * 2]
+		var lo := pts[i * 2 + 1]
+		var tile := _tile_at(la, lo)
+		var box := _tile_key(tile)
+		if not seen.has(box):
+			seen[box] = true
+			out.append(tile)
+	return out
+
+
+func _route_tile_prepare(point: Dictionary, pts: PackedFloat64Array, cache: String) -> Dictionary:
+	var area := "map_%d_%d" % [int(round(float(point.get("lat", 0.0)) * 1000.0)), int(round(float(point.get("lon", 0.0)) * 1000.0))]
+	area = area.replace("-", "m")
+	var plan := RouteTileStream.plan_for_points(pts, cache)
+	plan["area"] = area
+	var qs: Array = []
+	for ch in plan["chunks"]:
+		var q: String = _ow.corridor_query(float(ch["south"]), float(ch["west"]), float(ch["north"]), float(ch["east"]))
+		qs.append("data=" + str(_ow.url_encode(q)))
+	plan["queries"] = qs
+	var rail_file := str(point.get("_rail_osm_file", ""))
+	if rail_file == "" or not FileAccess.file_exists(rail_file):
+		var line_tiles := _line_tiles_for_pts(pts)
+		rail_file = RouteTileStream.write_rail_osm(_cache_roots(), line_tiles, cache.path_join("rail_" + area + ".json"))
+	plan["rail_osm_file"] = rail_file
+	return plan
+
+
+func route_tile_plan_for_point(point: Dictionary) -> Dictionary:
+	if _ow == null:
+		return {}
+	var pts := _point_route_pts(point)
+	var cache := _corridor_cache_dir()
+	if cache == "" or pts.is_empty():
+		return {}
+	RouteTileStream.ensure_cache(cache)
+	var plan := _route_tile_prepare(point, pts, cache)
+	point["_tile_plan"] = plan
+	point["_rail_osm_file"] = str(plan.get("rail_osm_file", ""))
+	point["area"] = str(plan.get("area", ""))
+	return plan
 
 
 func start_route_download_for_point(point: Dictionary) -> bool:
@@ -1512,12 +1611,23 @@ func _start_corridor_fetch(point: Dictionary, pts: PackedFloat64Array) -> void:
 	var mlat := 0.012
 	var mlon := 0.012 / maxf(0.25, cos(deg_to_rad(0.5 * (minlat + maxlat))))
 	_corridor_bbox = {"south": minlat - mlat, "west": minlon - mlon, "north": maxlat + mlat, "east": maxlon + mlon}
-	_corridor_area = "map_%d_%d" % [int(round(float(point["lat"]) * 1000.0)), int(round(float(point["lon"]) * 1000.0))]
-	_corridor_area = _corridor_area.replace("-", "m")
+	var cache := _corridor_cache_dir()
+	RouteTileStream.ensure_cache(cache)
+	var plan := _route_tile_prepare(_corridor_point, pts, cache)
+	_corridor_area = str(plan.get("area", ""))
 	_corridor_point["area"] = _corridor_area
-	_corridor_chunks = _corridor_build_chunks(pts)
-	if _corridor_chunks.is_empty():
-		_corridor_chunks = [{"south": float(point["lat"]) - mlat, "west": float(point["lon"]) - mlon, "north": float(point["lat"]) + mlat, "east": float(point["lon"]) + mlon}]
+	_corridor_point["_tile_plan"] = plan
+	_corridor_point["_rail_osm_file"] = str(plan.get("rail_osm_file", ""))
+	# Only the start station and its immediate area are loaded now; the rest of
+	# the route's tiles stream in while driving and are saved to the tile cache.
+	var all_chunks: Array = plan.get("chunks", [])
+	var qs: Array = plan.get("queries", [])
+	_corridor_chunks = []
+	for i in plan.get("start_indices", []):
+		if int(i) >= 0 and int(i) < all_chunks.size():
+			var ch: Dictionary = all_chunks[int(i)].duplicate()
+			ch["query"] = qs[int(i)] if int(i) < qs.size() else ""
+			_corridor_chunks.append(ch)
 	_corridor_chunk_i = 0
 	_corridor_part_paths.clear()
 	_corridor_mirror = 0
@@ -1530,7 +1640,7 @@ func _start_corridor_fetch(point: Dictionary, pts: PackedFloat64Array) -> void:
 	_dl_done = 0
 	_dl_update("Downloading map data", 0, _dl_total)
 	if _proof_log:
-		print("[OW_MAP_PROOF] download_start area=%s chunks=%d dem_tiles=%d total=%d" % [_corridor_area, _corridor_chunks.size(), dem_n, _dl_total])
+		print("[OW_MAP_PROOF] download_start area=%s chunks=%d route_tiles=%d dem_tiles=%d total=%d" % [_corridor_area, _corridor_chunks.size(), all_chunks.size(), dem_n, _dl_total])
 	queue_redraw()
 	_corridor_osm_request()
 
@@ -1546,8 +1656,10 @@ func _corridor_osm_request() -> void:
 	if _proof_log:
 		print("[OW_MAP_PROOF] download_step stage=map done=%d total=%d item=%d/%d" % [_dl_done, _dl_total, _corridor_chunk_i + 1, _corridor_chunks.size()])
 	queue_redraw()
-	var q: String = _ow.corridor_query(float(bb["south"]), float(bb["west"]), float(bb["north"]), float(bb["east"]))
-	var body: String = "data=" + str(_ow.url_encode(q))
+	var body: String = str(bb.get("query", ""))
+	if body == "":
+		var q: String = _ow.corridor_query(float(bb["south"]), float(bb["west"]), float(bb["north"]), float(bb["east"]))
+		body = "data=" + str(_ow.url_encode(q))
 	var url: String = OVERPASS_MIRRORS[_corridor_mirror]
 	_http_corridor.cancel_request()
 	var err := _http_corridor.request(url, ["User-Agent: " + USER_AGENT, "Content-Type: application/x-www-form-urlencoded"], HTTPClient.METHOD_POST, body)
@@ -1578,12 +1690,11 @@ func _on_corridor_done(result: int, code: int, _headers: PackedStringArray, body
 		else:
 			ok = true
 	if ok:
-		var path := _corridor_part_path(_corridor_chunk_i)
+		var path := str(_corridor_chunks[_corridor_chunk_i].get("file", _corridor_part_path(_corridor_chunk_i)))
 		if not _write_file_text(path, txt):
 			_corridor_cleanup_parts()
 			_corridor_abort("Could not save OpenStreetMap data to " + path)
 			return
-		_corridor_part_paths.append(path)
 		_corridor_chunk_i += 1
 		_corridor_mirror = 0
 		_dl_done += 1
@@ -1593,7 +1704,7 @@ func _on_corridor_done(result: int, code: int, _headers: PackedStringArray, body
 		if _corridor_chunk_i < _corridor_chunks.size():
 			_corridor_osm_request()
 		else:
-			_corridor_merge_and_dem()
+			_corridor_start_dem()
 	else:
 		_corridor_mirror += 1
 		if _corridor_mirror < OVERPASS_MIRRORS.size():

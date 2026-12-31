@@ -3,10 +3,14 @@
 #pragma once
 
 #include <array>
+#include <condition_variable>
+#include <thread>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <deque>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -80,6 +84,14 @@ struct WorldConfig {
     // lineside only), "osm" (OSM only).
     std::string nwr_zip;
     std::string map_source = "all";
+    // Route data tiles (lazy pipeline): build from the start-area OSM tiles
+    // only, take the rail graph and structures from rail_osm_file, and apply
+    // the other route tiles while driving (queue_osm_tile).
+    bool lazy_data = false;
+    std::vector<std::string> start_osm_files; // paths of the start-area OSM tile files
+    std::vector<double> start_osm_bounds;     // 4 per file: lat0, lon0, lat1, lon1 (route bounds)
+    std::vector<int> start_osm_index;         // tile index per start file
+    std::string rail_osm_file;                // merged rail-only OSM JSON covering the route
 };
 
 struct WorldStats {
@@ -178,6 +190,7 @@ public:
     std::vector<RoutePoint> route;
 
     ~World();
+    void reset();
     bool load_and_build(const WorldConfig &c);
     bool load_data();
     void build_route();
@@ -201,6 +214,19 @@ public:
     double tile_start() const;
     int tile_of_s(double s) const;
     void build_tile_geom(int k, TileGeom &out) const;
+
+    // Lazy route data tiles: queue one OSM tile (Overpass JSON file on disk).
+    // A worker thread reads and applies it under the data lock: ground
+    // features, ground rows of its route stretch, lineside and scenery.
+    void queue_osm_tile(int index, const std::string &path, double lat0, double lon0,
+                        double lat1, double lon1);
+    void apply_osm_tile_file(int index, const std::string &path, double lat0, double lon0,
+                             double lat1, double lon1);
+    int osm_tiles_applied() const;
+    int osm_tiles_pending() const;
+    // Tiles whose geometry must be rebuilt after data changes; clears the list.
+    std::vector<int> take_dirty_tiles();
+    void shutdown_data_thread();
 
     // Helpers used by the Godot wrapper for cameras.
     double rail_level_at_s(double s) const;
@@ -242,6 +268,19 @@ public:
     // once, under this lock, as the tiles are built while the train drives.
     mutable std::shared_ptr<std::mutex> acc_mu_ = std::make_shared<std::mutex>();
     mutable std::vector<char> tile_counted_;
+
+    // Lazy route data tiles state.
+    mutable std::shared_mutex data_mu_;   // shared: tile geometry builds; unique: data apply
+    mutable std::mutex row_mu_;           // serialises lazy ground row computation
+    struct DataTileJob { int index; std::string path; double lat0, lon0, lat1, lon1; };
+    std::thread data_thread_;
+    mutable std::mutex data_job_mu_;
+    std::deque<DataTileJob> data_jobs_;
+    mutable int data_applied_ = 0;
+    mutable std::vector<int> dirty_tiles_;
+    bool data_thread_started_ = false;
+    bool data_stop_ = false;
+    std::condition_variable data_cv_;
 };
 
 } // namespace ow

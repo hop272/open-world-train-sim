@@ -30,6 +30,7 @@ const WorldLook = preload("res://core/world_look.gd")
 const OwConditions = preload("res://core/ow_conditions.gd")
 const LoadingScreen = preload("res://ui/loading_screen.gd")
 const PauseMenu = preload("res://ui/pause_menu.gd")
+const RouteTileStream = preload("res://core/route_tile_stream.gd")
 
 var core
 var session
@@ -56,6 +57,10 @@ var _pre_pause_process := true
 var _pre_pause_input := true
 var _pause_notice := ""
 var conditions
+var _tile_stream = null
+var _tile_label: Label = null
+var _tile_layer: CanvasLayer = null
+var _tile_done_logged := false
 
 
 func _ready() -> void:
@@ -82,6 +87,10 @@ func _ready() -> void:
 	var long_dir := OS.get_environment("OW_LONG_PROOF")
 	if long_dir != "":
 		await _run_long_route_proof(long_dir)
+		return
+	var tile_dir := OS.get_environment("OW_TILE_PROOF").strip_edges()
+	if tile_dir != "":
+		await _run_tile_proof(tile_dir)
 		return
 	var map_first_dir := OS.get_environment("OW_MAP_FIRST_PROOF").strip_edges()
 	if map_first_dir != "":
@@ -189,6 +198,8 @@ func _process(delta: float) -> void:
 		if _autosave_t >= 10.0:
 			_autosave_t = 0.0
 			_save_session_now()
+	if session != null and _load_state == "done":
+		_tile_stream_step()
 
 
 func _notification(what: int) -> void:
@@ -588,6 +599,7 @@ func _on_resume_requested() -> void:
 
 func _stop_drive() -> void:
 	_stop_fx()
+	_stop_tile_stream()
 	if _paused:
 		_set_paused(false)
 	if _pause_menu != null:
@@ -748,6 +760,35 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 		point["opts"] = {}
 	point["opts"]["nwr_zip"] = str(store.settings.get("nwr_zip", "")) if store != null else ""
 	point["opts"]["map_source"] = map_source
+	# Lazy route data tiles: the start tile(s) are in the world config, the rest
+	# stream from the worker threads while driving.
+	var tp = point.get("_tile_plan", {})
+	var rail_file := str(point.get("_rail_osm_file", ""))
+	if (not (tp is Dictionary) or (tp as Dictionary).is_empty() or rail_file == "" or not FileAccess.file_exists(rail_file)) and map_screen != null and map_screen.has_method("route_tile_plan_for_point"):
+		var tp2: Dictionary = map_screen.route_tile_plan_for_point(point)
+		if not tp2.is_empty():
+			tp = tp2
+			rail_file = str(point.get("_rail_osm_file", ""))
+	if tp is Dictionary and not (tp as Dictionary).is_empty() and rail_file != "" and FileAccess.file_exists(rail_file):
+		var all_chunks: Array = (tp as Dictionary).get("chunks", [])
+		var files := PackedStringArray()
+		var bounds := PackedFloat64Array()
+		var indices := PackedInt32Array()
+		for i in (tp as Dictionary).get("start_indices", []):
+			var ii := int(i)
+			if ii < 0 or ii >= all_chunks.size():
+				continue
+			var ch: Dictionary = all_chunks[ii]
+			files.append(str(ch["file"]))
+			bounds.append_array(PackedFloat64Array([float(ch["lat0"]), float(ch["lon0"]), float(ch["lat1"]), float(ch["lon1"])]))
+			indices.append(ii)
+		point["opts"]["lazy_data"] = true
+		point["opts"]["osm_tile_files"] = files
+		point["opts"]["osm_tile_bounds"] = bounds
+		point["opts"]["osm_tile_indices"] = indices
+		point["opts"]["rail_osm_file"] = rail_file
+	else:
+		print("[game] tile plan unavailable for %s" % route_title)
 	print("[game] map source: %s (nwr_zip=%s)" % [map_source, str(point["opts"]["nwr_zip"])])
 	var res: Dictionary = TrackSource.start_build_async(self, point)
 	var world_async = res.get("world", null)
@@ -890,10 +931,97 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 	print("[game] drive: %s on %s; path %.0f m; real world=%s; camera=%s" % [str(session.info["name"]), str(point.get("name", "")), path.length, str(world != null), session.camera_mode])
 	print("[game] load time: %d ms total (%d ms world build, %s)" % [Time.get_ticks_msec() - t_all, build_ms, str(point.get("name", ""))])
 	_hide_loading()
+	_start_tile_stream(point)
 	_load_state = "done"
 	_load_note = ""
 	_pause_notice = ""
 	return {"ok": true, "note": ""}
+
+
+func _start_tile_stream(point: Dictionary) -> void:
+	_stop_tile_stream()
+	var tp = point.get("_tile_plan", {})
+	if world == null or not (tp is Dictionary) or (tp as Dictionary).is_empty():
+		return
+	var cdir := ""
+	if map_screen != null and map_screen.has_method("_corridor_cache_dir"):
+		cdir = str(map_screen._corridor_cache_dir())
+	if cdir == "":
+		return
+	_tile_stream = RouteTileStream.new()
+	_tile_stream.setup(world, tp, cdir, str(point.get("area", "")))
+	_tile_stream.start()
+	_tile_done_logged = false
+	if _tile_layer == null:
+		_tile_layer = CanvasLayer.new()
+		_tile_layer.layer = 30
+		add_child(_tile_layer)
+		_tile_label = Label.new()
+		_tile_label.add_theme_font_size_override("font_size", 13)
+		_tile_label.modulate = Color(0.85, 0.92, 0.98, 0.82)
+		_tile_layer.add_child(_tile_label)
+		_tile_label.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+		_tile_label.offset_left = -260.0
+		_tile_label.offset_right = -14.0
+		_tile_label.offset_top = 10.0
+		_tile_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_tile_label.visible = true
+	var sm: Dictionary = _tile_stream.summary()
+	_tile_label.text = "Map data %d / %d" % [int(sm.get("applied", 0)), int(sm.get("total", 0))]
+	if _proof_tile_on():
+		print("[OW_TILE_PROOF] stream_start area=%s total=%d start_tiles=%d lazy=true" % [str(point.get("area", "")), int(sm.get("total", 0)), int(sm.get("start", 0))])
+
+
+func _stop_tile_stream() -> void:
+	if _tile_stream != null:
+		_tile_stream.stop()
+		_tile_stream = null
+	if _tile_label != null:
+		_tile_label.visible = false
+
+
+func _proof_tile_on() -> bool:
+	return OS.get_environment("OW_TILE_PROOF").strip_edges() != ""
+
+
+func _tile_stream_step() -> void:
+	if _tile_stream == null or world == null or session == null:
+		return
+	var s: float = float(session._stream_s()) if session.has_method("_stream_s") else float(session.sim.get_s_front())
+	var spd := 0.0
+	if session.sim != null and session.sim.has_method("speed_mps"):
+		spd = float(session.sim.speed_mps())
+	else:
+		spd = float(session.sim.speed_kmh()) / 3.6
+	_tile_stream.update(s, spd)
+	var sm: Dictionary = _tile_stream.summary()
+	var done := bool(sm.get("done", false))
+	if _tile_label != null:
+		if done:
+			_tile_label.visible = false
+		else:
+			var extra := ""
+			var fw := int(sm.get("failed_waiting", 0))
+			if fw > 0:
+				extra = " (retrying %d)" % fw
+			_tile_label.text = "Map data %d / %d%s" % [int(sm.get("applied", 0)), int(sm.get("total", 0)), extra]
+	if done and not _tile_done_logged:
+		_tile_done_logged = true
+		_tile_log_done(sm, "driving")
+
+
+func _tile_log_done(sm: Dictionary, tag: String) -> void:
+	var rss := 0.0
+	var peak := 0.0
+	if world != null:
+		var ws: Dictionary = world.stream_stats()
+		rss = float(ws.get("rss_mb", 0.0))
+		peak = float(ws.get("peak_loaded_bytes", 0.0))
+	if _proof_tile_on():
+		print("[OW_TILE_PROOF] stream_done tag=%s applied=%d total=%d network_fetches=%d cache_hits=%d retries=%d failed_waiting=%d rss_mb=%.0f osm_applied=%d osm_pending=%d" % [
+			tag, int(sm.get("applied", 0)), int(sm.get("total", 0)), int(sm.get("network_fetches", 0)),
+			int(sm.get("cache_hits", 0)), int(sm.get("retries", 0)), int(sm.get("failed_waiting", 0)),
+			rss, int(world.osm_tiles_applied()) if world != null else 0, int(world.osm_tiles_pending()) if world != null else 0])
 
 
 func _find_point(id: String) -> Dictionary:
@@ -2274,6 +2402,7 @@ func _run_long_route_proof(dir: String) -> void:
 			session.sim.set_speed_mps(0.0)
 		var s_world: float = session.sim.get_s_front() + first_s
 		world.update_stream(s_world, false)
+		_tile_stream_step()
 		session._place()
 		session._update_camera()
 		frames += 1
@@ -3789,6 +3918,107 @@ func _run_look(dir: String) -> void:
 # screen with a real growing file count, then builds and drives.
 # Phase "warm" uses the same cache: rail cache import is fast, partial search
 # is served from the station cache, and ring loading order is logged.
+func _run_tile_proof(dir: String) -> void:
+	DirAccess.make_dir_recursive_absolute(dir)
+	_ensure_env()
+	_open_menu()
+	await _frames(6)
+	var phase := OS.get_environment("OW_PROOF_PHASE").strip_edges()
+	var m = map_screen
+	if m == null or not m.visible:
+		print("[OW_TILE_PROOF] FAILED: the game did not start on the map screen")
+		get_tree().quit(1)
+		return
+	var tw := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - tw < 180000:
+		await get_tree().process_frame
+		if m._rail_error != "":
+			break
+		if m._loaded_tiles.size() > 0 and m._map_tex != null and not m._paint_busy and not m._paint_wanted and not m._rail_loading:
+			break
+	await _wait_map_idle(m, 15.0)
+	await _click_at(_map_btn_center(m, "shortcut", 0))
+	var pstate: String = await _wait_map_preview(m, 180000.0)
+	await _wait_map_idle(m, 15.0)
+	if pstate != "ready":
+		print("[OW_TILE_PROOF] FAILED: route preview not ready (state=%s error='%s')" % [pstate, str(m._preview_error)])
+		get_tree().quit(1)
+		return
+	var t_click := Time.get_ticks_msec()
+	await _click_at(_map_btn_center(m, "start_driving"))
+	var t_loading_seen := Time.get_ticks_msec()
+	var download_lines: Array = []
+	var last_stage := ""
+	var last_status := ""
+	while session == null or world == null or path == null:
+		await get_tree().process_frame
+		if _load_state == "failed":
+			break
+		var ds: Dictionary = m.download_state()
+		var sst := "%s %d/%d" % [str(ds.get("stage", "")), int(ds.get("done_count", 0)), int(ds.get("total", 0))]
+		if sst != last_stage:
+			last_stage = sst
+			download_lines.append(sst)
+		var ltxt := str(m._status)
+		if ltxt != last_status:
+			last_status = ltxt
+		if Time.get_ticks_msec() - t_click > 1200000:
+			break
+	var t_drive := Time.get_ticks_msec()
+	if session == null or world == null or path == null:
+		print("[OW_TILE_PROOF] FAILED phase=%s not drivable state=%s note='%s' loading=%s dl=%s area=%s" % [phase, str(_load_state), str(_load_note), str((t_drive - t_loading_seen) / 1000.0), str(download_lines), str(m._corridor_area)])
+		get_tree().quit(1)
+		return
+	var sm0: Dictionary = _tile_stream.summary() if _tile_stream != null else {}
+	print("[OW_TILE_PROOF] drive_ready phase=%s t_to_drive=%.1f s loading_wait=%.1f s load_ms=%d area='%s' path_m=%.0f download=%s start_tiles=%d/%d" % [
+		phase, (t_drive - t_click) / 1000.0, (t_drive - t_loading_seen) / 1000.0, Time.get_ticks_msec() - t_click,
+		str(_active_point.get("area", "")), path.length, str(download_lines), int(sm0.get("applied", 0)), int(sm0.get("total", 0))])
+	await _save(dir, "tile_%s_ready.png" % phase)
+	# Stream the rest while the train runs along the route (simulated at 45 m/s).
+	var DT := 1.0 / 30.0
+	var first_s := float(world.route_first_s())
+	var s_front := float(session.sim.get_s_front())
+	var elapsed := 0.0
+	var rss_max := 0.0
+	var last_logged := -1
+	var t_stream0 := Time.get_ticks_msec()
+	while _tile_stream != null and not _tile_stream.is_done() and elapsed < 180.0:
+		elapsed += DT
+		if s_front < path.length - 20.0:
+			s_front = minf(path.length - 20.0, s_front + 45.0 * DT)
+		var smp: Dictionary = path.sample(s_front)
+		session.sim.set_s_front(s_front)
+		session.sim.set_speed_mps(45.0)
+		var s_world := s_front + first_s
+		world.update_stream(s_world, false)
+		_tile_stream.update(s_world, 45.0)
+		session._place()
+		var ws: Dictionary = world.stream_stats()
+		rss_max = maxf(rss_max, float(ws.get("rss_mb", 0.0)))
+		var smc: Dictionary = _tile_stream.summary()
+		if int(smc.get("applied", 0)) != last_logged:
+			last_logged = int(smc.get("applied", 0))
+			if _proof_tile_on():
+				print("[OW_TILE_PROOF] progress phase=%s applied=%d/%d fetches=%d cached=%d retries=%d s=%.0f/%.0f t=%.1f" % [
+					phase, last_logged, int(smc.get("total", 0)), int(smc.get("network_fetches", 0)), int(smc.get("cache_hits", 0)),
+					int(smc.get("retries", 0)), s_front, path.length, (Time.get_ticks_msec() - t_stream0) / 1000.0])
+		OS.delay_msec(4)
+	var smf: Dictionary = _tile_stream.summary() if _tile_stream != null else {}
+	_tile_log_done(smf, "proof_" + phase)
+	var ok_stream: bool = _tile_stream != null and _tile_stream.is_done()
+	if phase == "warm":
+		ok_stream = ok_stream and int(smf.get("network_fetches", 0)) == 0
+	else:
+		ok_stream = ok_stream and int(smf.get("network_fetches", 0)) > 0
+	print("[OW_TILE_PROOF] phase=%s check applied=%d/%d fetches=%d cached=%d retries=%d rss_max_mb=%.0f stream_s=%.1f -> %s" % [
+		phase, int(smf.get("applied", 0)), int(smf.get("total", 0)), int(smf.get("network_fetches", 0)),
+		int(smf.get("cache_hits", 0)), int(smf.get("retries", 0)), rss_max, (Time.get_ticks_msec() - t_stream0) / 1000.0,
+		"PASS" if ok_stream else "FAIL"])
+	await _save(dir, "tile_%s_done.png" % phase)
+	_stop_tile_stream()
+	get_tree().quit(0 if ok_stream else 1)
+
+
 func _run_map_first_proof(dir: String) -> void:
 	DirAccess.make_dir_recursive_absolute(dir)
 	_ensure_env()
