@@ -40,6 +40,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -480,6 +481,26 @@ public:
         if (opts.has("stream_workers")) {
             int w = (int)(double)opts["stream_workers"];
             worker_count_ = std::max(0, std::min(8, w));
+        }
+        if (opts.has("lazy_data")) cfg.lazy_data = (bool)opts["lazy_data"];
+        if (opts.has("osm_tile_files")) {
+            PackedStringArray arr = opts["osm_tile_files"];
+            for (int i = 0; i < arr.size(); ++i) {
+                CharString cs = arr[i].utf8();
+                cfg.start_osm_files.push_back(cs.get_data());
+            }
+        }
+        if (opts.has("osm_tile_bounds")) {
+            PackedFloat64Array arr = opts["osm_tile_bounds"];
+            for (int i = 0; i < arr.size(); ++i) cfg.start_osm_bounds.push_back(arr[i]);
+        }
+        if (opts.has("osm_tile_indices")) {
+            PackedInt32Array arr = opts["osm_tile_indices"];
+            for (int i = 0; i < arr.size(); ++i) cfg.start_osm_index.push_back(arr[i]);
+        }
+        if (opts.has("rail_osm_file")) {
+            CharString cs = String(opts["rail_osm_file"]).utf8();
+            cfg.rail_osm_file = cs.get_data();
         }
     }
 
@@ -964,6 +985,17 @@ public:
         const double L = world_.tile_len() > 1.0 ? world_.tile_len() : 500.0;
         const int nt = world_.tile_count();
         if (nt <= 0) return;
+        // Route data tiles applied since the last update: rebuild the affected
+        // geometry tiles (ahead of the train they are rebuilt before it arrives;
+        // the current tile stays until the new geometry is ready).
+        for (int k : world_.take_dirty_tiles()) invalid_tiles_.insert(k);
+        for (auto it = invalid_tiles_.begin(); it != invalid_tiles_.end();) {
+            int k = *it;
+            int st = slot_state(k);
+            if (st == 2 || st == 5) { ++it; continue; } // busy: retry on the next frame
+            if (st == 4 || st == 3 || st == 1) unload_slot(k);
+            it = invalid_tiles_.erase(it);
+        }
         auto tile_at = [&](double x) {
             int k = (int)std::floor((x - S0) / L);
             if (k < 0) k = 0;
@@ -1230,6 +1262,13 @@ public:
         return d;
     }
 
+    void queue_osm_tile(int index, const String &path, double lat0, double lon0, double lat1, double lon1) {
+        CharString cs = path.utf8();
+        world_.queue_osm_tile(index, cs.get_data(), lat0, lon0, lat1, lon1);
+    }
+    int osm_tiles_applied() const { return world_.osm_tiles_applied(); }
+    int osm_tiles_pending() const { return world_.osm_tiles_pending(); }
+
 protected:
     static void _bind_methods() {
         ClassDB::bind_method(D_METHOD("set_material", "name", "mat"), &OWWorld::set_material);
@@ -1267,6 +1306,9 @@ protected:
         ClassDB::bind_method(D_METHOD("tile_len"), &OWWorld::tile_len);
         ClassDB::bind_method(D_METHOD("tile_start"), &OWWorld::tile_start);
         ClassDB::bind_method(D_METHOD("tile_of_s", "s"), &OWWorld::tile_of_s);
+        ClassDB::bind_method(D_METHOD("queue_osm_tile", "index", "path", "lat0", "lon0", "lat1", "lon1"), &OWWorld::queue_osm_tile);
+        ClassDB::bind_method(D_METHOD("osm_tiles_applied"), &OWWorld::osm_tiles_applied);
+        ClassDB::bind_method(D_METHOD("osm_tiles_pending"), &OWWorld::osm_tiles_pending);
     }
 
 private:
@@ -1812,7 +1854,7 @@ private:
         max_ahead_m_ = 0.0;
         start_s_ = 0.0;
         built_ = false;
-        world_ = ow::World();
+        world_.reset();
     }
 
     ow::World world_;
@@ -1825,6 +1867,7 @@ private:
     bool built_ = false;
     int worker_count_ = 2;
     std::vector<TileSlot> slots_;
+    std::set<int> invalid_tiles_; // dirty after a route data tile was applied
 
     std::map<std::string, Ref<Material>> materials_;
     std::map<std::string, Ref<StandardMaterial3D>> defaults_;
