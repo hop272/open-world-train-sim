@@ -44,6 +44,7 @@ add_library(ow_native SHARED
     ${OW_SCENERY_DIR}/src/buildings.cpp
     ${OW_SCENERY_DIR}/src/vegetation.cpp
     ${OW_SCENERY_DIR}/src/items.cpp
+    ${OW_SCENERY_DIR}/src/catenary.cpp
     ${OW_SCENERY_DIR}/src/water_roads.cpp
     ${OW_SCENERY_DIR}/src/structures.cpp
     ${OW_DATA_DIR}/src/util.cpp

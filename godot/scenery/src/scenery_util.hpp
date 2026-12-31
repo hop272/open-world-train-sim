@@ -228,6 +228,7 @@ inline int decide_crossing_above(bool rail_bridge, int rail_layer, bool rail_tun
 
 struct Ctx {
   const SceneryData* data = nullptr;
+  const std::vector<LineFeature>* all_rail_ways = nullptr;  // full corridor ways for tile-safe OLE
   const Projection* proj = nullptr;
   const DrivenLine* line = nullptr;
   const SceneryOptions* opt = nullptr;
@@ -327,7 +328,8 @@ void prepare_base_grids(Ctx& c);
 // Builders (each in its own source file).
 void build_buildings(Ctx& c);
 void build_vegetation(Ctx& c);
-void build_items(Ctx& c);      // signals, masts, wires, barriers, lamps, furniture
+void build_items(Ctx& c);      // signals, barriers, lamps, furniture
+void build_catenary(Ctx& c);   // overhead line equipment on every electrified way
 void build_water_roads(Ctx& c);
 void build_structures(Ctx& c);
 

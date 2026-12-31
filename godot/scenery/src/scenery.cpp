@@ -564,6 +564,7 @@ SceneryScene build_scenery(const SceneryData& data, const Projection& proj, cons
   }
   Ctx c;
   c.data = (opt.tile_partition && index) ? &local : &data;
+  c.all_rail_ways = &data.rail_ways;
   c.proj = &proj;
   c.line = &line;
   c.opt = &opt;

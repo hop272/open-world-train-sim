@@ -2694,6 +2694,7 @@ func _run_proof(dir: String) -> void:
 	var cnt_keys := ["buildings_osm", "buildings_placed", "buildings_flat", "buildings_pitched",
 		"buildings_skipped_track", "buildings_skipped_road", "buildings_skipped_bounds",
 		"signals_osm", "signals_placed", "masts_osm", "masts_placed", "masts_synthetic", "mast_wire_spans",
+		"electrified_ways", "electrified_ways_ole", "ole_masts", "ole_spans", "ole_portals", "ole_twin_cantilevers", "ole_tunnel_supports",
 		"trees_osm", "trees_placed", "trees_woodland", "trees_lineside",
 		"bushes_placed", "bushes_hedge", "bushes_scrub", "bushes_woodland", "bushes_lineside", "bushes_field",
 		"barriers_osm", "wall_panels", "wall_metres", "fence_posts", "fence_metres", "guard_metres", "hedges_osm", "barriers_skipped_track",

@@ -31,6 +31,7 @@ g++ -std=c++17 -O2 -w \
   "$godot/scenery/src/buildings.cpp" \
   "$godot/scenery/src/vegetation.cpp" \
   "$godot/scenery/src/items.cpp" \
+  "$godot/scenery/src/catenary.cpp" \
   "$godot/scenery/src/water_roads.cpp" \
   "$godot/scenery/src/structures.cpp" \
   "$godot/data/src/util.cpp" \
