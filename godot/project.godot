@@ -4,8 +4,12 @@ config_version=5
 [application]
 
 config/name="Open World Train Sim"
+config/description="Drive trains on real map data: Network Rail Track Model, OpenStreetMap and Copernicus DEM terrain."
+config/version="0.6.0"
 run/main_scene="res://main.tscn"
+run/flush_stdout_on_print=true
 config/features=PackedStringArray("4.5", "Forward Plus")
+config/icon="res://icon.png"
 
 [display]
 

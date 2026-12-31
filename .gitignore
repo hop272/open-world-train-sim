@@ -26,6 +26,7 @@ godot/export/
 
 # C++ native build folders and the godot-cpp checkout
 godot/native/build/
+godot/native/build-windows/
 godot/native/build-debug/
 godot/native/third_party/godot-cpp/
 godot/trains/native/bin/

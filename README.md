@@ -74,6 +74,10 @@ The pause menu has Continue, Save your game, Load saved session, Key Commands, C
 | `Shift` | Free camera: move faster |
 | `N` / `M` | Free camera: next station / next speed limit sign |
 
+## Release packages
+
+Ready-made packages are on the GitHub Releases page: a Linux AppImage and a Windows x64 zip (the `.exe` with its `.pck` and two DLLs). Users need a Vulkan graphics driver and internet access for map data the first time they load a route. See [RELEASE.md](RELEASE.md) for how to run them and how to build them with `packaging/release/build_release.sh`.
+
 ## Build and run on Linux
 
 Needs Linux x86-64, a C and C++17 compiler, CMake, make, git, Python 3, pkg-config, the libudev development files and a Vulkan driver. `run.sh` checks all build tools in one pass and prints one install command for Debian/Ubuntu/Mint (`sudo apt install`), Arch/CachyOS (`sudo pacman -S`), Fedora/RHEL (`sudo dnf install`) or openSUSE (`sudo zypper install`). Run `./tools/run.sh --install-deps` to let the script install missing build tools with that command. The train core uses `template_debug` by default.
@@ -145,7 +149,7 @@ OW_REFL_OFF=1 OW_SHADOWS_LOW=1 OW_SURF_LITE=1 OW_AIR_OFF=1 OW_CACHE=/tmp/owcache
 - **NWR only.** Rail and the route come from NWR. Terrain is Copernicus DEM only, and OpenStreetMap rail, land cover and water are off. Stations, platforms, signals and lineside still come from OpenStreetMap.
 - **OSM only.** The proof in `godot/core/nwr_proof.gd` drives OSM only on the Stirling to Dunblane route only.
 - **Switch blades.** The NWR data has no separate switch-blade records. NWR turnout geometry comes from the three links at a node; other turnouts use a Hermite curve. Open World has no switch branch data, so G only logs the reason.
-- **Windows.** The Windows package is untested and contains no DLLs.
+- **Windows.** The release zip contains the `.exe`, `.pck` and Windows DLLs of both native cores. It was started under Wine with software Vulkan only; it was not run on a real Windows machine.
 - **GPU cost.** Proof rendering used software Vulkan (Mesa llvmpipe) only. No GPU rendering was tested, and the GPU cost of shadows and effects is not measured.
 
 ## Licence and credits

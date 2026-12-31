@@ -29,7 +29,9 @@
 #include <godot_cpp/variant/string_name.hpp>
 #include <godot_cpp/variant/vector3.hpp>
 
+#ifndef _WIN32
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -1353,6 +1355,9 @@ private:
     }
 
     double rss_mb() const {
+#ifdef _WIN32
+        return 0.0;  // Windows has no /proc; the proof tools read memory on Linux.
+#else
         FILE *fp = std::fopen("/proc/self/statm", "r");
         if (!fp) return 0.0;
         long long size = 0, resident = 0;
@@ -1362,6 +1367,7 @@ private:
         long page = sysconf(_SC_PAGESIZE);
         if (page <= 0) page = 4096;
         return (double)resident * (double)page / (1024.0 * 1024.0);
+#endif
     }
 
     int slot_state(int k) const {

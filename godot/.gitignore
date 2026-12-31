@@ -1,9 +1,11 @@
 # build output, third-party checkouts and caches are not committed
 .godot/
 bin/*.so
+bin/*.dll
 native/build/
 native/third_party/
 ow_cache/
 *.uid
 *.import
 trains/native/bin/
+trains/native/bin/*.dll
