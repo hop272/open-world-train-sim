@@ -125,6 +125,9 @@ std::string area_kind(const Tags& t) {
   if (natural == "wetland") return "wetland";
   if (natural == "wood" || landuse == "forest") return "wood";
   if (natural == "scrub" || natural == "heath" || natural == "grassland") return "scrub";
+  if (landuse == "brownfield" || landuse == "greenfield" || landuse == "construction" || landuse == "railway" ||
+      landuse == "quarry" || landuse == "landfill")
+    return "waste";
   if (landuse == "farmland" || landuse == "farmyard" || landuse == "orchard" || landuse == "allotments")
     return "farmland";
   if (leisure == "park" || leisure == "garden" || leisure == "nature_reserve" || leisure == "common" ||

@@ -567,6 +567,10 @@ static func _build_trees(w) -> Array:
 	if res.is_empty():
 		return []
 	w.set_tree_meshes([res["broadleaf"], res["conifer"]])
+	if w.has_method("set_bush_meshes"):
+		w.set_bush_meshes(res["bushes"])
+	if w.has_method("set_grass_meshes"):
+		w.set_grass_meshes(res["grass"])
 	return res["mats"]
 
 

@@ -759,6 +759,11 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 		_load_note = note
 		print("[game] could not build %s: %s" % [str(point.get("name", "")), note])
 		return {"ok": false, "note": note}
+	# Plant prototypes (trees, bushes, grass) must be on the world before the
+	# loading screen integrates the first tiles, because the tile builder makes
+	# the plant instances while it loads. _dress_world() sets the same cached
+	# prototypes again after the build.
+	WorldLook._build_trees(world_async)
 	var t0 := Time.get_ticks_msec()
 	var last_load_line := ""
 	while true:
@@ -2697,6 +2702,8 @@ func _run_proof(dir: String) -> void:
 		"electrified_ways", "electrified_ways_ole", "ole_masts", "ole_spans", "ole_portals", "ole_twin_cantilevers", "ole_tunnel_supports",
 		"trees_osm", "trees_placed", "trees_woodland", "trees_lineside",
 		"bushes_placed", "bushes_hedge", "bushes_scrub", "bushes_woodland", "bushes_lineside", "bushes_field",
+		"bushes_embankment", "bushes_fence", "bushes_edge", "bushes_waste",
+		"grass_placed", "grass_lineside", "grass_field",
 		"barriers_osm", "wall_panels", "wall_metres", "fence_posts", "fence_metres", "guard_metres", "hedges_osm", "barriers_skipped_track",
 		"water_areas_osm", "water_areas_placed", "water_lines_osm", "water_lines_placed",
 		"roads_osm", "roads_placed", "roads_clipped_track",

@@ -4761,6 +4761,8 @@ void World::build_lineside() {
                    (int)s_bush.tri_count(), (int)s_barrier.tri_count(), (int)s_water.tri_count(),
                    (int)s_road.tri_count(), (int)s_structure.tri_count(), (int)s_tunnel.tri_count()};
     s_mesh_tris[2] = (int)std::llround(out.tree_tris);  // trees are instanced, counted by budget
+    s_mesh_tris[3] = (int)std::llround(out.bush_tris);  // bushes are instanced too
+    grass_tris = out.grass_tris;
     scenery_stats = std::move(out.scenery_stats);
     s_signal_marks = std::move(out.signal_marks);
     s_building_marks = std::move(out.building_marks);
@@ -4967,7 +4969,7 @@ int TileGeom::size_bytes() const {
                                    &s_building, &s_signal, &s_tree, &s_bush, &s_barrier, &s_water, &s_road,
                                    &s_structure, &s_tunnel})
         n += (int)((m->pos.size() + m->nrm.size() + m->col.size() + m->idx.size()) * 4);
-    n += (int)(s_trees.size() * sizeof(owx::TreeInstance));
+    n += (int)((s_trees.size() + s_bushes.size() + s_grass.size()) * sizeof(owx::TreeInstance));
     return n;
 }
 
@@ -5448,6 +5450,7 @@ bool World::prepare_stream(const WorldConfig &c) {
     // Totals are summed lazily by build_tile_geom() as tiles are built.
     s_mesh_tris = {};
     scenery_tris = 0.0;
+    grass_tris = 0.0;
     rail_bridges = rail_tunnels = tunnel_portals = 0;
     s_signal_marks.clear();
     s_building_marks.clear();
@@ -5528,6 +5531,10 @@ void World::build_tile_geom(int k, TileGeom &out) const {
             out.s_tree = std::move(so.s_tree);
             out.s_trees = std::move(so.trees);
             out.tree_tris = so.tree_tris;
+            out.s_bushes = std::move(so.bushes);
+            out.s_grass = std::move(so.grass);
+            out.bush_tris = so.bush_tris;
+            out.grass_tris = so.grass_tris;
             out.s_bush = std::move(so.s_bush);
             out.s_barrier = std::move(so.s_barrier);
             out.s_water = std::move(so.s_water);
@@ -5574,6 +5581,8 @@ void World::build_tile_geom(int k, TileGeom &out) const {
                                            &out.s_tunnel};
             for (int m = 0; m < 9; ++m) self->s_mesh_tris[(size_t)m] += (int)scm[m]->tri_count();
             self->s_mesh_tris[2] += (int)std::llround(out.tree_tris);  // instanced tree budget
+            self->s_mesh_tris[3] += (int)std::llround(out.bush_tris);  // instanced bush budget
+            self->grass_tris += out.grass_tris;                        // instanced grass budget
             self->scenery_tris += out.scenery_tris;
             self->rail_bridges += out.rail_bridges;
             self->rail_tunnels += out.rail_tunnels;
