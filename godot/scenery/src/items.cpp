@@ -94,35 +94,41 @@ void build_items(Ctx& c) {
     for (const V2& q : c.placed_signals)
       if (len2(q - p) < 2.0 * 2.0 && std::fabs(c.s_of(p) - c.s_of(q)) < 2.5) dup = true;
     if (dup) { cnt.signals_skipped++; continue; }
-    // Mapped side when the node is clearly off the centre line, else the right.
-    int side = 1;
-    if (h.offset >= 0.8) side = -1;
-    else if (h.offset <= -0.8) side = 1;
+    // Signals stand on the driver's side of the running line: left in Great
+    // Britain (left-hand running), right in every other country. A node mapped
+    // clearly on the other side of the line belongs to the other running line,
+    // so it is not built on this one. A node on the centre line takes the
+    // driver's side.
+    const int driver_side = c.running_side < 0 ? -1 : 1;  // pos_right sign: + = right
+    int mapped = 0;
+    if (h.offset >= 0.8) mapped = -1;       // mapped left of travel
+    else if (h.offset <= -0.8) mapped = 1;  // mapped right of travel
+    if (mapped != 0 && mapped != driver_side) {
+      cnt.signals_skipped++;
+      continue;
+    }
+    int side = driver_side;
     bool placed = false;
     double used_lat = 0;
     for (double l = clearance + 0.55; l <= 13.7 && !placed; l += 0.25) {
-      for (int k = 0; k < 2 && !placed; ++k) {
-        int sd = k == 0 ? side : -side;
-        V2 cand = c.pos_right(h.s, sd * l);
-        if (c.track_dist(cand) < clearance + 0.15) continue;
-        if (c.building_grid.inside(cand)) continue;
-        if (c.water_grid.inside(cand)) continue;
-        if (c.road_grid.nearest(cand) < 0.25) continue;
-        if (c.on_platform(cand)) continue;
-        bool in_struct = false;
-        for (const RailSpan& sp : c.spans) {
-          if (sp.kind == 0) {
-            if (h.s >= sp.s0 && h.s <= sp.s1 && l < 5.6) in_struct = true;
-          } else if (h.s >= sp.s0 - 4.0 && h.s <= sp.s1 + 4.0 &&
-                     l < scenery_const::tunnelPortalOuterHalf(sp.half_w) + 0.4) {
-            in_struct = true;
-          }
+      V2 cand = c.pos_right(h.s, driver_side * l);
+      if (c.track_dist(cand) < clearance + 0.15) continue;
+      if (c.building_grid.inside(cand)) continue;
+      if (c.water_grid.inside(cand)) continue;
+      if (c.road_grid.nearest(cand) < 0.25) continue;
+      if (c.on_platform(cand)) continue;
+      bool in_struct = false;
+      for (const RailSpan& sp : c.spans) {
+        if (sp.kind == 0) {
+          if (h.s >= sp.s0 && h.s <= sp.s1 && l < 5.6) in_struct = true;
+        } else if (h.s >= sp.s0 - 4.0 && h.s <= sp.s1 + 4.0 &&
+                   l < scenery_const::tunnelPortalOuterHalf(sp.half_w) + 0.4) {
+          in_struct = true;
         }
-        if (in_struct) continue;
-        placed = true;
-        side = sd;
-        used_lat = l;
       }
+      if (in_struct) continue;
+      placed = true;
+      used_lat = l;
     }
     if (!placed) {
       cnt.signals_skipped++;

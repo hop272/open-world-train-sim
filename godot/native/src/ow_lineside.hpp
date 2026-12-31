@@ -99,6 +99,9 @@ struct Input {
     // metres each side of it (t). Scenery is only placed inside this window.
     double place_s_min = 0, place_s_max = 1e12, place_t_max = 420;
     bool build_scenery = true;
+    // Running side: -1 = left-hand running (Great Britain), +1 = right-hand
+    // (all other countries and unknown). Signals stand on the driver's side.
+    int running_side = 1;
     // Lineside results the scenery needs. build() fills them into Output; the
     // streamed world passes them back in for scenery_open().
     std::vector<std::array<double, 3>> cross_excl;     // level crossing centres: x, z, radius (world)

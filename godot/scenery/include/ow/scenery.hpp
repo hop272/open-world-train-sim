@@ -142,6 +142,9 @@ struct SceneryOptions {
   // builder (deck, ramps and approaches), so the scenery roads skip them.
   std::vector<CrossingExclusion> crossing_exclusions;
   std::vector<SceneryPlatform> platforms;  // keep signals and masts off platform tops
+  // Running side: -1 = left-hand running (Great Britain), +1 = right-hand.
+  // Signals stand on the driver's side of the driven line.
+  int running_side = 1;
   bool build_buildings = true;
   bool build_signals = true;
   bool build_vegetation = true;

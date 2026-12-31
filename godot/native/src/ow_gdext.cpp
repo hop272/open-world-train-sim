@@ -480,6 +480,10 @@ public:
             else if (s == "OSM only" || s == "osm") cfg.map_source = "osm";
             else cfg.map_source = "all";
         }
+        if (opts.has("country")) {
+            CharString cs = String(opts["country"]).strip_edges().utf8();
+            cfg.country = cs.get_data();
+        }
         read_opt(opts, "stream_behind", behind_);
         read_opt(opts, "stream_ahead", ahead_);
         read_opt(opts, "stream_hysteresis", hyst_);
@@ -899,6 +903,13 @@ public:
         d["nwr_grad_min_pct"] = s.nwr_grad_min_pct;
         d["nwr_grad_max_pct"] = s.nwr_grad_max_pct;
         d["nwr_joint_step_max_pct"] = s.nwr_joint_step_max_pct;
+        d["running_side"] = s.running_side;
+        d["running_country"] = String::utf8(s.running_country.c_str());
+        d["running_shift_max"] = s.running_shift_max;
+        d["running_samples"] = s.running_samples;
+        d["running_parallel_left"] = s.running_parallel_left;
+        d["running_parallel_right"] = s.running_parallel_right;
+        d["running_parallel_none"] = s.running_parallel_none;
         return d;
     }
 

@@ -655,6 +655,7 @@ bool build(const Input &in, Output &out) {
         }
         std::vector<ow::RailSpan> spans;
         for (const RailSpanInfo &s : in.spans) spans.push_back(ow::RailSpan{s.kind, s.s0, s.s1, std::string()});
+        so.running_side = in.running_side;
         ow::SceneryScene ss = ow::build_scenery(sd, proj, line, rail_top_at, ground_at, extra, spans, so);
         fill_scenery_output(ss, out);
     }
@@ -815,6 +816,7 @@ SceneryState *scenery_open(const Input &in) {
     st->base.s_min = in.place_s_min;
     st->base.s_max = in.place_s_max;
     st->base.t_max = in.place_t_max;
+    st->base.running_side = in.running_side;
     for (const auto &e : in.cross_excl) {
         ow::CrossingExclusion ex;
         ex.x = e[0];

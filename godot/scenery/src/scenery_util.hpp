@@ -262,6 +262,8 @@ struct Ctx {
   }
   // -1 = detect from data, 0 = not electrified, 1 = electrified (from SceneryIndex).
   int electrified_override = -1;
+  // Driver's side of the running line: -1 = left (Great Britain), +1 = right.
+  int running_side = 1;
   bool owned(double s) const { return !tile_partition || (s >= tile_s0 && s < tile_s1); }
   // Reference s of a way or area for the per-corridor counts, clamped inside the
   // corridor so exactly one tile counts it.

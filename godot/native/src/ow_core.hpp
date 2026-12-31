@@ -95,6 +95,12 @@ struct WorldConfig {
     std::vector<double> start_osm_bounds;     // 4 per file: lat0, lon0, lat1, lon1 (route bounds)
     std::vector<int> start_osm_index;         // tile index per start file
     std::string rail_osm_file;                // merged rail-only OSM JSON covering the route
+    // Running side. Empty = decide from the route data: the NWR Track Model
+    // (Great Britain) or OpenStreetMap operator/network/country tags. An ISO
+    // country code or name here (or in the OW_COUNTRY environment variable)
+    // overrides the data. Great Britain runs on the left, every other
+    // country and an unknown country run on the right.
+    std::string country;
 };
 
 struct WorldStats {
@@ -126,6 +132,15 @@ struct WorldStats {
     int nwr_profile_links = 0;           // NWR links matched on the route
     int nwr_profile_joints = 0;
     double nwr_grad_min_pct = 0, nwr_grad_max_pct = 0, nwr_joint_step_max_pct = 0;
+    // Running side: -1 = left-hand running (Great Britain), +1 = right-hand
+    // (every other country and an unknown country).
+    int running_side = 1;
+    std::string running_country;         // country code used, empty = unknown
+    double running_shift_max = 0.0;      // largest lateral move onto the running line
+    int running_samples = 0;
+    int running_parallel_left = 0;       // route samples with another running line on the left
+    int running_parallel_right = 0;      // route samples with another running line on the right
+    int running_parallel_none = 0;       // single-track samples
 };
 
 // Geometry for one streamed tile: all meshes in world metres for the tile's

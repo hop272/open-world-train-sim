@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -196,6 +197,12 @@ struct World::Impl {
     std::unordered_map<long long, int> nwr_node_valency;
     std::vector<int> nwr_profile_link; // per route sample: index into nwr_links or -1
     std::string nwr_note;
+    // Running side: -1 = left-hand running (Great Britain), +1 = right-hand
+    // (all other countries and an unknown country).
+    int run_side = 1;
+    std::string run_country;
+    double run_shift_max = 0.0;
+    int run_samples = 0, run_par_left = 0, run_par_right = 0, run_par_none = 0;
 
     std::vector<Track> tracks;
     std::vector<V2> route_pts; // uniform spacing kRouteStep, s = s0 + i*step
@@ -648,6 +655,10 @@ struct World::Impl {
 };
 
 // ---------------------------------------------------------------- loading
+
+// Running side helpers (defined above World::build_route).
+static std::string detect_running_country(const WorldConfig &cfg, bool nwr_route, const JValue *els);
+static bool country_is_left_hand(const std::string &cc);
 
 // Read a whole file with C stdio. Godot 4.8 links its own static libstdc++,
 // so C++ iostream objects (ifstream/ostringstream) must not cross the
@@ -1482,7 +1493,7 @@ static void adjust_route_start_to_platform(World::Impl &I, const ow::JValue &els
     // the aligned link nearest the platform centre.
     ownwr::Bbox wb{st_lat - 0.004, st_lon - 0.004, st_lat + 0.004, st_lon + 0.004};
     std::vector<ownwr::Link> near_links = I.nwr->links_in(wb);
-    struct Best { bool ok = false; long long id = 0; double d_station = 0, plat_len = 0; std::vector<ownwr::LatLon> pts; };
+    struct Best { bool ok = false; bool on_running = false; long long id = 0; double d_station = 0, plat_len = 0; std::vector<ownwr::LatLon> pts; };
     Best best;
     for (const Plat &pl : plats) {
         double dc = ownwr::Store::haversine_m({pl.lat, pl.lon}, station);
@@ -1515,6 +1526,40 @@ static void adjust_route_start_to_platform(World::Impl &I, const ow::JValue &els
             }
         }
         if (slink < 0 || sdist > 25.0) continue;
+        // Running side: is the platform track the running line, or is there
+        // another parallel running line on the driver's side of it? Where a
+        // station has more than one line, the platform on the running line wins.
+        bool on_running = true;
+        {
+            const ownwr::Link &L0 = near_links[(size_t)slink];
+            double cx = 0, cz = 0, cdist = 1e30;
+            for (size_t k = 0; k + 1 < L0.pts.size(); ++k) {
+                double ax, az, bx, bz; xy(L0.pts[k], ax, az); xy(L0.pts[k + 1], bx, bz);
+                double dx = bx - ax, dz = bz - az, dd = dx * dx + dz * dz;
+                double t = dd > 1e-9 ? std::clamp(-(ax * dx + az * dz) / dd, 0.0, 1.0) : 0.0;
+                double qx = ax + dx * t, qz = az + dz * t;
+                double dist = std::hypot(qx, qz);
+                if (dist < cdist) { cdist = dist; cx = qx; cz = qz; }
+            }
+            const double lx = -hz, lz = hx;  // left of travel in (east, north)
+            for (int li = 0; li < (int)near_links.size() && on_running; ++li) {
+                if (li == slink) continue;
+                const ownwr::Link &L2 = near_links[(size_t)li];
+                for (size_t k = 0; k + 1 < L2.pts.size(); ++k) {
+                    double ax, az, bx, bz; xy(L2.pts[k], ax, az); xy(L2.pts[k + 1], bx, bz);
+                    double dx = bx - ax, dz = bz - az, dd = dx * dx + dz * dz;
+                    if (dd < 1e-9) continue;
+                    double t = std::clamp(((cx - ax) * dx + (cz - az) * dz) / dd, 0.0, 1.0);
+                    double qx = ax + dx * t, qz = az + dz * t;
+                    double l = std::sqrt(dd);
+                    if (std::fabs((dx / l) * hx + (dz / l) * hz) < 0.94) continue;  // not parallel
+                    if (std::fabs((qx - cx) * hx + (qz - cz) * hz) > 3.0) continue;
+                    double lat = (qx - cx) * lx + (qz - cz) * lz;  // + = left of travel
+                    double need = I.run_side < 0 ? lat : -lat;
+                    if (need >= 1.8 && need <= 9.0) { on_running = false; break; }
+                }
+            }
+        }
         // Platform extent along the travel direction, and the point on the
         // serving track level with the platform rear end (behind travel).
         double minp = 1e30, maxp = -1e30;
@@ -1554,10 +1599,14 @@ static void adjust_route_start_to_platform(World::Impl &I, const ow::JValue &els
         if (!dir_of(rp2.points, rear_pt.lat, rear_pt.lon, h2x, h2z)) continue;
         if (h2x * hx + h2z * hz < 0.8) continue;
         double plat_len = maxp - minp;
-        bool better = !best.ok || dc < best.d_station - 0.5 ||
-                      (std::fabs(dc - best.d_station) <= 0.5 && plat_len > best.plat_len + 0.5);
+        if (std::getenv("OW_RUN_SIDE_DEBUG"))
+            std::fprintf(stderr, "[runside] platform candidate id=%lld d_station=%.1f len=%.1f on_running=%d\n", pl.id, dc, plat_len, on_running ? 1 : 0);
+        bool better = !best.ok || (on_running && !best.on_running) ||
+                      (on_running == best.on_running &&
+                       (dc < best.d_station - 0.5 ||
+                        (std::fabs(dc - best.d_station) <= 0.5 && plat_len > best.plat_len + 0.5)));
         if (better) {
-            best.ok = true; best.id = pl.id; best.d_station = dc; best.plat_len = plat_len; best.pts = rp2.points;
+            best.ok = true; best.on_running = on_running; best.id = pl.id; best.d_station = dc; best.plat_len = plat_len; best.pts = rp2.points;
         }
     }
     if (best.ok && best.pts.size() >= 2) {
@@ -1566,6 +1615,11 @@ static void adjust_route_start_to_platform(World::Impl &I, const ow::JValue &els
         char buf[180];
         std::snprintf(buf, sizeof(buf), "Start platform: OSM platform %lld (%.0f m), route starts on its track at the platform rear end. ", best.id, best.plat_len);
         I.nwr_note += buf;
+        if (std::getenv("OW_RUN_SIDE_DEBUG"))
+            std::fprintf(stderr, "[runside] start platform chosen id=%lld d_station=%.1f len=%.0f on_running=%d side=%d start=%.6f,%.6f\n",
+                         best.id, best.d_station, best.plat_len, best.on_running ? 1 : 0, I.run_side, best.pts.front().lat, best.pts.front().lon);
+    } else if (std::getenv("OW_RUN_SIDE_DEBUG")) {
+        std::fprintf(stderr, "[runside] no start platform chosen (side=%d)\n", I.run_side);
     }
 }
 
@@ -1752,6 +1806,14 @@ bool World::load_data() {
     stats.osm_buffer_stop_nodes = 0;
     for (const auto &kv : I.node_tags)
         if (kv.second == "buffer_stop") stats.osm_buffer_stop_nodes++;
+    }
+    // Running side from the route data: explicit country first, then the NWR
+    // Track Model (Great Britain), then OpenStreetMap country / network /
+    // operator tags. An unknown country runs on the right.
+    {
+        const bool nwr_route = nwr_ok && cfg.map_source != "osm";
+        I.run_country = detect_running_country(cfg, nwr_route, els);
+        I.run_side = country_is_left_hand(I.run_country) ? -1 : 1;
     }
     // Planned NWR route from a station: start at a platform of that station on
     // the track that serves the platform (OSM platform way, not the station point).
@@ -2661,6 +2723,303 @@ static void fit_vertical_profile(std::vector<double> &y, double step) {
     y = finite ? std::move(x) : target;
 }
 
+// ---------------------------------------------------------------- running side
+// Left-hand running in Great Britain, right-hand running in every other
+// country. The side comes from the route data: an explicit country (opts or
+// OW_COUNTRY), the NWR Track Model (Network Rail data is Great Britain), or
+// OpenStreetMap country / network / operator tags along the route. An unknown
+// country runs on the right.
+
+static std::string upper_trim_ascii(std::string s) {
+    size_t a = 0, b = s.size();
+    while (a < b && std::isspace((unsigned char)s[a])) ++a;
+    while (b > a && std::isspace((unsigned char)s[b - 1])) --b;
+    std::string o;
+    for (size_t i = a; i < b; ++i) o.push_back((char)std::toupper((unsigned char)s[i]));
+    return o;
+}
+
+static bool text_has_ci(const std::string &hay, const char *needle) {
+    std::string h, n;
+    for (unsigned char c : hay) h.push_back((char)std::tolower(c));
+    for (const char *p = needle; *p; ++p) n.push_back((char)std::tolower((unsigned char)*p));
+    return h.find(n) != std::string::npos;
+}
+
+static bool country_is_left_hand(const std::string &cc) {
+    const std::string u = upper_trim_ascii(cc);
+    return u == "GB" || u == "GBR" || u == "UK" || u == "UNITED KINGDOM" || u == "GREAT BRITAIN" ||
+           u == "SCOTLAND" || u == "ENGLAND" || u == "WALES";
+}
+
+// Country of the loaded route: explicit setting first, then the data.
+// nwr_route = the route rail comes from the NWR Track Model (Great Britain).
+static std::string detect_running_country(const WorldConfig &cfg, bool nwr_route, const JValue *els) {
+    if (!cfg.country.empty()) {
+        const std::string c = upper_trim_ascii(cfg.country);
+        return (c == "UNKNOWN" || c == "NONE") ? std::string() : c;
+    }
+    const char *env = std::getenv("OW_COUNTRY");
+    if (env && *env) {
+        const std::string c = upper_trim_ascii(std::string(env));
+        // Test hook: OW_COUNTRY=UNKNOWN pretends the data carries no country.
+        return (c == "UNKNOWN" || c == "NONE") ? std::string() : c;
+    }
+    if (nwr_route) return "GB";
+    std::string gb_op;
+    if (els && els->type == JValue::Arr) {
+        for (const JValue &e : els->arr) {
+            const JValue *tags = e.get("tags");
+            if (!tags) continue;
+            std::string cc = tags->s("country");
+            if (cc.empty()) cc = tags->s("addr:country");
+            if (!cc.empty()) return upper_trim_ascii(cc);
+            std::string net = tags->s("network"), op = tags->s("operator");
+            if (text_has_ci(net, "national rail") || text_has_ci(op, "network rail") || text_has_ci(op, "national rail"))
+                gb_op = "GB";
+        }
+    }
+    return gb_op;
+}
+
+// One track segment that can be a running line for the side choice.
+struct RunSeg {
+    V2 a, b;
+    double len = 0.0;
+    int edge = -1;
+};
+
+// Move the route polyline onto the running line: the nearest parallel running
+// line on the driver's side (left in Great Britain, right elsewhere). On single
+// track, or where no parallel running line is beside the route, the route does
+// not move. Short parallel pieces (crossovers, connections, short loops) and
+// the junction where two lines merge are left out, so the route stays smooth
+// and follows the real track geometry.
+static void shift_route_to_running_side(World::Impl &I, std::vector<V2> &full) {
+    I.run_shift_max = 0.0;
+    I.run_samples = 0; I.run_par_left = 0; I.run_par_right = 0; I.run_par_none = 0;
+    if (full.size() < 2) return;
+    const int side = I.run_side < 0 ? -1 : 1;  // -1 left, +1 right
+    std::vector<RunSeg> segs;
+    for (int ei = 0; ei < (int)I.raw.size(); ++ei) {
+        const RawEdge &re = I.raw[ei];
+        if (!re.main_line || !re.service.empty()) continue;  // running lines only, no sidings
+        for (size_t k = 0; k + 1 < re.pts.size(); ++k) {
+            double L = dist2(re.pts[k], re.pts[k + 1]);
+            if (L < 0.5) continue;
+            RunSeg g;
+            g.a = re.pts[k]; g.b = re.pts[k + 1]; g.len = L; g.edge = ei;
+            segs.push_back(g);
+        }
+    }
+    // Dense route samples at 1 m with unit tangents.
+    std::vector<V2> P, T;
+    std::vector<double> S;
+    {
+        std::vector<double> cum(full.size(), 0.0);
+        for (size_t i = 1; i < full.size(); ++i) cum[i] = cum[i - 1] + dist2(full[i - 1], full[i]);
+        const double total = cum.back();
+        if (total < 1.0) return;
+        size_t si = 0;
+        for (double s = 0.0; s <= total + 1e-6; s += 1.0) {
+            double sc = std::min(s, total);
+            while (si + 2 < full.size() && cum[si + 1] < sc) ++si;
+            double d = cum[si + 1] - cum[si];
+            double u = d > 1e-9 ? clampd((sc - cum[si]) / d, 0.0, 1.0) : 0.0;
+            P.push_back(full[si] + (full[si + 1] - full[si]) * u);
+            S.push_back(sc);
+        }
+        if (dist2(P.back(), full.back()) > 0.05) { P.push_back(full.back()); S.push_back(total); }
+        const int n = (int)P.size();
+        T.resize((size_t)n);
+        for (int i = 0; i < n; ++i) {
+            int a = std::max(0, i - 3), b = std::min(n - 1, i + 3);
+            T[(size_t)i] = norm2(P[(size_t)b] - P[(size_t)a]);
+        }
+    }
+    const int n = (int)P.size();
+    if (n < 3 || segs.empty()) return;
+    // Spatial hash of the running-line segments (cell 24 m).
+    const double cell = 24.0;
+    std::unordered_map<long long, std::vector<int>> grid;
+    auto cell_key = [&](double x, double z) -> long long {
+        long long ix = (long long)std::floor(x / cell), iz = (long long)std::floor(z / cell);
+        return (ix << 32) ^ (iz & 0xffffffffLL);
+    };
+    for (int k = 0; k < (int)segs.size(); ++k) {
+        const RunSeg &g = segs[(size_t)k];
+        int m = std::max(1, (int)std::ceil(g.len / (cell * 0.5)));
+        for (int j = 0; j <= m; ++j) {
+            V2 q = g.a + (g.b - g.a) * ((double)j / (double)m);
+            grid[cell_key(q.x, q.z)].push_back(k);
+        }
+    }
+    // Nearest parallel running line on one side of a route sample. need = lateral
+    // distance on that side (metres), edge = raw edge index or -1.
+    const double dmin = 0.5, dmax = 9.0, sin_par = std::sin(rad(22.0));
+    std::vector<int> stamp(segs.size(), 0);
+    int stamp_cur = 0;
+    auto scan = [&](const std::vector<V2> &pts, const std::vector<V2> &tans, int i, int want_side,
+                    double &best_need, int &best_edge) {
+        best_need = 1e9; best_edge = -1;
+        ++stamp_cur;
+        const V2 p = pts[(size_t)i], d = tans[(size_t)i], lf = perp2(d);
+        long long ix = (long long)std::floor(p.x / cell), iz = (long long)std::floor(p.z / cell);
+        for (int dz = -1; dz <= 1; ++dz) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                auto it = grid.find(((ix + dx) << 32) ^ ((iz + dz) & 0xffffffffLL));
+                if (it == grid.end()) continue;
+                for (int k : it->second) {
+                    if (stamp[(size_t)k] == stamp_cur) continue;
+                    stamp[(size_t)k] = stamp_cur;
+                    const RunSeg &g = segs[(size_t)k];
+                    V2 ab = g.b - g.a;
+                    double t = clampd(dot2(p - g.a, ab) / (g.len * g.len), 0.0, 1.0);
+                    V2 v = (g.a + ab * t) - p;
+                    if (std::fabs(dot2(v, d)) > 2.0) continue;
+                    V2 gt = ab * (1.0 / g.len);
+                    if (std::fabs(gt.x * d.z - gt.z * d.x) > sin_par) continue;  // not parallel
+                    double lat = dot2(v, lf);          // + = left of travel
+                    double need = want_side < 0 ? lat : -lat;
+                    if (need < dmin || need > dmax) continue;
+                    if (need < best_need) { best_need = need; best_edge = g.edge; }
+                }
+            }
+        }
+    };
+    std::vector<int> cand_edge((size_t)n, -1);
+    std::vector<double> target((size_t)n, 0.0);
+    for (int i = 0; i < n; ++i) {
+        double need; int edge;
+        scan(P, T, i, side, need, edge);
+        if (edge >= 0) {
+            // If the route already has a parallel running line on the other side
+            // at about the same distance, it is already the running line (for
+            // example the left line of a pair when running on the left). Stay.
+            double oneed; int oedge;
+            scan(P, T, i, -side, oneed, oedge);
+            if (oedge >= 0 && oneed <= need + 1.5) continue;
+            cand_edge[(size_t)i] = edge;
+            target[(size_t)i] = side < 0 ? need : -need;  // signed lateral, + left
+        }
+    }
+    // Drop short runs of a candidate line: a real running line runs beside the
+    // route for at least 80 m. Runs of one edge are joined across short gaps
+    // (turnout and switch nodes split an edge into short pieces), and across a
+    // change from one candidate edge to the next when the shift continues.
+    for (int i = 0; i < n; ) {
+        if (cand_edge[(size_t)i] < 0) { ++i; continue; }
+        int j = i + 1;
+        while (j < n) {
+            if (cand_edge[(size_t)j] >= 0) { ++j; continue; }
+            int k = j;
+            while (k < n && cand_edge[(size_t)k] < 0) ++k;
+            if (k < n && k - j <= 15) { j = k; continue; }
+            break;
+        }
+        if (j - i < 80) {
+            for (int k = i; k < j; ++k) { cand_edge[(size_t)k] = -1; target[(size_t)k] = 0.0; }
+        }
+        i = j;
+    }
+    // Smooth the offset: at most 1 m sideways per 20 m along the line, then a
+    // 11 m box filter and one more rate limit. The shift starts and ends at 0.
+    const double max_step = 0.045;
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int i = 1; i < n; ++i) target[(size_t)i] = clampd(target[(size_t)i], target[(size_t)i - 1] - max_step, target[(size_t)i - 1] + max_step);
+        for (int i = n - 2; i >= 0; --i) target[(size_t)i] = clampd(target[(size_t)i], target[(size_t)i + 1] - max_step, target[(size_t)i + 1] + max_step);
+    }
+    {
+        std::vector<double> sm((size_t)n, 0.0);
+        for (int i = 0; i < n; ++i) {
+            double a = 0.0; int c = 0;
+            for (int k = std::max(0, i - 5); k <= std::min(n - 1, i + 5); ++k) { a += target[(size_t)k]; ++c; }
+            sm[(size_t)i] = a / (double)c;
+        }
+        target = sm;
+        for (int i = 1; i < n; ++i) target[(size_t)i] = clampd(target[(size_t)i], target[(size_t)i - 1] - max_step, target[(size_t)i - 1] + max_step);
+        for (int i = n - 2; i >= 0; --i) target[(size_t)i] = clampd(target[(size_t)i], target[(size_t)i + 1] - max_step, target[(size_t)i + 1] + max_step);
+    }
+    // Apply the lateral shift to the route vertices.
+    {
+        std::vector<double> cum(full.size(), 0.0);
+        for (size_t i = 1; i < full.size(); ++i) cum[i] = cum[i - 1] + dist2(full[i - 1], full[i]);
+        int k = 0;
+        for (size_t i = 0; i < full.size(); ++i) {
+            while (k + 2 < n && S[(size_t)k + 1] < cum[i]) ++k;
+            int k2 = std::min(n - 1, k + 1);
+            double u = S[(size_t)k2] > S[(size_t)k] ? clampd((cum[i] - S[(size_t)k]) / (S[(size_t)k2] - S[(size_t)k]), 0.0, 1.0) : 0.0;
+            V2 d = T[(size_t)k] * (1.0 - u) + T[(size_t)k2] * u;
+            if (len2(d) < 1e-6) d = T[(size_t)k];
+            double off = target[(size_t)k] * (1.0 - u) + target[(size_t)k2] * u;
+            full[i] = full[i] + perp2(norm2(d)) * off;
+            I.run_shift_max = std::max(I.run_shift_max, std::fabs(off));
+        }
+    }
+    // Proof numbers on the shifted route: is another running line on the left or
+    // right of the driven line? Left-hand running expects parallel_right > 0 and
+    // parallel_left == 0 in the double-track sections, right-hand the reverse.
+    {
+        std::vector<V2> P2((size_t)n), T2((size_t)n);
+        for (int i = 0; i < n; ++i) P2[(size_t)i] = P[(size_t)i] + perp2(T[(size_t)i]) * target[(size_t)i];
+        for (int i = 0; i < n; ++i) {
+            int a = std::max(0, i - 3), b = std::min(n - 1, i + 3);
+            T2[(size_t)i] = norm2(P2[(size_t)b] - P2[(size_t)a]);
+        }
+        for (int i = 0; i < n; ++i) {
+            double nl, nr; int el, er;
+            scan(P2, T2, i, -1, nl, el);
+            scan(P2, T2, i, +1, nr, er);
+            ++I.run_samples;
+            if (el >= 0 && er < 0) ++I.run_par_left;
+            else if (er >= 0 && el < 0) ++I.run_par_right;
+            else if (el < 0 && er < 0) ++I.run_par_none;
+        }
+        // Debug (OW_RUN_SIDE_DEBUG=1): where the route moved and where another
+        // running line sits on the driver's side.
+        if (std::getenv("OW_RUN_SIDE_DEBUG")) {
+            int pre_l = 0, pre_r = 0, pre_n = 0, pre_b = 0;
+            for (int i = 0; i < n; ++i) {
+                double a, b; int ea, eb;
+                scan(P, T, i, -1, a, ea);
+                scan(P, T, i, +1, b, eb);
+                if (ea >= 0 && eb < 0) ++pre_l;
+                else if (eb >= 0 && ea < 0) ++pre_r;
+                else if (ea < 0 && eb < 0) ++pre_n;
+                else ++pre_b;
+            }
+            std::fprintf(stderr, "[runside] before: left=%d right=%d none=%d both=%d\n", pre_l, pre_r, pre_n, pre_b);
+            for (int i = 0; i < n; ) {
+                if (std::fabs(target[(size_t)i]) < 0.05) { ++i; continue; }
+                int j = i + 1;
+                double mx = 0.0, sum = 0.0;
+                while (j < n && std::fabs(target[(size_t)j]) >= 0.05) ++j;
+                for (int k = i; k < j; ++k) { mx = std::max(mx, std::fabs(target[(size_t)k])); sum += target[(size_t)k]; }
+                std::fprintf(stderr, "[runside] shift s=%.0f..%.0f m len=%d mean=%.2f max=%.2f\n", S[(size_t)i], S[(size_t)j - 1], j - i, sum / (double)(j - i), mx);
+                i = j;
+            }
+            for (int i = 0; i < n; ) {
+                double nl, nr; int el2, er2;
+                scan(P2, T2, i, -1, nl, el2);
+                scan(P2, T2, i, +1, nr, er2);
+                bool bad = (side < 0) ? (el2 >= 0 && er2 < 0) : (er2 >= 0 && el2 < 0);
+                if (!bad) { ++i; continue; }
+                int j = i + 1;
+                while (j < n) {
+                    double ql, qr; int qel, qer;
+                    scan(P2, T2, j, -1, ql, qel);
+                    scan(P2, T2, j, +1, qr, qer);
+                    bool qbad = (side < 0) ? (qel >= 0 && qer < 0) : (qer >= 0 && qel < 0);
+                    if (!qbad) break;
+                    ++j;
+                }
+                std::fprintf(stderr, "[runside] driver-side line only s=%.0f..%.0f m len=%d shift=%.2f\n", S[(size_t)i], S[(size_t)j - 1], j - i, target[(size_t)i]);
+                i = j;
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------- route
 
 void World::build_route() {
@@ -2673,6 +3032,9 @@ void World::build_route() {
         for (size_t i = 0; i < cfg.route_lat.size(); ++i)
             full.push_back(I.to_local(cfg.route_lat[i], cfg.route_lon[i]));
         const bool nwr_route = I.nwr_used && cfg.map_source != "osm";
+        // Running side: put the planned route on the left-hand line in Great
+        // Britain and on the right-hand line everywhere else.
+        shift_route_to_running_side(I, full);
         if (I.smooth_pass) full = nwr_route ? fit_nwr_route(I, full) : smooth_free_polyline(full);
         std::vector<double> cum(full.size(), 0.0);
         for (size_t i = 1; i < full.size(); ++i) cum[i] = cum[i - 1] + dist2(full[i - 1], full[i]);
@@ -2899,6 +3261,8 @@ void World::build_route() {
     for (int i = (int)bwd.size() - 1; i >= 1; --i) full.push_back(bwd[i]);
     full.push_back(p0);
     for (size_t i = 1; i < fwd.size(); ++i) full.push_back(fwd[i]);
+    // Running side: same rule for a walked route.
+    shift_route_to_running_side(I, full);
     // cumulative length of the backward part = arclength of p0 in full
     double sP0 = 0;
     {
@@ -4972,6 +5336,7 @@ static void make_lineside_input(World &W, World::Impl &I, const WorldConfig &c,
         in.place_s_max = (gs1 - 1.0) - I.route_s0;
         in.place_t_max = c.ground_half - 5.0;
     }
+    in.running_side = I.run_side;
     // Every track in the corridor, with its rail-top heights, so platforms of
     // other tracks can be built at their real height and offset from their own track.
     for (const Track &tr : I.tracks) {
@@ -4988,6 +5353,7 @@ static void make_lineside_input(World &W, World::Impl &I, const WorldConfig &c,
         in.rails.push_back(std::move(cr));
     }
     in.build_scenery = false;
+    in.running_side = I.run_side;
 }
 
 void World::build_lineside() {
@@ -5165,6 +5531,13 @@ static std::string make_source_report(const WorldStats &st, const WorldConfig &c
                   prof.empty() ? "none (OpenStreetMap/DEM)" : prof.c_str(), st.nwr_profile_links, st.nwr_grad_min_pct, st.nwr_grad_max_pct,
                   st.nwr_profile_joints, st.nwr_joint_step_max_pct, st.nwr_switches_found, st.nwr_switches_used, st.nwr_switches_fallback);
     std::string rep = buf;
+    {
+        const bool left = st.running_side < 0;
+        char rbuf[200];
+        std::snprintf(rbuf, sizeof(rbuf), "\nRunning side: %s-hand running (country %s; lateral shift onto the running line up to %.2f m).",
+                      left ? "left" : "right", st.running_country.empty() ? "unknown" : st.running_country.c_str(), st.running_shift_max);
+        rep += rbuf;
+    }
     if (!nwr_note.empty()) {
         rep += "\n";
         rep += nwr_note;
@@ -5194,6 +5567,13 @@ bool World::load_and_build(const WorldConfig &c) {
         build_route();
         if (!error.empty()) return false;
     }
+    stats.running_side = impl_->run_side;
+    stats.running_country = impl_->run_country;
+    stats.running_shift_max = impl_->run_shift_max;
+    stats.running_samples = impl_->run_samples;
+    stats.running_parallel_left = impl_->run_par_left;
+    stats.running_parallel_right = impl_->run_par_right;
+    stats.running_parallel_none = impl_->run_par_none;
     ensure_ground_raster(*impl_, cfg);
     load_rail_spans(*this, *impl_, cfg);
     lock_tunnel_profile(*impl_);
@@ -5847,6 +6227,13 @@ bool World::prepare_stream(const WorldConfig &c) {
         build_route();
         if (!error.empty()) return false;
     }
+    stats.running_side = impl_->run_side;
+    stats.running_country = impl_->run_country;
+    stats.running_shift_max = impl_->run_shift_max;
+    stats.running_samples = impl_->run_samples;
+    stats.running_parallel_left = impl_->run_par_left;
+    stats.running_parallel_right = impl_->run_par_right;
+    stats.running_parallel_none = impl_->run_par_none;
     ensure_ground_raster(*impl_, cfg);
     tm_mark("load", tm_load);
     load_rail_spans(*this, *impl_, cfg);

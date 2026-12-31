@@ -612,6 +612,7 @@ SceneryScene build_scenery(const SceneryData& data, const Projection& proj, cons
     if (r.kind == 0) c.bridges.push_back(r);
     else c.tunnels.push_back(r);
   }
+  c.running_side = opt.running_side < 0 ? -1 : 1;
   c.s_min = std::max(0.0, opt.s_min);
   c.s_max = std::min(line.length(), opt.s_max);
   c.t_max = opt.t_max;
