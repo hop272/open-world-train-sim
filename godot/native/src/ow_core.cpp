@@ -2855,8 +2855,10 @@ static void shift_route_to_running_side(World::Impl &I, std::vector<V2> &full) {
         }
     }
     // Nearest parallel running line on one side of a route sample. need = lateral
-    // distance on that side (metres), edge = raw edge index or -1.
-    const double dmin = 0.5, dmax = 9.0, sin_par = std::sin(rad(22.0));
+    // distance on that side (metres), edge = raw edge index or -1. The move is
+    // limited to one track spacing (6.5 m) so the route only steps to the line
+    // paired with its own, never to an unrelated line across a yard or platform.
+    const double dmin = 0.5, dmax = 6.5, sin_par = std::sin(rad(22.0));
     std::vector<int> stamp(segs.size(), 0);
     int stamp_cur = 0;
     auto scan = [&](const std::vector<V2> &pts, const std::vector<V2> &tans, int i, int want_side,
