@@ -156,16 +156,12 @@ bool bridge_tag(const ow::Tags &tags) {
     return !b.empty() && b != "no" && b != "false" && b != "0";
 }
 bool tunnel_tag(const ow::Tags &tags) {
+    // Only an explicit tunnel or covered tag marks a tunnel. A lower layer
+    // alone does not (station tracks under a concourse, cuttings).
     const std::string t = lower_str(tags.get("tunnel"));
-    const bool tunnel_no = !t.empty() && (t == "no" || t == "false" || t == "0");
-    if (!t.empty() && !tunnel_no) return true;
-    if (tunnel_no) return false;
+    if (!t.empty() && t != "no" && t != "false" && t != "0") return true;
     const std::string c = lower_str(tags.get("covered"));
-    if (c == "yes" || c == "true" || c == "1") return true;
-    double layer = 0.0;
-    const std::string l = tags.get("layer");
-    if (!l.empty()) { try { layer = std::stod(l); } catch (...) { layer = 0.0; } }
-    return layer < 0.0;
+    return c == "yes" || c == "true" || c == "1";
 }
 
 // Parse a cached Overpass reply (ways with "geometry", nodes) into CorridorData

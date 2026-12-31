@@ -218,7 +218,7 @@ struct SceneryScene {
 };
 
 // Find rail bridges and tunnels on the driven line from the tagged rail ways
-// (bridge tags and tunnel / covered / layer<0 tags; bridges also need natural
+// (bridge tags and tunnel / covered tags; a lower layer alone is not a tunnel;
 // valley cover).
 std::vector<RailSpan> find_rail_spans(const SceneryData& data, const Projection& proj, const DrivenLine& line,
                                       const std::function<double(LatLon)>& natural_at);

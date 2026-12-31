@@ -314,10 +314,9 @@ void parse_scenery_layers(const std::string& json, SceneryData& out) {
       lf.kind = "railway:" + railway;
       lf.bridge = is_yes(tags, "bridge");
       lf.layer = parse_layer(tags);
-      // A tunnel is a tunnel tag, a covered way, or a way below layer 0.
-      // An explicit tunnel=no wins over the layer hint.
-      const bool tunnel_no = tags.has("tunnel") && !is_yes(tags, "tunnel");
-      lf.tunnel = !tunnel_no && (is_yes(tags, "tunnel") || lower_str(tags.get("covered")) == "yes" || lf.layer < 0);
+      // A tunnel needs a tunnel tag or a covered way. A lower layer alone
+      // (station tracks under a concourse, cuttings) does not make a tunnel.
+      lf.tunnel = is_yes(tags, "tunnel") || lower_str(tags.get("covered")) == "yes";
       lf.points = pts;
       lf.tags = tags;
       // All live rail ways are kept (the electrified tag decides overhead wires;

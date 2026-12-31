@@ -386,23 +386,41 @@ std::vector<RailSpan> find_rail_spans(const SceneryData& data, const Projection&
   const int n = (int)rp.size();
   std::vector<int> assign(n, -1);
   std::vector<char> tun_hit(n, 0);
+  std::vector<char> tun_cand_hit(cands.size(), 0);
   std::vector<double> ss(n, 0.0);
   const double match_m = 14.0;
   for (int i = 0; i < n; ++i) {
     V2 p{rp[i].x, rp[i].north};
     ss[i] = line.project(rp[i]).s;
+    V2 rt{0.0, 0.0};
+    if (i > 0) { V2 b{rp[i].x - rp[i - 1].x, rp[i].north - rp[i - 1].north}; rt = rt + b; }
+    if (i + 1 < n) { V2 b{rp[i + 1].x - rp[i].x, rp[i + 1].north - rp[i].north}; rt = len(rt) > 1e-9 ? norm(rt + b) : b; }
     double best = match_m * match_m;
     int bi = -1;
     for (size_t k = 0; k < cands.size(); ++k) {
       const Cand& cd = cands[k];
       double d2 = 1e30;
+      int near_seg = -1;
       // Quick reject by bbox.
       double x0 = 1e30, x1 = -1e30, y0 = 1e30, y1 = -1e30;
       for (const V2& q : cd.pts) { x0 = std::min(x0, q.x); x1 = std::max(x1, q.x); y0 = std::min(y0, q.y); y1 = std::max(y1, q.y); }
       if (p.x < x0 - match_m || p.x > x1 + match_m || p.y < y0 - match_m || p.y > y1 + match_m) continue;
-      for (size_t j = 0; j + 1 < cd.pts.size(); ++j) d2 = std::min(d2, point_seg_dist2(p, cd.pts[j], cd.pts[j + 1]));
+      for (size_t j = 0; j + 1 < cd.pts.size(); ++j) {
+        double dj = point_seg_dist2(p, cd.pts[j], cd.pts[j + 1]);
+        if (dj < d2) { d2 = dj; near_seg = (int)j; }
+      }
+      // A tunnel way must run along this track. A way that crosses the route
+      // (another line, a road-side structure) is not a tunnel on this track.
+      bool aligned = false;
+      if (near_seg >= 0) {
+        V2 td = cd.pts[(size_t)near_seg + 1] - cd.pts[(size_t)near_seg];
+        if (len(td) > 1e-9 && len(rt) > 1e-9) aligned = std::fabs(dot(norm(td), norm(rt))) >= 0.5;
+      }
       // Tunnels win ties: a tunnel-tagged way is preferred within the same radius.
-      if (cd.kind == 1 && std::sqrt(d2) <= match_m) tun_hit[i] = 1;
+      if (cd.kind == 1 && std::sqrt(d2) <= match_m && aligned) {
+        tun_hit[i] = 1;
+        tun_cand_hit[k] = 1;
+      }
       double score = d2 + (cd.kind == 1 ? 0.0 : 2.0);
       if (std::sqrt(d2) <= match_m && score < best) {
         best = score;
@@ -411,25 +429,42 @@ std::vector<RailSpan> find_rail_spans(const SceneryData& data, const Projection&
     }
     assign[i] = bi;
   }
-  // A tunnel is the whole continuous stretch of route near any tunnel-tagged
-  // way. Parallel OSM tunnel ways (one per track, opposite directions) overlap
-  // on the same route stretch and must give one tunnel, not alternating pieces.
+  // A tunnel is the stretch of route that lies along a tunnel-tagged way. Its
+  // ends are the projections of the way's own ends, so the bore and portals
+  // start and stop where the map data says. Parallel OSM tunnel ways (one per
+  // track, opposite directions) overlap on the same route stretch and merge
+  // into one tunnel.
   for (int k = 0; k < n; ++k)
     if (tun_hit[k] && assign[k] >= 0 && cands[(size_t)assign[k]].kind == 0) assign[k] = -1;
   {
-    int k = 0;
-    while (k < n) {
-      if (!tun_hit[k]) { ++k; continue; }
-      int a = k;
-      while (k + 1 < n && tun_hit[k + 1]) ++k;
-      int b = k;
-      ++k;
-      if (b - a < 1) continue;
-      double t0 = ss[a], t1 = ss[b];
-      if (t1 - t0 < 6.0) continue;
-      std::string nm;
-      if (assign[a] >= 0) nm = cands[(size_t)assign[a]].name;
-      out.push_back(RailSpan{1, t0, t1, nm});
+    struct TunInt { double s0, s1; std::string name; };
+    std::vector<TunInt> ivs;
+    for (size_t k = 0; k < cands.size(); ++k) {
+      const Cand& cd = cands[k];
+      if (cd.kind != 1 || !tun_cand_hit[k]) continue;
+      double lo = 1e30, hi = -1e30;
+      for (const V2& q : cd.pts) {
+        DrivenLine::Hit h = line.project(LocalPoint{q.x, q.y});
+        if (h.dist > match_m) continue;
+        lo = std::min(lo, h.s);
+        hi = std::max(hi, h.s);
+      }
+      if (hi - lo >= 6.0) ivs.push_back(TunInt{lo, hi, cd.name});
+    }
+    std::sort(ivs.begin(), ivs.end(), [](const TunInt& a, const TunInt& b) { return a.s0 < b.s0; });
+    for (size_t k = 0; k < ivs.size();) {
+      double t0 = ivs[k].s0, t1 = ivs[k].s1;
+      std::string nm = ivs[k].name;
+      size_t m = k + 1;
+      while (m < ivs.size() && ivs[m].s0 <= t1 + 1.0) {
+        t1 = std::max(t1, ivs[m].s1);
+        if (nm.empty()) nm = ivs[m].name;
+        ++m;
+      }
+      t0 = clampd(t0, 0.0, line.length());
+      t1 = clampd(t1, 0.0, line.length());
+      if (t1 - t0 >= 6.0) out.push_back(RailSpan{1, t0, t1, nm});
+      k = m;
     }
   }
   int i = 0;
