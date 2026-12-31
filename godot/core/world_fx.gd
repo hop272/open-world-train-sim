@@ -7,9 +7,9 @@ extends Node
 #  * light motion blur at speed and on camera swing (compute pass in the 3D
 #    pass before tonemapping, below the grade and HUD layers; off by default;
 #    depth-limited to nearby lineside pixels);
-#  * particles: soft continuous exhaust and under-loco smoke, steam, wheel dust,
-#    rail spray, brake dust, rain with ground and train splashes, snow and
-#    lineside debris, with a hard count cap and a Reduced / Off setting;
+#  * particles: wheel dust, rail spray, brake dust, rain with ground and train
+#    splashes, snow and lineside debris, with a hard count cap and a Reduced /
+#    Off setting. There is no train exhaust or steam plume.
 #  * wetness control for rain weather, local signal and platform lights;
 #  * time of day: sun, sky light, HDRI sky, fog, air and exposure follow the clock.
 # Every effect follows the Low / Medium / High quality preset and can be
@@ -49,8 +49,6 @@ var _blur_fx
 var _blur_strength := 0.0
 var _prev_cam_fwd := Vector3(0, 0, 1)
 var _prev_cam_init := false
-var _exhaust: CPUParticles3D
-var _under_smoke: CPUParticles3D
 var _dust: Array = []
 var _brake_dust: CPUParticles3D
 var _debris: CPUParticles3D
@@ -368,35 +366,11 @@ func _mk_p(name_str: String, base: Array, amount: int, lifetime: float, cmin: fl
 
 
 func _build_particles() -> void:
-	var smoke_ramp := _grad([0.0, 0.07, 0.42, 1.0], [0.0, 0.32, 0.17, 0.0])
 	var spray_ramp := _grad([0.0, 0.08, 0.5, 1.0], [0.0, 0.50, 0.24, 0.0])
 	var dust_ramp := _grad([0.0, 0.10, 1.0], [0.0, 0.42, 0.0])
 	var brake_ramp := _grad([0.0, 0.10, 1.0], [0.0, 0.46, 0.0])
 	var debris_ramp := _grad([0.0, 0.08, 0.85, 1.0], [0.0, 0.90, 0.85, 0.0])
 	var splash_ramp := _grad([0.0, 0.12, 1.0], [0.0, 0.85, 0.0])
-	# Chimney exhaust / steam: long, slow, soft and overlapping so it reads as
-	# one thinning plume behind the locomotive.
-	_exhaust = _mk_p("Exhaust", [110, 70, 34], 110, 5.0, 1.0, 1.5, smoke_ramp)
-	_exhaust.emission_sphere_radius = 0.22
-	_exhaust.spread = 11.0
-	_exhaust.direction = Vector3(0, 1, 0)
-	_exhaust.initial_velocity_min = 1.7
-	_exhaust.initial_velocity_max = 2.6
-	_exhaust.gravity = Vector3(0, 0.5, 0)
-	_exhaust.angle_min = 0.0
-	_exhaust.angle_max = 360.0
-	_exhaust.angular_velocity_min = -10.0
-	_exhaust.angular_velocity_max = 10.0
-	_exhaust.color = Color(0.40, 0.40, 0.43, 0.9)
-	# Smoke from under the locomotive (auxiliary exhaust and hot air at the bogies).
-	_under_smoke = _mk_p("UnderSmoke", [40, 26, 12], 40, 1.9, 0.5, 0.75, smoke_ramp)
-	_under_smoke.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
-	_under_smoke.emission_box_extents = Vector3(0.55, 0.12, 0.85)
-	_under_smoke.spread = 50.0
-	_under_smoke.initial_velocity_min = 0.6
-	_under_smoke.initial_velocity_max = 1.6
-	_under_smoke.gravity = Vector3(0, 0.35, 0)
-	_under_smoke.color = Color(0.52, 0.52, 0.55, 0.75)
 	# Wheel dust (dry) / rail spray (wet): two emitters under the two bogies.
 	for nm in ["WheelDustA", "WheelDustB"]:
 		var d := _mk_p(nm, [22, 18, 10], 22, 0.95, 0.35, 0.62, spray_ramp)
@@ -549,8 +523,8 @@ func _particles_allowed() -> bool:
 
 func particle_report() -> Dictionary:
 	return {"mode": particles_mode, "total": _part_total, "capped": 1400 if quality == "High" else 900,
-		"exhaust": _exhaust.amount if _exhaust != null else 0,
-		"under": _under_smoke.amount if _under_smoke != null else 0,
+		"exhaust": 0,
+		"under": 0,
 		"dust": (_dust[0] as CPUParticles3D).amount if _dust.size() > 0 else 0,
 		"brake": _brake_dust.amount if _brake_dust != null else 0,
 		"debris": _debris.amount if _debris != null else 0,
@@ -976,10 +950,7 @@ func _update_particles(_delta: float, cam: Camera3D) -> void:
 	if info.has("vehicles") and (info["vehicles"] as Array).size() > 0:
 		ll = float(info["vehicles"][0]["length_m"])
 	var kmh: float = float(session.sim.speed_kmh())
-	var thr: int = int(session.sim.get_throttle())
 	var brk: float = float(session.sim.get_brake())
-	var diesel: bool = ["hst", "class66", "class158", "class08"].has(cab)
-	var power: float = clampf((float(thr) - 1.0) / 6.0, 0.0, 1.0)
 	var allow: bool = _particles_allowed()
 	var ws: Dictionary = {}
 	if main != null and main.get("conditions") != null:
@@ -989,31 +960,6 @@ func _update_particles(_delta: float, cam: Camera3D) -> void:
 	var wind := Vector3(-sin(wdeg), 0.0, -cos(wdeg)) * (wms * 0.32)
 	var wet_amb: bool = wetness > 0.12 or weather == "rain" or weather == "heavy rain" or _rain_target > 0.05
 	var rain_on: bool = (weather == "rain" or weather == "heavy rain" or _rain_target > 0.05)
-	# Chimney smoke (diesel) or steam (other locomotives).
-	if _exhaust != null:
-		var top: float = _lead_top()
-		_exhaust.global_transform = Transform3D(lt.basis, lt * Vector3(0.0, top + 0.12, 0.10 * ll))
-		_exhaust.emitting = allow and rig_vis
-		_exhaust.gravity = Vector3(wind.x, 0.5, wind.z)
-		if diesel:
-			var dark: float = lerpf(0.44, 0.15, power)
-			_exhaust.color = Color(dark, dark, dark * 1.06, 0.9)
-			_exhaust.initial_velocity_min = 1.6 + 0.8 * power
-			_exhaust.initial_velocity_max = 2.7 + 2.0 * power
-			_exhaust.scale_amount_max = 1.45 + 0.35 * power
-			_exhaust.scale_amount_min = 1.0 + 0.15 * power
-		else:
-			_exhaust.color = Color(0.86, 0.87, 0.90, 1.0)
-			_exhaust.initial_velocity_min = 2.4
-			_exhaust.initial_velocity_max = 4.0
-			_exhaust.scale_amount_max = 1.7
-	# Smoke from under the locomotive.
-	if _under_smoke != null:
-		_under_smoke.global_transform = Transform3D(lt.basis, lt * Vector3(0.0, 0.42, ll * 0.30))
-		_under_smoke.emitting = allow and rig_vis and diesel and (power > 0.12 or thr >= 3)
-		_under_smoke.gravity = Vector3(wind.x, 0.32, wind.z)
-		_under_smoke.color = Color(0.5, 0.5, 0.53, 0.62 + 0.2 * power)
-		_under_smoke.initial_velocity_max = 1.1 + 1.3 * power
 	# Wheel dust (dry) or rail spray (wet, grows with speed).
 	var want_dust: bool = allow and rig_vis and kmh > 8.0
 	var spray: float = clampf((kmh - 25.0) / 95.0, 0.0, 1.0)

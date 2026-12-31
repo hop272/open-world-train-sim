@@ -180,15 +180,33 @@ static func _maps() -> Dictionary:
 # normal and roughness JPGs in assets/openworld/textures. The material spec
 # gives the real width of one tile in metres so bricks and slates keep their
 # true size (brick 215 mm long, slate 300 mm, storey 2.8 m).
+# Read the pixels of a texture from the imported resource (inside the .pck in an
+# exported build) or, if that is missing, from the source JPG on disk.
+static func _tex_image(res_path: String) -> Image:
+	if ResourceLoader.exists(res_path):
+		var res = ResourceLoader.load(res_path)
+		if res is Texture2D:
+			var img: Image = (res as Texture2D).get_image()
+			if img != null:
+				if img.is_compressed():
+					img.decompress()
+				if img.get_format() != Image.FORMAT_RGB8:
+					img.convert(Image.FORMAT_RGB8)
+				return img
+	var path: String = ProjectSettings.globalize_path(res_path)
+	if FileAccess.file_exists(path):
+		var raw := Image.new()
+		if raw.load(path) == OK:
+			return raw
+	return null
+
+
 static func _photo_maps(base: String, remap_sp: Dictionary = {}) -> Dictionary:
 	var dir := "res://assets/openworld/textures/"
 	var out := {}
 	for pair in [["alb", "_color.jpg"], ["nrm", "_normal.jpg"], ["rgh", "_rough.jpg"]]:
-		var path: String = ProjectSettings.globalize_path(dir + base + str(pair[1]))
-		if not FileAccess.file_exists(path):
-			return {}
-		var img := Image.new()
-		if img.load(path) != OK:
+		var img: Image = _tex_image(dir + base + str(pair[1]))
+		if img == null:
 			return {}
 		var tex_img := img
 		if pair[0] == "rgh" and not remap_sp.is_empty():
@@ -240,6 +258,10 @@ static func _gen_maps(key: String, sp: Dictionary) -> Dictionary:
 			return pm
 	var size := TEX_SIZE
 	var layers: Array = sp["layers"]
+	if layers.is_empty():
+		# No photo maps and no procedural layers: use one plain noise layer so
+		# the maps are never built from an empty sum (which would give black).
+		layers = [[7, 0.12, "simplex", 4, 1.0, false]]
 	var h := PackedFloat32Array()
 	h.resize(size * size)
 	var wsum := 0.0
@@ -279,6 +301,8 @@ static func _gen_maps(key: String, sp: Dictionary) -> Dictionary:
 				if inv:
 					v = 1.0 - v
 				h[y * size + x] += v * wt
+	if wsum <= 0.0:
+		wsum = 1.0
 	for i in range(size * size):
 		h[i] /= wsum
 	var pat := str(sp.get("pattern", ""))

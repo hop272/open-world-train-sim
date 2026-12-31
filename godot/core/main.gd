@@ -229,7 +229,7 @@ func _dress_world(w: Node3D) -> void:
 
 
 # Attach the runtime look effects to a new driving session: planar reflection,
-# motion blur, particles (exhaust, wheel dust/spray, rain), wetness and the
+# motion blur, particles (wheel dust/spray, rain), wetness and the
 # time-of-day sun/sky/HDRI update. Purely visual; the train and gameplay are
 # not changed.
 func _attach_look(w: Node3D) -> void:
