@@ -426,6 +426,11 @@ void fill_scenery_output(const ow::SceneryScene &ss, Output &out) {
     add("bridges_placed", k.bridges_placed);
     add("bridge_piers", k.bridge_piers);
     add("bridge_abutments", k.bridge_abutments);
+    add("bridge_wide", k.bridge_wide);
+    add("bridge_tracks_max", k.bridge_tracks_max);
+    add("road_bridges", k.road_bridges);
+    add("road_bridge_piers", k.road_bridge_piers);
+    add("road_bridge_abutments", k.road_bridge_abutments);
     add("tunnels_placed", k.tunnels_placed);
     add("tunnel_portals", k.tunnel_portals);
     add("lamps_osm", k.lamps_osm);

@@ -360,6 +360,7 @@ std::vector<RailSpan> find_rail_spans(const SceneryData& data, const Projection&
   if (!line.valid()) return out;
   struct Cand {
     int kind = 0;  // 0 bridge, 1 tunnel
+    int layer = 0;
     std::vector<V2> pts;
     std::string name;
   };
@@ -372,6 +373,7 @@ std::vector<RailSpan> find_rail_spans(const SceneryData& data, const Projection&
     if (!gauge.empty() && gauge != "1435" && gauge != "1.435" && gauge != "4 ft 8.5 in") continue;
     Cand c;
     c.kind = lf.tunnel ? 1 : 0;
+    c.layer = lf.layer;
     c.name = lf.tags.get("name");
     for (const LatLon& ll : lf.points) {
       LocalPoint lp = proj.to_local(ll);
@@ -419,6 +421,27 @@ std::vector<RailSpan> find_rail_spans(const SceneryData& data, const Projection&
     const double s0 = ss[a], s1 = ss[b];
     if (cd.kind == 0) {
       if (s1 - s0 < 8.0) continue;
+      // Which side is really above at a road crossing on this bridge? If the
+      // road way is tagged above the rail (higher layer, or road bridge over a
+      // lower rail layer), the road spans the railway: no rail deck here.
+      bool road_over = false;
+      for (const LineFeature& r : data.roads) {
+        if (r.points.size() < 2) continue;
+        if (!(r.bridge || r.layer != 0)) continue;
+        double lo = 1e30, hi = -1e30;
+        for (const LatLon& ll : r.points) {
+          DrivenLine::Hit h = line.project(proj.to_local(ll));
+          if (h.s < s0 - 25.0 || h.s > s1 + 25.0 || h.dist > 40.0) continue;
+          lo = std::min(lo, h.offset);
+          hi = std::max(hi, h.offset);
+        }
+        if (lo > -1.5 || hi < 1.5) continue;  // does not cross the line here
+        if (decide_crossing_above(true, cd.layer, false, r.bridge, r.layer, r.tunnel || r.covered, r.sub) == 2) {
+          road_over = true;
+          break;
+        }
+      }
+      if (road_over) continue;
       std::vector<double> hts;
       hts.reserve(b - a + 1);
       for (int k = a; k <= b; ++k) {
@@ -586,8 +609,20 @@ SceneryScene build_scenery(const SceneryData& data, const Projection& proj, cons
   {
     std::vector<V2> dl;
     dl.reserve(line.points().size());
-    for (const LocalPoint& lp : line.points()) dl.push_back({lp.x, lp.north});
+    double run = 0.0;
+    for (size_t k = 0; k < line.points().size(); ++k) {
+      const LocalPoint& lp = line.points()[k];
+      if (k > 0) run += len(V2{lp.x, lp.north} - dl.back());
+      dl.push_back({lp.x, lp.north});
+    }
     add_track(dl);
+    std::vector<double> dys(dl.size(), 0.0);
+    run = 0.0;
+    for (size_t k = 0; k < dl.size(); ++k) {
+      if (k > 0) run += len(dl[k] - dl[k - 1]);
+      dys[k] = line.rail_top_at_s(std::min(run, line.length()));
+    }
+    c.track_y.push_back(std::move(dys));
   }
   for (size_t ei = 0; ei < extra_rails.size(); ++ei) {
     const ExtraRail& er = extra_rails[ei];
@@ -603,6 +638,66 @@ SceneryScene build_scenery(const SceneryData& data, const Projection& proj, cons
       pts.push_back({lp.x, lp.north});
     }
     add_track(pts);
+    std::vector<double> dys(pts.size(), 0.0);
+    if (er.rail_y.size() == pts.size()) {
+      dys = er.rail_y;
+    } else {
+      for (size_t k = 0; k < pts.size(); ++k) {
+        DrivenLine::Hit h = line.project(LocalPoint{pts[k].x, pts[k].y});
+        dys[k] = line.rail_top_at_s(clampd(h.s, 0.0, line.length()));
+      }
+    }
+    c.track_y.push_back(std::move(dys));
+  }
+  // Bridge deck width follows the tracks that cross on the same structure: a
+  // parallel track at the bridge rail height sits on the same deck, so the
+  // deck, parapets, abutments and piers widen to cover it.
+  for (RailSpan& sp : c.bridges) {
+    double max_off = 0.0;
+    std::vector<double> offsets;
+    for (size_t ti = 0; ti < c.tracks.size(); ++ti) {
+      const std::vector<V2>& tr = c.tracks[ti];
+      if (tr.size() < 2) continue;
+      const std::vector<double>& ty = ti < c.track_y.size() ? c.track_y[ti] : std::vector<double>();
+      bool on = false;
+      double off_here = 0.0, off_signed = 0.0;
+      for (size_t k = 0; k + 1 < tr.size(); ++k) {
+        double L = len(tr[k + 1] - tr[k]);
+        int ns = std::max(1, (int)std::ceil(L / 2.0));
+        for (int q = 0; q <= ns; ++q) {
+          V2 p = tr[k] + (tr[k + 1] - tr[k]) * ((double)q / ns);
+          double y = 0.0;
+          if (ty.size() == tr.size())
+            y = ty[k] + (ty[k + 1] - ty[k]) * ((double)q / ns);
+          else
+            y = line.rail_top_at_s(clampd(line.project(LocalPoint{p.x, p.y}).s, 0.0, line.length()));
+          DrivenLine::Hit h = line.project(LocalPoint{p.x, p.y});
+          if (h.s < sp.s0 - 1.0 || h.s > sp.s1 + 1.0) continue;
+          if (std::fabs(h.offset) > 12.0) continue;
+          if (std::fabs(y - line.rail_top_at_s(clampd(h.s, 0.0, line.length()))) > 1.2) continue;
+          // Only a track that is itself carried above the ground shares the
+          // bridge; a ground-level line beside the bridge does not.
+          if (y - c.natural(p) < 2.0) continue;
+          on = true;
+          if (std::fabs(h.offset) > off_here) { off_here = std::fabs(h.offset); off_signed = h.offset; }
+        }
+      }
+      if (on) {
+        offsets.push_back(off_signed);
+        max_off = std::max(max_off, off_here);
+      }
+    }
+    // Several corridor tracks can run on the same pair of rails (route + OSM
+    // way + NWR links): count each distinct lateral position once.
+    std::sort(offsets.begin(), offsets.end());
+    int tracks_on = 0;
+    double last_off = -1e9;
+    for (double o : offsets) {
+      if (o - last_off > 0.7) { ++tracks_on; last_off = o; }
+    }
+    sp.tracks = std::max(1, tracks_on);
+    sp.half_w = std::max(scenery_const::kDeckHalfW, max_off + scenery_const::kDeckHalfW);
+    if (sp.half_w > 18.0) sp.half_w = 18.0;
   }
   const bool tm_on = std::getenv("OW_TIMING") != nullptr;
   auto nowms = []() {

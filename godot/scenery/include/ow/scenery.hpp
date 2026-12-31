@@ -35,6 +35,8 @@ struct RailSpan {
   int kind = 0;  // 0 = bridge, 1 = tunnel
   double s0 = 0.0, s1 = 0.0;
   std::string name;
+  int tracks = 1;      // tracks carried by the bridge (measured from the corridor tracks)
+  double half_w = 0.0; // deck half width in metres (0 = the single-track default)
 };
 
 // ----------------------------------------------------------------- raw layers
@@ -164,6 +166,8 @@ struct SceneryCounts {
   int water_areas_osm = 0, water_areas_placed = 0, water_lines_osm = 0, water_lines_placed = 0;
   int roads_osm = 0, roads_placed = 0, roads_skipped_structure = 0, roads_clipped_track = 0;
   int bridges_placed = 0, bridge_piers = 0, bridge_abutments = 0, tunnels_placed = 0, tunnel_portals = 0;
+  int bridge_wide = 0, bridge_tracks_max = 0;
+  int road_bridges = 0, road_bridge_piers = 0, road_bridge_abutments = 0;
   int lamps_osm = 0, lamps_placed = 0;
   int traffic_signals_osm = 0, traffic_signals_placed = 0;
   int furniture_osm = 0, furniture_placed = 0;

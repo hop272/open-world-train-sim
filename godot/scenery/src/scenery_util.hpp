@@ -202,6 +202,28 @@ class PolyGrid {
 double road_width_m_for(const Tags& tags, const std::string& highway, int* surface_kind = nullptr,
                         bool* is_path = nullptr);
 
+// Which of two crossing ways is above the other, from the map data:
+// bridge / tunnel / covered tags first, then layer tags, then the road class
+// when both are tagged bridge at the same level. 1 = rail over road,
+// 2 = road over rail, 0 = at grade. Used for rail bridges and road bridges so
+// both agree on every crossing.
+inline bool major_road_class(const std::string& highway) {
+  return highway == "motorway" || highway == "trunk" || highway == "primary" || highway == "secondary" ||
+         highway == "tertiary" || highway == "motorway_link" || highway == "trunk_link" ||
+         highway == "primary_link" || highway == "secondary_link" || highway == "tertiary_link";
+}
+inline int decide_crossing_above(bool rail_bridge, int rail_layer, bool rail_tunnel, bool road_bridge,
+                                 int road_layer, bool road_tunnel, const std::string& highway) {
+  const double zr = (double)rail_layer + (rail_bridge ? 0.5 : 0.0) - (rail_tunnel ? 0.5 : 0.0);
+  const double zd = (double)road_layer + (road_bridge ? 0.5 : 0.0) - (road_tunnel ? 0.5 : 0.0);
+  if (zr > zd + 1e-6) return 1;
+  if (zd > zr + 1e-6) return 2;
+  if (rail_bridge && !road_bridge) return 1;
+  if (road_bridge && !rail_bridge) return 2;
+  if (rail_bridge && road_bridge) return major_road_class(highway) ? 2 : 1;
+  return 0;
+}
+
 // ------------------------------------------------------------------ context
 
 struct Ctx {
@@ -213,8 +235,10 @@ struct Ctx {
   std::vector<RailSpan> spans, bridges, tunnels;
   SceneryScene* sc = nullptr;
 
-  // Local-plane geometry of every track in the corridor (driven line + extra rails).
+  // Local-plane geometry of every track in the corridor (driven line + extra rails),
+  // with the rail-top height of each point in track_y (same order).
   std::vector<std::vector<V2>> tracks;
+  std::vector<std::vector<double>> track_y;
   SegGrid track_grid;          // hw = 0, all tracks
   SegGrid road_grid;           // road carriageways (hw = half width)
   SegGrid water_line_grid;     // river / canal ribbons (hw = half width)
@@ -252,6 +276,9 @@ struct Ctx {
   const RailSpan* bridge_at(double s) const;
   const RailSpan* tunnel_at(double s) const;
   double track_dist(V2 p) const { return track_grid.nearest(p); }
+  double span_half(const RailSpan& sp) const {
+    return sp.half_w > 0.0 ? sp.half_w : scenery_const::kDeckHalfW;
+  }
   // True when p is on (or within 0.8 m of) a station platform top.
   bool on_platform(V2 p) const {
     for (const SceneryPlatform& q : opt->platforms) {
