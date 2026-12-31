@@ -112,6 +112,9 @@ struct Output {
     MeshData s_building, s_signal, s_tree, s_bush, s_barrier, s_water, s_road, s_structure, s_tunnel;
     std::vector<TreeInstance> trees;    // placed trees (instanced by the Godot extension)
     double tree_tris = 0.0;             // full-detail triangle budget of the placed trees
+    std::vector<TreeInstance> bushes;   // placed bushes (instanced; proto 0 shrub, 1 gorse, 2 bramble)
+    std::vector<TreeInstance> grass;    // placed grass tufts (instanced; proto 0 tuft, 1 clump)
+    double bush_tris = 0.0, grass_tris = 0.0;  // full-detail triangle budgets
     std::vector<std::pair<std::string, int>> scenery_stats;
     std::vector<std::array<double, 3>> signal_marks, building_marks;  // world (x, y, z)
     std::vector<std::array<double, 3>> lamp_marks;                     // platform lamp heads (x, y, z)

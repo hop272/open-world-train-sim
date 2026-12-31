@@ -71,6 +71,8 @@ static func build() -> Dictionary:
 	var bark_tex := _bark_tex()
 	var leaf_b := _leaf_tex()
 	var leaf_c := _needle_tex()
+	var bush_tex := _bush_tex()
+	var grass_tex := _grass_tex()
 
 	var bark_mat := ShaderMaterial.new()
 	bark_mat.shader = sh
@@ -92,6 +94,32 @@ static func build() -> Dictionary:
 	leaf_mat_c.set_shader_parameter("bark_tex", bark_tex)
 	leaf_mat_c.set_shader_parameter("jitter", Vector3(0.030, 0.040, 0.030))
 
+	# Bushes and grass use the same tree shader and prototype layout (bark +
+	# alpha-tested leaf cards, LOD levels in UV2.x, per-instance tint and seed),
+	# with shorter LOD and fade distances for their smaller size. Wind stays off
+	# for all of them (see OPEN_WORLD.md), so they share the same wind handling.
+	var bush_mat := ShaderMaterial.new()
+	bush_mat.shader = sh
+	bush_mat.set_shader_parameter("leaf_mode", 1.0)
+	bush_mat.set_shader_parameter("leaf_tex", bush_tex)
+	bush_mat.set_shader_parameter("bark_tex", bark_tex)
+	bush_mat.set_shader_parameter("jitter", Vector3(0.030, 0.024, 0.030))
+	bush_mat.set_shader_parameter("lod1_dist", 42.0)
+	bush_mat.set_shader_parameter("lod2_dist", 115.0)
+	bush_mat.set_shader_parameter("fade_start", 240.0)
+	bush_mat.set_shader_parameter("fade_end", 320.0)
+
+	var grass_mat := ShaderMaterial.new()
+	grass_mat.shader = sh
+	grass_mat.set_shader_parameter("leaf_mode", 1.0)
+	grass_mat.set_shader_parameter("leaf_tex", grass_tex)
+	grass_mat.set_shader_parameter("bark_tex", bark_tex)
+	grass_mat.set_shader_parameter("jitter", Vector3.ZERO)
+	grass_mat.set_shader_parameter("lod1_dist", 100000.0)
+	grass_mat.set_shader_parameter("lod2_dist", 200000.0)
+	grass_mat.set_shader_parameter("fade_start", 45.0)
+	grass_mat.set_shader_parameter("fade_end", 66.0)
+
 	var bb: Geo = Geo.new()
 	var bl: Geo = Geo.new()
 	_make_broadleaf(bb, bl)
@@ -101,12 +129,32 @@ static func build() -> Dictionary:
 
 	var broad := _mesh(bb, bl, bark_mat, leaf_mat_b)
 	var conifer := _mesh(cb, cl, bark_mat, leaf_mat_c)
-	var report := "[tree] prototypes: broadleaf tris=%d verts=%d (bark %d + leaves %d), conifer tris=%d verts=%d (bark %d + leaves %d); textures leaf 256x256 RGBA x2 + bark 128x128 RGB, %d bytes; tree LOD distances 70/240 m, fade 650..820 m" % [
+
+	var bushes: Array = []
+	var bush_tris: Array = []
+	for kind in range(3):
+		var bk: Geo = Geo.new()
+		var lf: Geo = Geo.new()
+		_make_bush(bk, lf, kind)
+		bushes.append(_mesh(bk, lf, bark_mat, bush_mat))
+		bush_tris.append(bk.idx.size() / 3 + lf.idx.size() / 3)
+	var grass: Array = []
+	var grass_tris: Array = []
+	for kind in range(2):
+		var gf: Geo = Geo.new()
+		_make_grass(gf, kind)
+		grass.append(_single_mesh(gf, grass_mat))
+		grass_tris.append(gf.idx.size() / 3)
+
+	var report := "[tree] prototypes: broadleaf tris=%d verts=%d (bark %d + leaves %d), conifer tris=%d verts=%d (bark %d + leaves %d); bushes shrub/gorse/bramble tris=%s, grass tuft/clump tris=%s; textures leaf 256x256 RGBA x4 + bark 128x128 RGB, %d bytes; tree LOD 70/240 m fade 650..820 m, bush LOD 42/115 m fade 240..320 m, grass fade 42..62 m" % [
 		(bb.idx.size() + bl.idx.size()) / 3, bb.v.size() + bl.v.size(), bb.idx.size() / 3, bl.idx.size() / 3,
 		(cb.idx.size() + cl.idx.size()) / 3, cb.v.size() + cl.v.size(), cb.idx.size() / 3, cl.idx.size() / 3,
-		256 * 256 * 4 * 2 + 128 * 128 * 3]
-	_cache = {"broadleaf": broad, "conifer": conifer, "mats": [leaf_mat_b, leaf_mat_c], "report": report,
-		"tris": [bl.idx.size() / 3 + bb.idx.size() / 3, cl.idx.size() / 3 + cb.idx.size() / 3]}
+		str(bush_tris), str(grass_tris),
+		256 * 256 * 4 * 4 + 128 * 128 * 3]
+	_cache = {"broadleaf": broad, "conifer": conifer, "bushes": bushes, "grass": grass,
+		"mats": [leaf_mat_b, leaf_mat_c, bush_mat, grass_mat], "report": report,
+		"tris": [bl.idx.size() / 3 + bb.idx.size() / 3, cl.idx.size() / 3 + cb.idx.size() / 3], "bush_tris": bush_tris,
+		"grass_tris": grass_tris}
 	print(report)
 	return _cache
 
@@ -592,4 +640,198 @@ static func _bark_tex() -> ImageTexture:
 			v *= 0.88 + 0.24 * (0.5 + 0.5 * sin(TAU * yn + 2.0 * sin(TAU * xn)))
 			v = clampf(v, 0.0, 1.0)
 			img.set_pixel(x, y, Color(v, v * 0.97, v * 0.92))
+	return _tex(img)
+
+# --------------------------------------------------------------- bushes -----
+# Bush prototypes use the same layout as the trees: two surfaces (bark and
+# leaf cards) and three LOD levels in one vertex buffer, drawn by MultiMesh
+# with tree.gdshader. Local units: y = 1 is the full bush height, x/z = +-0.5
+# is the full bush width. kind: 0 leafy shrub, 1 gorse, 2 bramble clump.
+static func _make_bush(bark: Geo, leaf: Geo, kind: int) -> void:
+	var st := [9103 + kind * 1361]
+	var cid := 0
+	var stems := 4 if kind != 1 else 5
+	var spread := 0.20 if kind == 0 else (0.14 if kind == 1 else 0.34)
+	var stem_h := 0.80 if kind == 0 else (0.90 if kind == 1 else 0.58)
+	var r0 := 0.030 if kind == 0 else (0.024 if kind == 1 else 0.022)
+	var cx := Vector3(0.0, 0.46 if kind == 0 else (0.48 if kind == 1 else 0.34), 0.0)
+	var rad := Vector3(0.44, 0.38, 0.44) if kind == 0 else (Vector3(0.34, 0.44, 0.34) if kind == 1 else Vector3(0.52, 0.28, 0.52))
+	var hw0 := 0.20 if kind == 0 else (0.13 if kind == 1 else 0.21)
+	var hh0 := 0.17 if kind == 0 else (0.23 if kind == 1 else 0.15)
+	var n0 := 28 if kind == 0 else (34 if kind == 1 else 26)
+	var n1 := 12 if kind == 0 else (13 if kind == 1 else 10)
+	var n2 := 5 if kind == 0 else (5 if kind == 1 else 4)
+	# ---- LOD0: woody stems, twigs and many leaf cards on a lumpy shell.
+	for lod in [0.0, 1.0, 2.0]:
+		var l: float = lod
+		var ns := stems if l < 0.5 else (2 if l < 1.5 else 1)
+		for s in range(ns):
+			var a := TAU * float(s) / float(maxi(ns, 1)) + 0.6 + 0.4 * (_rnd(st) - 0.5)
+			var out := spread * (0.75 + 0.5 * _rnd(st))
+			var top_y := stem_h * (0.62 + 0.32 * _rnd(st))
+			var p0 := Vector3(cos(a) * 0.05, -0.05, sin(a) * 0.05)
+			var p1 := Vector3(cos(a) * out * 0.45, top_y * 0.45, sin(a) * out * 0.45)
+			var p2 := Vector3(cos(a + 0.12) * out, top_y, sin(a + 0.12) * out)
+			var sides := 4 if l < 0.5 else (3 if l < 1.5 else 2)
+			_tube(bark, [p0, p1, p2] if l < 1.5 else [p0, p2], [r0, r0 * 0.55, r0 * 0.22] if l < 1.5 else [r0 * 0.7, r0 * 0.25],
+				sides, l, 0.52, 0.92, BARK_BROAD, _rnd(st))
+			if l < 0.5:
+				for k in range(2):
+					var ta := a + (0.5 - _rnd(st)) * 1.3
+					var tp := p2 + Vector3(cos(ta) * out * (0.5 + 0.4 * _rnd(st)), (0.25 + 0.4 * _rnd(st)) * stem_h * 0.4, sin(ta) * out * (0.5 + 0.4 * _rnd(st)))
+					tp.y = clampf(tp.y, 0.2, 0.95)
+					_tube(bark, [p1.lerp(p2, 0.55), p2, tp], [r0 * 0.36, r0 * 0.22, r0 * 0.08], 3, l, 0.82, 0.98, BARK_BROAD, _rnd(st))
+		var nc: int = n0 if l < 0.5 else (n1 if l < 1.5 else n2)
+		var hs: float = 1.0 if l < 0.5 else (1.45 if l < 1.5 else 2.05)
+		for i in range(nc):
+			var t := (float(i) + 0.5) / float(nc)
+			var yy := 1.0 - 2.0 * t
+			var rr := sqrt(maxf(0.0, 1.0 - yy * yy))
+			var ph := float(i) * 2.39996323 + 0.4 + float(kind) * 0.8
+			var dir := Vector3(cos(ph) * rr, yy, sin(ph) * rr)
+			if dir.y < -0.30:
+				dir.y = -0.30 + (dir.y + 0.30) * 0.3
+				dir = dir.normalized()
+			var kk := 0.82 + 0.28 * _rnd(st)
+			var pos := cx + Vector3(dir.x * rad.x, dir.y * rad.y, dir.z * rad.z) * kk
+			var sz := hs * (0.78 + 0.42 * _rnd(st))
+			var nn := (dir + Vector3(_rnd(st) - 0.5, _rnd(st) - 0.5, _rnd(st) - 0.5) * 1.0).normalized()
+			var soft := (dir + Vector3(0.0, 0.35, 0.0)).normalized()
+			var shade := 0.64 + 0.36 * clampf(dir.y * 0.5 + 0.5, 0.0, 1.0) + 0.10 * _rnd(st)
+			# Gorse cards stand upright (spiky sprays); shrub and bramble cards
+			# turn about their own normal for a rounded leafy shell.
+			var roll := 0.0 if kind == 1 else _rnd(st) * TAU
+			_card(leaf, pos, nn, hw0 * sz, hh0 * sz, roll, soft, shade, l, cid, _rnd(st) > 0.5)
+			cid += 1
+		# A few dark inner cards fill the middle so the bush is not see-through.
+		if l < 0.5:
+			for i in range(6):
+				var t2 := (float(i) + 0.5) / 6.0
+				var yy2 := 1.0 - 2.0 * t2
+				var rr2 := sqrt(maxf(0.0, 1.0 - yy2 * yy2))
+				var ph2 := float(i) * 2.39996323 + 1.3
+				var dir2 := Vector3(cos(ph2) * rr2, yy2 * 0.6, sin(ph2) * rr2).normalized()
+				var pos2 := cx + Vector3(dir2.x * rad.x, dir2.y * rad.y, dir2.z * rad.z) * (0.30 + 0.25 * _rnd(st))
+				var sz2 := 0.90 + 0.30 * _rnd(st)
+				_card(leaf, pos2, dir2, hw0 * sz2, hh0 * sz2, _rnd(st) * TAU, dir2, 0.42 + 0.16 * _rnd(st), l, cid, _rnd(st) > 0.5)
+				cid += 1
+
+
+# ---------------------------------------------------------------- grass -----
+# One grass blade quad, rooted at base_pt and leaning out by `lean` along its
+# yaw direction. The texture is full-card: blades grow up from the bottom edge.
+static func _blade(g: Geo, base_pt: Vector3, yaw: float, lean: float, half_w: float, h: float, shade: float, card_id: int) -> void:
+	var dir := Vector3(sin(yaw), 0.0, cos(yaw))
+	var side := Vector3(cos(yaw), 0.0, -sin(yaw))
+	var top := base_pt + Vector3(0.0, h, 0.0) + dir * lean
+	var sn := Vector3(dir.x * 0.30, 1.0, dir.z * 0.30).normalized()
+	var c := Color(shade, shade, shade, 1.0)
+	var cid := float(card_id + 1) / 255.0
+	var i0 := g.vert(base_pt - side * half_w, sn, c, Vector2(0.0, 1.0), 0.0, cid)
+	var i1 := g.vert(base_pt + side * half_w, sn, c, Vector2(1.0, 1.0), 0.0, cid)
+	var i2 := g.vert(top + side * half_w, sn, c, Vector2(1.0, 0.0), 0.0, cid)
+	var i3 := g.vert(top - side * half_w, sn, c, Vector2(0.0, 0.0), 0.0, cid)
+	g.tri(i0, i1, i2)
+	g.tri(i0, i2, i3)
+
+
+# Grass prototypes: 0 = small tuft (5 crossed blade cards), 1 = clump (3 tufts
+# around a point, 10 cards). One LOD only; the shader fades them into the
+# ground between 42 and 62 m, well before a second LOD would be visible.
+static func _make_grass(leaf: Geo, kind: int) -> void:
+	var st := [3301 + kind * 911]
+	var cid := 0
+	if kind == 0:
+		var n := 5
+		for i in range(n):
+			var yaw := TAU * float(i) / float(n) + 0.35 + 0.3 * (_rnd(st) - 0.5)
+			var h := 0.78 + 0.22 * _rnd(st)
+			var lean := 0.10 + 0.22 * _rnd(st)
+			var base_pt := Vector3((_rnd(st) - 0.5) * 0.08, 0.0, (_rnd(st) - 0.5) * 0.08)
+			_blade(leaf, base_pt, yaw, lean, 0.34 + 0.14 * _rnd(st), h, 0.78 + 0.26 * _rnd(st), cid)
+			cid += 1
+	else:
+		for t in range(3):
+			var ang := TAU * float(t) / 3.0 + 0.5 + 0.4 * (_rnd(st) - 0.5)
+			var centre := Vector3(cos(ang) * 0.20, 0.0, sin(ang) * 0.20) * (0.7 + 0.5 * _rnd(st))
+			var nb := 3 if t == 0 else 4
+			for i in range(nb):
+				var yaw := TAU * float(i) / float(nb) + float(t) * 0.9 + 0.3 * (_rnd(st) - 0.5)
+				var h := 0.62 + 0.34 * _rnd(st)
+				var lean := 0.12 + 0.24 * _rnd(st)
+				var base_pt := centre + Vector3((_rnd(st) - 0.5) * 0.07, 0.0, (_rnd(st) - 0.5) * 0.07)
+				_blade(leaf, base_pt, yaw, lean, 0.26 + 0.12 * _rnd(st), h, 0.74 + 0.28 * _rnd(st), cid)
+				cid += 1
+
+
+static func _single_mesh(leaf: Geo, mat: ShaderMaterial) -> ArrayMesh:
+	var m := ArrayMesh.new()
+	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, leaf.arrays())
+	m.surface_set_material(0, mat)
+	return m
+
+
+# Dense small-leaved bush sprig: twigs with many short oval leaves, used by all
+# three bush prototypes. Transparent pixels carry dark leaf green so mips give
+# no halo (same rule as the tree leaf texture).
+static func _bush_tex() -> ImageTexture:
+	var S := 256
+	var img := Image.create(S, S, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0.20, 0.33, 0.12, 0.0))
+	var st := [6151]
+	var brown := Color(0.28, 0.22, 0.13, 1.0)
+	var twigs := [
+		[0.50, 0.99, 0.50, 0.14],
+		[0.50, 0.80, 0.16, 0.62], [0.50, 0.74, 0.84, 0.58],
+		[0.50, 0.58, 0.18, 0.40], [0.50, 0.52, 0.82, 0.34],
+		[0.50, 0.36, 0.28, 0.18], [0.50, 0.32, 0.74, 0.16],
+	]
+	for tw in twigs:
+		_paint_twig(img, tw[0] * S, tw[1] * S, tw[2] * S, tw[3] * S, 1.3, brown)
+	for ti in range(twigs.size()):
+		var tw = twigs[ti]
+		var ax: float = tw[0] * S
+		var ay: float = tw[1] * S
+		var bx: float = tw[2] * S
+		var by: float = tw[3] * S
+		var base_ang := atan2(by - ay, bx - ax)
+		var count := 12 if ti == 0 else 7
+		for i in range(count + 1):
+			var t := 0.06 + 0.94 * float(i) / float(count)
+			var px := lerpf(ax, bx, t)
+			var py := lerpf(ay, by, t)
+			var side := 1.0 if (i % 2) == 0 else -1.0
+			var ang := base_ang + side * (0.85 + 0.60 * _rnd(st)) if i < count else base_ang + (_rnd(st) - 0.5) * 0.4
+			var length := (17.0 + 10.0 * _rnd(st)) * (0.82 + 0.25 * t)
+			var bright := 0.78 + 0.44 * _rnd(st)
+			var col_a := Color(0.16 * bright, 0.33 * bright, 0.10 * bright)
+			var col_b := Color(0.43 * bright, 0.63 * bright, 0.21 * bright)
+			_paint_leaf(img, px, py, ang, length, length * 0.30, col_a, col_b)
+	# Extra loose leaves fill gaps between the sprigs so cards read as a bush.
+	for i in range(70):
+		var px2 := S * (0.08 + 0.84 * _rnd(st))
+		var py2 := S * (0.06 + 0.84 * _rnd(st))
+		var ang2 := _rnd(st) * TAU
+		var length2 := 13.0 + 9.0 * _rnd(st)
+		var bright2 := 0.74 + 0.42 * _rnd(st)
+		_paint_leaf(img, px2, py2, ang2, length2, length2 * 0.30,
+			Color(0.16 * bright2, 0.33 * bright2, 0.10 * bright2), Color(0.42 * bright2, 0.62 * bright2, 0.20 * bright2))
+	return _tex(img)
+
+
+# Grass tuft card: many narrow blades rising from the bottom edge and fanning
+# out, dark green at the root and pale yellow-green at the tips.
+static func _grass_tex() -> ImageTexture:
+	var S := 256
+	var img := Image.create(S, S, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0.23, 0.36, 0.13, 0.0))
+	var st := [31771]
+	for i in range(64):
+		var bx := S * (0.12 + 0.76 * _rnd(st))
+		var length := S * (0.50 + 0.46 * _rnd(st))
+		var ang := -PI * 0.5 + (bx / S - 0.5) * 1.55 + (_rnd(st) - 0.5) * 0.30
+		var bright := 0.72 + 0.52 * _rnd(st)
+		var col_a := Color(0.14 * bright, 0.25 * bright, 0.08 * bright)
+		var col_b := Color(0.45 * bright, 0.61 * bright, 0.24 * bright)
+		_paint_leaf(img, bx, S * 0.99, ang, length, 3.2 + 2.6 * _rnd(st), col_a, col_b)
 	return _tex(img)

@@ -124,6 +124,9 @@ struct TileGeom {
     owx::MeshData s_building, s_signal, s_tree, s_bush, s_barrier, s_water, s_road, s_structure, s_tunnel;
     std::vector<owx::TreeInstance> s_trees;  // instanced trees of this tile (not baked)
     double tree_tris = 0.0;                  // full-detail triangle budget of s_trees
+    std::vector<owx::TreeInstance> s_bushes;  // instanced bushes of this tile
+    std::vector<owx::TreeInstance> s_grass;   // instanced grass tufts of this tile
+    double bush_tris = 0.0, grass_tris = 0.0; // full-detail triangle budgets
     std::vector<std::pair<std::string, int>> scenery_stats;  // this tile's scenery counts
     std::vector<std::array<double, 3>> s_signal_marks, s_building_marks;
     double scenery_tris = 0.0;
@@ -155,6 +158,7 @@ public:
     // are kept for stats and scenery_info().
     owx::MeshData s_building, s_signal, s_tree, s_bush, s_barrier, s_water, s_road, s_structure, s_tunnel;
     std::array<int, 9> s_mesh_tris{};  // whole-corridor triangle counts of the 9 scenery meshes
+    double grass_tris = 0.0;           // instanced grass triangle budget (trees, bushes in s_mesh_tris)
     std::vector<std::pair<std::string, int>> scenery_stats;  // counts per source dataset
     std::vector<std::array<double, 3>> s_signal_marks, s_building_marks, s_lamp_marks;  // world (x, y, z)
     std::vector<owx::RailSpanInfo> spans;                    // rail bridges and tunnels on the route

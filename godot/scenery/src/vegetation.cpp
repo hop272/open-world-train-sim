@@ -63,41 +63,15 @@ SpeciesInfo species_info(Sp s) {
   return i;
 }
 
-// Triangle with its own face normal.
-void tri_auto(Mesh& m, Vec3 a, Vec3 b, Vec3 c, Col col) {
-  Vec3 u{b.x - a.x, b.y - a.y, b.z - a.z}, v{c.x - a.x, c.y - a.y, c.z - a.z};
-  Vec3 n{u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, u.x * v.y - u.y * v.x};
-  double l = std::sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
-  if (l < 1e-12) { n = {0, 1, 0}; l = 1; }
-  n = {n.x / l, n.y / l, n.z / l};
-  std::uint32_t ia = m.add_vertex(a, n, col.r, col.g, col.b);
-  std::uint32_t ib = m.add_vertex(b, n, col.r, col.g, col.b);
-  std::uint32_t ic = m.add_vertex(c, n, col.r, col.g, col.b);
-  m.add_tri(ia, ib, ic);
-}
-
-// Low-poly foliage clump: hexagonal bipyramid with a rounded top and bottom.
-void add_blob(Mesh& m, V2 p, double cy, double r, double up_k, double down_k, Col col, double ang, int sides = 6) {
-  Vec3 top = W(p, cy + r * up_k), bot = W(p, cy - r * down_k);
-  Vec3 ring[8];
-  for (int k = 0; k < sides; ++k) {
-    double a = ang + k * 2.0 * 3.14159265358979 / sides;
-    ring[k] = W(p + V2{std::cos(a), std::sin(a)} * r, cy);
-  }
-  for (int k = 0; k < sides; ++k) {
-    Vec3 a = ring[k], b = ring[(k + 1) % sides];
-    Col c = col;
-    tri_auto(m, a, b, top, mul(c, 1.08));
-    tri_auto(m, b, a, bot, mul(c, 0.78));
-  }
-}
-
-// Full-detail (LOD0) triangles of one tree of each prototype: [0] broadleaf,
-// [1] conifer. The prototype meshes are built in godot/core/tree_mesh.gd; keep
+// Full-detail (LOD0) triangles of one prototype: trees [0] broadleaf,
+// [1] conifer; bushes [0] shrub, [1] gorse, [2] bramble; grass [0] tuft,
+// [1] clump. The prototype meshes are built in godot/core/tree_mesh.gd; keep
 // these numbers in step with the counts that script prints at startup. They are
-// only used for triangle statistics, because the trees are drawn by instancing
-// and no tree geometry is baked into the tile mesh.
+// only used for triangle statistics, because the plants are drawn by instancing
+// and no plant geometry is baked into the tile mesh.
 const double kTreeTris[2] = {440.0, 210.0};
+const double kBushTris[3] = {290.0, 344.0, 280.0};
+const double kGrassTris[2] = {10.0, 22.0};
 
 // Add one placed tree. The look (trunk, branches, leaf cards, LODs) comes from
 // the shared prototype mesh; this only records where it stands, its size, turn,
@@ -131,14 +105,67 @@ void add_tree(Ctx& c, V2 p, double gy, double H, double W, Sp sp, std::uint32_t 
   c.sc->tree_tris += kTreeTris[t.proto];
 }
 
-void add_bush(Mesh& m, V2 p, double gy, double size, std::uint32_t seed) {
-  Col leaf = mul(Col{0.38f, 0.53f, 0.27f}, 0.86 + 0.28 * hash01(seed, 3, 13));
-  double ang = hash01(seed, 4, 13) * 6.2831853;
-  add_blob(m, p, gy + 0.42 * size, 0.52 * size, 0.62, 0.95, leaf, ang);
-  if (size > 1.5) {
-    V2 d{std::cos(ang + 1.0), std::sin(ang + 1.0)};
-    add_blob(m, p + d * (0.26 * size), gy + 0.36 * size, 0.38 * size, 0.6, 0.9, mul(leaf, 0.9), ang + 0.8);
+// One placed bush or shrub, drawn by instancing the shared bush prototypes
+// (0 leafy shrub, 1 gorse, 2 bramble clump) with the tree shader, so lighting,
+// colour tint and alpha cut are the same as the trees. `size` is the old bush
+// diameter in metres; the prototype carries the woody stems, twigs and leaf
+// cards. proto < 0 picks the kind from the seed.
+void add_bush_inst(Ctx& c, V2 p, double gy, double size, std::uint32_t seed, int proto = -1) {
+  static const Col breed[3] = {{0.42f, 0.56f, 0.29f}, {0.52f, 0.58f, 0.27f}, {0.33f, 0.48f, 0.25f}};
+  if (proto < 0) {
+    double r = hash01(seed, 5, 17);
+    proto = r < 0.56 ? 0 : (r < 0.78 ? 1 : 2);
   }
+  if (proto < 0 || proto > 2) proto = 0;
+  Col leaf = breed[proto];
+  double v = 0.84 + 0.32 * hash01(seed, 2, 19);
+  leaf.r = (float)((double)leaf.r * v * (0.84 + 0.32 * hash01(seed, 6, 19)));
+  leaf.g = (float)((double)leaf.g * v * (0.86 + 0.26 * hash01(seed, 7, 19)));
+  leaf.b = (float)((double)leaf.b * v * (0.78 + 0.30 * hash01(seed, 8, 19)));
+  Col ref = breed[proto];
+  TreeInstance t;
+  double H = size * (proto == 0 ? 0.88 : (proto == 1 ? 0.82 : 0.68));
+  double W = size * (proto == 0 ? 1.15 : (proto == 1 ? 1.05 : 1.45));
+  t.x = (float)p.x;
+  t.y = (float)(gy - 0.04 * H);
+  t.z = (float)(-p.y);
+  t.yaw = (float)(hash01(seed, 1, 19) * 6.2831853);
+  t.height = (float)H;
+  t.width = (float)W;
+  t.r = (float)clampd(leaf.r / ref.r, 0.55, 1.40);
+  t.g = (float)clampd(leaf.g / ref.g, 0.55, 1.40);
+  t.b = (float)clampd(leaf.b / ref.b, 0.55, 1.40);
+  t.seed = (float)hash01(seed, 9, 11);
+  t.proto = proto;
+  c.sc->bush_instances.push_back(t);
+  c.sc->bush_tris += kBushTris[proto];
+}
+
+// One placed grass tuft or clump, drawn by instancing the shared grass
+// prototypes (0 tuft, 1 clump) with the same shader as the trees. The shader
+// shrinks it into the ground between the material fade distances, so the
+// ground texture takes over with no hard pop.
+void add_grass_inst(Ctx& c, V2 p, double gy, double h, std::uint32_t seed, int proto) {
+  if (proto < 0 || proto > 1) proto = 0;
+  double v = 0.82 + 0.38 * hash01(seed, 2, 23);
+  Col base{0.55f, 0.68f, 0.32f};
+  double rr = (double)base.r * v * (0.82 + 0.34 * hash01(seed, 6, 23));
+  double gg = (double)base.g * v * (0.86 + 0.26 * hash01(seed, 7, 23));
+  double bb = (double)base.b * v * (0.76 + 0.30 * hash01(seed, 8, 23));
+  TreeInstance t;
+  t.x = (float)p.x;
+  t.y = (float)(gy - 0.008 * h);
+  t.z = (float)(-p.y);
+  t.yaw = (float)(hash01(seed, 1, 23) * 6.2831853);
+  t.height = (float)h;
+  t.width = (float)(h * (proto == 1 ? 2.4 + 0.7 * hash01(seed, 4, 23) : 1.8 + 0.6 * hash01(seed, 4, 23)));
+  t.r = (float)clampd(rr / (double)base.r, 0.62, 1.30);
+  t.g = (float)clampd(gg / (double)base.g, 0.62, 1.30);
+  t.b = (float)clampd(bb / (double)base.b, 0.62, 1.30);
+  t.seed = (float)hash01(seed, 9, 11);
+  t.proto = proto;
+  c.sc->grass_instances.push_back(t);
+  c.sc->grass_tris += kGrassTris[proto];
 }
 
 double seg_dist(V2 p, V2 a, V2 b, V2* foot = nullptr) {
@@ -154,13 +181,13 @@ double seg_dist(V2 p, V2 a, V2 b, V2* foot = nullptr) {
 
 void build_vegetation(Ctx& c) {
   SceneryCounts& cnt = c.sc->counts;
-  Mesh& bm = c.sc->bush_mesh;
   const double clearance = c.opt->clearance_half_m;
   const double dens = clampd(c.opt->vegetation_density, 0.2, 1.2);
 
-  // Blocked = building, water, road carriageway + 1 m, or too near a bridge / tunnel.
+  // Blocked = building, station platform, water, road carriageway + 1 m, or too near a bridge / tunnel.
   auto blocked = [&](V2 p, double s, double off, double radius) -> bool {
     if (c.building_grid.inside(p)) return true;
+    if (c.on_platform(p)) return true;
     if (c.water_grid.inside(p)) return true;
     if (c.water_line_grid.nearest(p) < 2.0 + 0.3 * radius) return true;
     if (c.road_grid.nearest(p) < 1.0 + 0.15 * radius) return true;
@@ -235,10 +262,10 @@ void build_vegetation(Ctx& c) {
         double h = hash01((long long)std::floor((a.x + dir.x * pos) * 0.5), (long long)std::floor((a.y + dir.y * pos) * 0.5), seed);
         if (c.in_win(p) && c.reach(p, 0.0, &s, &off) && c.owned(s)) {
           if (hedge) {
-            double size = 1.25 + 0.85 * h;
+            double size = 1.30 + 0.90 * h;
             double radius = 0.5 * size;
             if (!blocked(p, s, off, radius * 0.6) && clear_of_tracks(p, radius * 0.85)) {
-              add_bush(bm, p + V2{-dir.y, dir.x} * ((h - 0.5) * 0.3), c.ground(p), size, seed + (std::uint32_t)(along * 13));
+              add_bush_inst(c, p + V2{-dir.y, dir.x} * ((h - 0.5) * 0.3), c.ground(p), size, seed + (std::uint32_t)(along * 13));
               cnt.bushes_hedge++;
             }
           } else {
@@ -307,10 +334,10 @@ void build_vegetation(Ctx& c) {
           add_tree(c, p, c.ground(p), H, W, sp, (std::uint32_t)(ix * 73856093) ^ (std::uint32_t)(iy * 19349663));
           cnt.trees_placed++;
         } else if (do_bush) {
-          double size = 0.55 + 0.65 * hash01(ix, iy, 209);
+          double size = 0.75 + 0.85 * hash01(ix, iy, 209);
           double radius = 0.5 * size;
           if (blocked(p, s, off, radius) || !clear_of_tracks(p, radius)) continue;
-          add_bush(bm, p, c.ground(p), size, (std::uint32_t)(ix * 83492791) ^ (std::uint32_t)(iy * 297121507));
+          add_bush_inst(c, p, c.ground(p), size, (std::uint32_t)(ix * 83492791) ^ (std::uint32_t)(iy * 297121507));
           cnt.bushes_scrub++;
         }
       }
@@ -366,10 +393,10 @@ void build_vegetation(Ctx& c) {
           cnt.trees_woodland++;
           cnt.trees_placed++;
         } else if (do_bush) {
-          double size = 1.0 + 1.1 * hash01(ix, iy, 309);
+          double size = 1.05 + 1.15 * hash01(ix, iy, 309);
           double radius = 0.5 * size;
           if (blocked(p, s, off, radius) || !clear_of_tracks(p, radius)) continue;
-          add_bush(bm, p, c.ground(p), size, (std::uint32_t)(ix * 83492791) ^ (std::uint32_t)(iy * 297121507) ^ 0x1b873593u);
+          add_bush_inst(c, p, c.ground(p), size, (std::uint32_t)(ix * 83492791) ^ (std::uint32_t)(iy * 297121507) ^ 0x1b873593u);
           cnt.bushes_woodland++;
         }
       }
@@ -421,10 +448,10 @@ void build_vegetation(Ctx& c) {
         double s = 0, off = 0;
         if (!c.reach(p, 0.0, &s, &off)) continue;
         if (!c.owned(s)) continue;
-        double size = 1.1 + 0.9 * hash01((long long)std::floor(along), 13, seed);
+        double size = 1.20 + 1.00 * hash01((long long)std::floor(along), 13, seed);
         double radius = 0.5 * size;
         if (blocked(p, s, off, radius * 0.6) || !clear_of_tracks(p, radius * 0.85)) continue;
-        add_bush(bm, p, c.ground(p), size, seed + (std::uint32_t)(along * 7));
+        add_bush_inst(c, p, c.ground(p), size, seed + (std::uint32_t)(along * 7));
         cnt.bushes_field++;
       }
     }
@@ -468,17 +495,286 @@ void build_vegetation(Ctx& c) {
           cnt.trees_lineside++;
           cnt.trees_placed++;
         } else if (do_bush) {
-          double size = 0.6 + 0.8 * h1;
+          double size = 0.85 + 0.95 * h1;
           double radius = 0.5 * size;
           if (blocked(p, ps, poff, radius) || !clear_of_tracks(p, radius)) continue;
-          add_bush(bm, p, c.ground(p), size, (std::uint32_t)(key * 40503u) + 3u);
+          add_bush_inst(c, p, c.ground(p), size, (std::uint32_t)(key * 40503u) + 3u);
           cnt.bushes_lineside++;
         }
       }
     }
   }
-  cnt.bushes_placed = cnt.bushes_hedge + cnt.bushes_scrub + cnt.bushes_woodland + cnt.bushes_lineside + cnt.bushes_field;
+  // ---------------------------------------------------------------- fence-line bushes
+  // Low scrub grows along field and garden fences, just off the fence line.
+  for (const LineFeature& lf : c.data->barriers) {
+    if (lf.kind != "barrier:fence") continue;
+    if (lf.points.size() < 2) continue;
+    std::vector<V2> pts;
+    pts.reserve(lf.points.size());
+    for (const LatLon& ll : lf.points) {
+      LocalPoint lp = c.proj->to_local(ll);
+      pts.push_back({lp.x, lp.north});
+    }
+    if (c.has_win) {
+      V2 lo, hi;
+      poly_bbox(pts, lo, hi);
+      if (hi.x < c.win_lo.x || lo.x > c.win_hi.x || hi.y < c.win_lo.y || lo.y > c.win_hi.y) continue;
+    }
+    const double step = 6.5;
+    std::uint32_t seed = (std::uint32_t)(lf.id * 40503u) + 41u;
+    double along = 0.0;
+    for (size_t i = 0; i + 1 < pts.size(); ++i) {
+      V2 a = pts[i], b = pts[i + 1];
+      double L = len(b - a);
+      if (L < 1e-6) continue;
+      V2 dir = (b - a) / L;
+      for (double d = step * 0.5; d < L; d += step) {
+        along += step;
+        double h1 = hash01ll((long long)std::floor(along * 0.61), seed);
+        double h2 = hash01ll((long long)std::floor(along * 0.61), seed + 1u);
+        if (h1 > 0.24 * dens) continue;
+        V2 side{-dir.y, dir.x};
+        if (h2 < 0.5) side = side * -1.0;
+        V2 p = a + dir * d + side * (0.55 + 0.55 * h2);
+        double s = 0, off = 0;
+        if (!c.reach(p, 0.0, &s, &off)) continue;
+        if (!c.owned(s)) continue;
+        double size = 0.90 + 1.00 * hash01ll((long long)std::floor(along), seed + 2u);
+        double radius = 0.5 * size;
+        if (blocked(p, s, off, radius * 0.6) || !clear_of_tracks(p, radius * 0.85)) continue;
+        int proto = h2 < 0.6 ? 2 : 0;
+        add_bush_inst(c, p, c.ground(p), size, seed + (std::uint32_t)(along * 11), proto);
+        cnt.bushes_fence++;
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- steep embankments
+  // Bushes and gorse on the cut and fill slopes beside the line, where the
+  // ground has been graded away from the natural hillside.
+  {
+    const double step = 3.2;
+    double es0 = c.s_min, es1 = c.s_max;
+    if (c.tile_partition) {
+      es0 = std::max(es0, c.tile_s0 - step);
+      es1 = std::min(es1, c.tile_s1 + step);
+    }
+    long long si0 = (long long)std::floor(es0 / step);
+    long long si1 = (long long)std::ceil(es1 / step);
+    for (long long si = si0; si <= si1; ++si) {
+      double s = (double)si * step;
+      for (int k = 0; k < 4; ++k) {
+        long long key = si * 7 + k * 13;
+        double h1 = hash01(key, 1, 601), h2 = hash01(key, 2, 602), h3 = hash01(key, 3, 603);
+        if (h3 > 0.35 * dens) continue;
+        double side = (k & 1) ? 1.0 : -1.0;
+        double lateral = clearance + 1.2 + 8.5 * h1;
+        V2 p = c.pos_right(s + h2 * 3.0, side * lateral);
+        double ps = 0, poff = 0;
+        if (!c.reach(p, 0.0, &ps, &poff)) continue;
+        if (!c.owned(ps)) continue;
+        double gy = c.ground(p);
+        double dy = gy - c.natural(p);
+        if (std::fabs(dy) < 0.35 || std::fabs(dy) > 6.0) continue;
+        double size = 0.85 + 1.00 * hash01(key, 4, 604);
+        double radius = 0.5 * size;
+        if (blocked(p, ps, poff, radius * 0.6) || !clear_of_tracks(p, radius * 0.85)) continue;
+        int proto = h2 < 0.45 ? 1 : (h2 < 0.75 ? 2 : 0);
+        add_bush_inst(c, p, gy, size, (std::uint32_t)(key * 2654435761u) ^ 0x9e3779b9u, proto);
+        cnt.bushes_embankment++;
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- woodland edges
+  // A ragged scrub fringe along the edge of each wood, half in and half out.
+  for (const AreaFeature& a : c.data->areas) {
+    if (a.kind != "wood") continue;
+    std::vector<V2> poly;
+    poly.reserve(a.outer.size());
+    for (const LatLon& ll : a.outer) {
+      LocalPoint lp = c.proj->to_local(ll);
+      poly.push_back({lp.x, lp.north});
+    }
+    if (poly.size() < 3) continue;
+    V2 lo, hi;
+    poly_bbox(poly, lo, hi);
+    if (c.has_win && (hi.x < c.win_lo.x - 4 || lo.x > c.win_hi.x + 4 || hi.y < c.win_lo.y - 4 || lo.y > c.win_hi.y + 4))
+      continue;
+    const double step = 2.8;
+    std::uint32_t seed = (std::uint32_t)(a.id * 40503u) + 73u;
+    double along = 0.0;
+    for (size_t i = 0; i < poly.size(); ++i) {
+      V2 pa = poly[i], pb = poly[(i + 1) % poly.size()];
+      double L = len(pb - pa);
+      if (L < 1e-6) continue;
+      V2 dir = (pb - pa) / L;
+      V2 perp = perp_left(dir);
+      for (double d = step * 0.5; d < L; d += step) {
+        along += step;
+        double h1 = hash01ll((long long)std::floor(along * 0.43), seed);
+        double h2 = hash01ll((long long)std::floor(along * 0.43), seed + 1u);
+        if (h1 > 0.22 * dens) continue;
+        V2 p = pa + dir * d + perp * ((h2 - 0.5) * 3.2);
+        double s = 0, off = 0;
+        if (!c.reach(p, 0.0, &s, &off)) continue;
+        if (!c.owned(s)) continue;
+        double size = 0.90 + 1.05 * hash01ll((long long)std::floor(along * 0.7), seed + 3u);
+        double radius = 0.5 * size;
+        if (blocked(p, s, off, radius * 0.6) || !clear_of_tracks(p, radius * 0.85)) continue;
+        int proto = h2 < 0.45 ? 2 : (h2 < 0.75 ? 0 : 1);
+        add_bush_inst(c, p, c.ground(p), size, seed + (std::uint32_t)(along * 17), proto);
+        cnt.bushes_edge++;
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- waste ground
+  // Brownfield, railway land and rough ground: loose scrub and pioneer bushes.
+  for (const AreaFeature& a : c.data->areas) {
+    if (a.kind != "waste") continue;
+    std::vector<V2> poly;
+    poly.reserve(a.outer.size());
+    for (const LatLon& ll : a.outer) {
+      LocalPoint lp = c.proj->to_local(ll);
+      poly.push_back({lp.x, lp.north});
+    }
+    V2 lo, hi;
+    poly_bbox(poly, lo, hi);
+    double a_half = 0.5 * len(hi - lo), a_sc = 0.0, a_oc = 0.0;
+    if (!c.reach((lo + hi) * 0.5, a_half, &a_sc, &a_oc)) continue;
+    if (c.tile_partition && (a_sc + a_half + 60.0 < c.tile_s0 || a_sc - a_half - 60.0 > c.tile_s1)) continue;
+    const double step = 5.0;
+    int ix0 = (int)std::floor(lo.x / step), ix1 = (int)std::floor(hi.x / step);
+    int iy0 = (int)std::floor(lo.y / step), iy1 = (int)std::floor(hi.y / step);
+    if (c.has_win) {
+      ix0 = std::max(ix0, (int)std::floor(c.win_lo.x / step) - 1);
+      ix1 = std::min(ix1, (int)std::floor(c.win_hi.x / step) + 1);
+      iy0 = std::max(iy0, (int)std::floor(c.win_lo.y / step) - 1);
+      iy1 = std::min(iy1, (int)std::floor(c.win_hi.y / step) + 1);
+    }
+    for (int ix = ix0; ix <= ix1; ++ix)
+      for (int iy = iy0; iy <= iy1; ++iy) {
+        V2 p{ix * step + step * (0.2 + 0.6 * hash01(ix, iy, 501)), iy * step + step * (0.2 + 0.6 * hash01(ix, iy, 502))};
+        if (!point_in_poly(p, poly)) continue;
+        double r = hash01(ix, iy, 503), r2 = hash01(ix, iy, 504);
+        if (r2 > 0.32 * dens || r > 0.55) continue;
+        double s = 0, off = 0;
+        if (!c.reach(p, 0.0, &s, &off)) continue;
+        if (!c.owned(s)) continue;
+        double size = 0.85 + 1.15 * hash01(ix, iy, 505);
+        double radius = 0.5 * size;
+        if (blocked(p, s, off, radius * 0.6) || !clear_of_tracks(p, radius * 0.85)) continue;
+        int proto = hash01(ix, iy, 506) < 0.5 ? 2 : (hash01(ix, iy, 507) < 0.5 ? 1 : 0);
+        add_bush_inst(c, p, c.ground(p), size, (std::uint32_t)(ix * 83492791) ^ (std::uint32_t)(iy * 297121507) ^ 0x7f4a7c15u, proto);
+        cnt.bushes_waste++;
+      }
+  }
+  cnt.bushes_placed = cnt.bushes_hedge + cnt.bushes_scrub + cnt.bushes_woodland + cnt.bushes_lineside + cnt.bushes_field +
+                      cnt.bushes_embankment + cnt.bushes_fence + cnt.bushes_edge + cnt.bushes_waste;
+
+  // ---------------------------------------------------------------- grass tufts
+  // Short alpha-tested grass tufts and clumps: dense just off the ballast
+  // shoulder, sparse out to 30 m, and scattered in fields near the line. They
+  // stay off the rails and ballast (track clearance), platforms, roads, water,
+  // buildings and bridge/tunnel spans. The shader fades them into the ground
+  // at 42..62 m so the ground texture carries the distance.
+  auto grass_blocked = [&](V2 p, double s, double off, double radius) -> bool {
+    if (c.building_grid.inside(p)) return true;
+    if (c.water_grid.inside(p)) return true;
+    if (c.water_line_grid.nearest(p) < 0.8 + radius) return true;
+    if (c.road_grid.nearest(p) < 0.25 + radius) return true;
+    if (c.on_platform(p)) return true;
+    if (c.track_dist(p) < clearance + 0.25 + radius) return true;
+    for (const RailSpan& sp : c.spans) {
+      if (s < sp.s0 - 0.5 || s > sp.s1 + 0.5) continue;
+      if (sp.kind == 1) return true;  // inside a tunnel
+      if (std::fabs(off) < c.span_half(sp) + 0.5 + radius) return true;  // on or under a bridge deck
+    }
+    return false;
+  };
+  {
+    const double step = 0.90;
+    double gs0 = c.s_min, gs1 = c.s_max;
+    if (c.tile_partition) {
+      gs0 = std::max(gs0, c.tile_s0 - step);
+      gs1 = std::min(gs1, c.tile_s1 + step);
+    }
+    long long si0 = (long long)std::floor(gs0 / step);
+    long long si1 = (long long)std::ceil(gs1 / step);
+    // Four lateral rows per side: dense just past the ballast shoulder, then
+    // sparser out to 45 m. Multi-track stretches are wide, so the outer rows
+    // carry the grass where the nearest-track clearance leaves a wide gap
+    // beside the line.
+    for (long long si = si0; si <= si1; ++si) {
+      double s = (double)si * step;
+      for (int side_i = 0; side_i < 2; ++side_i) {
+        double side = side_i == 0 ? 1.0 : -1.0;
+        for (int row = 0; row < 4; ++row) {
+          long long key = si * 16 + side_i * 8 + row * 2;
+          double h1 = hash01(key, 1, 701), h2 = hash01(key, 2, 702), h3 = hash01(key, 3, 703);
+          double prob = row == 0 ? 0.94 : (row == 1 ? 0.90 : (row == 2 ? 0.42 : 0.20));
+          if (h3 >= prob * dens) continue;
+          double lat;
+          if (row == 0) lat = clearance + 0.40 + 3.6 * h1;
+          else if (row == 1) lat = clearance + 3.4 + 5.0 * h1;
+          else if (row == 2) lat = clearance + 7.4 + 13.0 * h1;
+          else lat = clearance + 20.4 + 22.0 * h1;
+          V2 p = c.pos_right(s + h2 * step, side * lat);
+          double ps = 0, poff = 0;
+          if (!c.reach(p, 0.0, &ps, &poff) || !c.owned(ps)) continue;
+          double hh = 0.32 + 0.32 * hash01(key, 5, 705);
+          if (grass_blocked(p, ps, poff, 0.12)) continue;
+          int proto = hash01(key, 6, 706) < 0.62 ? 0 : 1;
+          add_grass_inst(c, p, c.ground(p), hh, (std::uint32_t)(key * 40503u) + 11u, proto);
+          cnt.grass_lineside++;
+        }
+      }
+    }
+  }
+  // Grass in fields and open green ground near the line (out to 140 m).
+  for (const AreaFeature& a : c.data->areas) {
+    if (a.kind != "farmland" && a.kind != "green" && a.kind != "waste") continue;
+    std::vector<V2> poly;
+    poly.reserve(a.outer.size());
+    for (const LatLon& ll : a.outer) {
+      LocalPoint lp = c.proj->to_local(ll);
+      poly.push_back({lp.x, lp.north});
+    }
+    V2 lo, hi;
+    poly_bbox(poly, lo, hi);
+    double a_half = 0.5 * len(hi - lo), a_sc = 0.0, a_oc = 0.0;
+    if (!c.reach((lo + hi) * 0.5, a_half, &a_sc, &a_oc)) continue;
+    if (c.tile_partition && (a_sc + a_half + 60.0 < c.tile_s0 || a_sc - a_half - 60.0 > c.tile_s1)) continue;
+    const double step = 3.4;
+    int ix0 = (int)std::floor(lo.x / step), ix1 = (int)std::floor(hi.x / step);
+    int iy0 = (int)std::floor(lo.y / step), iy1 = (int)std::floor(hi.y / step);
+    if (c.has_win) {
+      ix0 = std::max(ix0, (int)std::floor(c.win_lo.x / step) - 1);
+      ix1 = std::min(ix1, (int)std::floor(c.win_hi.x / step) + 1);
+      iy0 = std::max(iy0, (int)std::floor(c.win_lo.y / step) - 1);
+      iy1 = std::min(iy1, (int)std::floor(c.win_hi.y / step) + 1);
+    }
+    for (int ix = ix0; ix <= ix1; ++ix)
+      for (int iy = iy0; iy <= iy1; ++iy) {
+        V2 p{ix * step + step * (0.15 + 0.7 * hash01(ix, iy, 801)), iy * step + step * (0.15 + 0.7 * hash01(ix, iy, 802))};
+        if (!point_in_poly(p, poly)) continue;
+        double s = 0, off = 0;
+        if (!c.reach(p, 0.0, &s, &off)) continue;
+        if (std::fabs(off) > 140.0) continue;
+        if (!c.owned(s)) continue;
+        double r = hash01(ix, iy, 803);
+        if (r > 0.36 * dens) continue;
+        double hh = 0.32 + 0.32 * hash01(ix, iy, 804);
+        if (grass_blocked(p, s, off, 0.12)) continue;
+        int proto = hash01(ix, iy, 805) < 0.45 ? 0 : 1;
+        add_grass_inst(c, p, c.ground(p), hh, (std::uint32_t)(ix * 73856093) ^ (std::uint32_t)(iy * 19349663) ^ 0x51ed270bu, proto);
+        cnt.grass_field++;
+      }
+  }
+  cnt.grass_placed = cnt.grass_lineside + cnt.grass_field;
 }
+
 
 }  // namespace sc
 }  // namespace ow

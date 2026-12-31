@@ -162,7 +162,8 @@ struct SceneryCounts {
   int ole_masts = 0, ole_spans = 0, ole_portals = 0, ole_twin_cantilevers = 0, ole_tunnel_supports = 0;
   int trees_osm = 0, trees_placed = 0, trees_woodland = 0, trees_lineside = 0;
   int bushes_placed = 0, bushes_hedge = 0, bushes_scrub = 0, bushes_woodland = 0, bushes_lineside = 0,
-      bushes_field = 0;
+      bushes_field = 0, bushes_embankment = 0, bushes_fence = 0, bushes_edge = 0, bushes_waste = 0;
+  int grass_placed = 0, grass_lineside = 0, grass_field = 0;
   int barriers_osm = 0, wall_panels = 0, wall_metres = 0, fence_posts = 0, fence_metres = 0,
       guard_posts = 0, guard_metres = 0, barriers_skipped_track = 0;
   int hedges_osm = 0;
@@ -197,7 +198,14 @@ struct SceneryScene {
   Mesh signal_mesh;     // signal posts + heads, catenary masts, wires
   std::vector<TreeInstance> tree_instances;  // placed trees (instanced, not baked)
   double tree_tris = 0.0;                    // full-detail triangle budget of the placed trees
-  Mesh bush_mesh;       // bushes, hedges, scrub
+  // Bushes and grass tufts, drawn by instancing with the same prototype shader
+  // as the trees. proto: bushes 0 = leafy shrub, 1 = gorse, 2 = bramble clump;
+  // grass 0 = tuft, 1 = clump.
+  std::vector<TreeInstance> bush_instances;
+  std::vector<TreeInstance> grass_instances;
+  double bush_tris = 0.0;   // full-detail triangle budget of the placed bushes
+  double grass_tris = 0.0;  // full-detail triangle budget of the placed grass
+  Mesh bush_mesh;       // legacy baked bush mesh (now empty; bushes are instanced)
   Mesh barrier_mesh;    // walls, fences, guard rails, lamps, traffic signals, furniture
   Mesh water_mesh;
   Mesh road_mesh;       // roads outside the level crossings

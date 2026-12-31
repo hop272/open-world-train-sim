@@ -370,10 +370,28 @@ public:
         }
     }
 
-    // Live tree draw cost: MultiMesh nodes and instances under the loaded tiles.
+    // Shared bush prototype meshes (3: shrub, gorse, bramble) and grass tuft
+    // meshes (2: tuft, clump), built in godot/core/tree_mesh.gd. They use the
+    // same instancing path and shader as the tree prototypes.
+    void set_bush_meshes(const Array &meshes) {
+        for (int i = 0; i < 3; ++i) bush_meshes_[i] = Ref<Mesh>();
+        for (int i = 0; i < meshes.size() && i < 3; ++i) {
+            Ref<Mesh> m = meshes[i];
+            bush_meshes_[i] = m;
+        }
+    }
+    void set_grass_meshes(const Array &meshes) {
+        for (int i = 0; i < 2; ++i) grass_meshes_[i] = Ref<Mesh>();
+        for (int i = 0; i < meshes.size() && i < 2; ++i) {
+            Ref<Mesh> m = meshes[i];
+            grass_meshes_[i] = m;
+        }
+    }
+
+    // Live plant draw cost: MultiMesh nodes and instances under the loaded tiles.
     Dictionary tree_info() const {
         Dictionary d;
-        int mm = 0, inst = 0, broad = 0, conifer = 0;
+        int mm = 0, inst = 0, broad = 0, conifer = 0, bush = 0, grass = 0;
         for (int i = 0; i < get_child_count(); ++i) {
             Node *tile = get_child(i);
             if (!tile) continue;
@@ -387,13 +405,17 @@ public:
                 inst += n;
                 String nm = String(mi->get_name());
                 if (nm.begins_with("SceneryTreesBroadleaf")) broad += n;
-                else conifer += n;
+                else if (nm.begins_with("SceneryTreesConifer")) conifer += n;
+                else if (nm.begins_with("SceneryBushes")) bush += n;
+                else if (nm.begins_with("SceneryGrass")) grass += n;
             }
         }
         d["multimeshes"] = mm;
         d["instances"] = inst;
         d["broadleaf"] = broad;
         d["conifer"] = conifer;
+        d["bushes"] = bush;
+        d["grass"] = grass;
         return d;
     }
 
@@ -699,6 +721,7 @@ public:
         d["signal_tris"] = world_.s_mesh_tris[1];
         d["tree_tris"] = world_.s_mesh_tris[2];
         d["bush_tris"] = world_.s_mesh_tris[3];
+        d["grass_tris"] = world_.grass_tris;
         d["barrier_tris"] = world_.s_mesh_tris[4];
         d["water_tris"] = world_.s_mesh_tris[5];
         d["scenery_road_tris"] = world_.s_mesh_tris[6];
@@ -1211,6 +1234,8 @@ protected:
     static void _bind_methods() {
         ClassDB::bind_method(D_METHOD("set_material", "name", "mat"), &OWWorld::set_material);
         ClassDB::bind_method(D_METHOD("set_tree_meshes", "meshes"), &OWWorld::set_tree_meshes);
+        ClassDB::bind_method(D_METHOD("set_bush_meshes", "meshes"), &OWWorld::set_bush_meshes);
+        ClassDB::bind_method(D_METHOD("set_grass_meshes", "meshes"), &OWWorld::set_grass_meshes);
         ClassDB::bind_method(D_METHOD("tree_info"), &OWWorld::tree_info);
         ClassDB::bind_method(D_METHOD("build", "cache_dir", "area", "lat", "lon", "heading_deg", "opts"), &OWWorld::build);
         ClassDB::bind_method(D_METHOD("build_async", "cache_dir", "area", "lat", "lon", "heading_deg", "opts"), &OWWorld::build_async);
@@ -1373,16 +1398,18 @@ private:
         mat_nodes_[key].push_back(mi);
     }
 
-    // Trees of one tile: one MultiMesh per prototype (broadleaf, conifer). The
-    // instance transform carries position, turn and size; the custom data carries
-    // the foliage tint (rgb) and the shape seed (a). Materials live on the shared
-    // prototype surfaces, so no per-instance material override is needed.
-    void add_tree_instances(Node3D *root, const std::vector<owx::TreeInstance> &trees) {
-        if (trees.empty()) return;
-        for (int proto = 0; proto < 2; ++proto) {
-            if (!tree_meshes_[proto].is_valid()) continue;
+    // One MultiMesh per plant prototype for one tile. The instance transform
+    // carries position, turn and size; the custom data carries the foliage tint
+    // (rgb) and the shape seed (a). Materials live on the shared prototype
+    // surfaces, so no per-instance material override is needed.
+    void add_plant_instances(Node3D *root, const std::vector<owx::TreeInstance> &plants,
+                             const Ref<Mesh> *meshes, int nproto,
+                             const char *const *node_names, const char *name_prefix) {
+        if (plants.empty()) return;
+        for (int proto = 0; proto < nproto; ++proto) {
+            if (!meshes[proto].is_valid()) continue;
             int n = 0;
-            for (const owx::TreeInstance &t : trees)
+            for (const owx::TreeInstance &t : plants)
                 if (t.proto == proto) ++n;
             if (n <= 0) continue;
             Ref<MultiMesh> mm;
@@ -1390,10 +1417,10 @@ private:
             mm->set_transform_format(MultiMesh::TRANSFORM_3D);
             mm->set_use_colors(false);
             mm->set_use_custom_data(true);
-            mm->set_mesh(tree_meshes_[proto]);
+            mm->set_mesh(meshes[proto]);
             mm->set_instance_count(n);
             int i = 0;
-            for (const owx::TreeInstance &t : trees) {
+            for (const owx::TreeInstance &t : plants) {
                 if (t.proto != proto) continue;
                 const float c = std::cos(t.yaw), s = std::sin(t.yaw);
                 // Columns: X = turned width, Y = height, Z = turned depth.
@@ -1404,10 +1431,23 @@ private:
                 ++i;
             }
             MultiMeshInstance3D *mi = memnew(MultiMeshInstance3D);
-            mi->set_name(String("SceneryTrees") + (proto == 0 ? "Broadleaf" : "Conifer"));
+            mi->set_name(String(name_prefix) + String(node_names[proto]));
             mi->set_multimesh(mm);
             root->add_child(mi);
         }
+    }
+
+    void add_tree_instances(Node3D *root, const std::vector<owx::TreeInstance> &trees) {
+        static const char *const names[2] = {"Broadleaf", "Conifer"};
+        add_plant_instances(root, trees, tree_meshes_, 2, names, "SceneryTrees");
+    }
+    void add_bush_instances(Node3D *root, const std::vector<owx::TreeInstance> &bushes) {
+        static const char *const names[3] = {"Shrub", "Gorse", "Bramble"};
+        add_plant_instances(root, bushes, bush_meshes_, 3, names, "SceneryBushes");
+    }
+    void add_grass_instances(Node3D *root, const std::vector<owx::TreeInstance> &grass) {
+        static const char *const names[2] = {"Tuft", "Clump"};
+        add_plant_instances(root, grass, grass_meshes_, 2, names, "SceneryGrass");
     }
 
     void add_col_mesh(Node3D *root, TileSlot &sl, const char *node_name, const owx::MeshData &buf, const char *mat_key, int chunk = 0, int chunks = 1) {
@@ -1563,8 +1603,8 @@ private:
             sl.bytes = g->size_bytes();
         }
         Node3D *root = sl.node;
-        // Trees are one MultiMesh per prototype, never split into chunks.
-        const int chunks = stage == 17 ? 1 : (int)chunk_count_for_indices(stage_index_count(stage, *g));
+        // Plants are one MultiMesh per prototype, never split into chunks.
+        const int chunks = (stage == 17 || stage == 18 || stage == 24) ? 1 : (int)chunk_count_for_indices(stage_index_count(stage, *g));
         double stage_t0 = now_ms();
         switch (stage) {
             case 0: add_buf_mesh(root, sl, "Ground", g->ground, "ground", sub, chunks); break;
@@ -1590,7 +1630,10 @@ private:
                 if (!g->s_trees.empty()) add_tree_instances(root, g->s_trees);
                 else add_col_mesh(root, sl, "SceneryTrees", g->s_tree, "sc_tree", sub, chunks);
                 break;
-            case 18: add_col_mesh(root, sl, "SceneryBushes", g->s_bush, "sc_bush", sub, chunks); break;
+            case 18:
+                if (!g->s_bushes.empty()) add_bush_instances(root, g->s_bushes);
+                else add_col_mesh(root, sl, "SceneryBushes", g->s_bush, "sc_bush", sub, chunks);
+                break;
             case 19: add_col_mesh(root, sl, "SceneryBarriers", g->s_barrier, "sc_barrier", sub, chunks); break;
             case 20: add_col_mesh(root, sl, "SceneryWater", g->s_water, "sc_water", sub, chunks); break;
             case 21: add_col_mesh(root, sl, "SceneryRoads", g->s_road, "sc_road", sub, chunks); break;
@@ -1598,6 +1641,7 @@ private:
             case 23: add_col_mesh(root, sl, "TunnelLining", g->s_tunnel, "sc_tunnel", sub, chunks); break;
             case 24:
                 if (sub == 0) {
+                    if (!g->s_grass.empty()) add_grass_instances(root, g->s_grass);
                     for (int bi : g->boards)
                         if (bi >= 0 && bi < (int)world_.boards.size()) add_board_label(root, world_.boards[bi]);
                 }
@@ -1784,7 +1828,9 @@ private:
 
     std::map<std::string, Ref<Material>> materials_;
     std::map<std::string, Ref<StandardMaterial3D>> defaults_;
-    Ref<Mesh> tree_meshes_[2];  // shared tree prototypes: [0] broadleaf, [1] conifer
+    Ref<Mesh> tree_meshes_[2];   // shared tree prototypes: [0] broadleaf, [1] conifer
+    Ref<Mesh> bush_meshes_[3];   // shared bush prototypes: shrub, gorse, bramble
+    Ref<Mesh> grass_meshes_[2];  // shared grass prototypes: tuft, clump
     std::map<std::string, std::vector<MeshInstance3D *>> mat_nodes_;
 
     // Streaming window (metres along the route, relative to the train front).

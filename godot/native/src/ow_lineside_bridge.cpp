@@ -382,6 +382,22 @@ void fill_scenery_output(const ow::SceneryScene &ss, Output &out) {
         out.trees.push_back(o);
     }
     out.tree_tris = ss.tree_tris;
+    auto copy_plants = [](const std::vector<ow::TreeInstance> &src, std::vector<owx::TreeInstance> &dst) {
+        dst.clear();
+        dst.reserve(src.size());
+        for (const ow::TreeInstance &t : src) {
+            owx::TreeInstance o;
+            o.x = t.x; o.y = t.y; o.z = t.z;
+            o.yaw = t.yaw; o.height = t.height; o.width = t.width;
+            o.r = t.r; o.g = t.g; o.b = t.b;
+            o.seed = t.seed; o.proto = t.proto;
+            dst.push_back(o);
+        }
+    };
+    copy_plants(ss.bush_instances, out.bushes);
+    copy_plants(ss.grass_instances, out.grass);
+    out.bush_tris = ss.bush_tris;
+    out.grass_tris = ss.grass_tris;
     copy_mesh(ss.bush_mesh, out.s_bush);
     copy_mesh(ss.barrier_mesh, out.s_barrier);
     copy_mesh(ss.water_mesh, out.s_water);
@@ -421,6 +437,13 @@ void fill_scenery_output(const ow::SceneryScene &ss, Output &out) {
     add("bushes_woodland", k.bushes_woodland);
     add("bushes_lineside", k.bushes_lineside);
     add("bushes_field", k.bushes_field);
+    add("bushes_embankment", k.bushes_embankment);
+    add("bushes_fence", k.bushes_fence);
+    add("bushes_edge", k.bushes_edge);
+    add("bushes_waste", k.bushes_waste);
+    add("grass_placed", k.grass_placed);
+    add("grass_lineside", k.grass_lineside);
+    add("grass_field", k.grass_field);
     add("barriers_osm", k.barriers_osm);
     add("wall_panels", k.wall_panels);
     add("wall_metres", k.wall_metres);
@@ -466,7 +489,8 @@ void fill_scenery_output(const ow::SceneryScene &ss, Output &out) {
     out.tunnel_portals = k.tunnel_portals;
     out.scenery_tris = (double)(out.s_building.tri_count() + out.s_signal.tri_count() + out.s_tree.tri_count() +
                                 out.s_bush.tri_count() + out.s_barrier.tri_count() + out.s_water.tri_count() +
-                                out.s_road.tri_count() + out.s_structure.tri_count() + out.s_tunnel.tri_count()) + out.tree_tris;
+                                out.s_road.tri_count() + out.s_structure.tri_count() + out.s_tunnel.tri_count()) +
+                             out.tree_tris + out.bush_tris + out.grass_tris;
     for (const auto &d : ss.diagnoses) out.diagnoses.push_back(d);
 }
 
