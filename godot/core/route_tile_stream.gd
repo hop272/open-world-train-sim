@@ -16,10 +16,8 @@ const START_REACH_M := 1500.0
 const INDEX_NAME := "tile_cache_index.json"
 const TILE_DIR := "tiles"
 const UA := "OpenWorldTrainSim/0.2.0 (Open World Mode; https://github.com/hop272/open-world-train-sim)"
+# Same live Overpass mirrors as open_world_map.gd.
 const MIRRORS := [
-	"https://overpass.osm.lat/api/interpreter",
-	"https://maps.vk.com/api/interpreter",
-	"https://maps.mail.ru/osm/tools/overpass/api/interpreter",
 	"https://z.overpass-api.de/api/interpreter",
 	"https://overpass-api.de/api/interpreter",
 	"https://overpass.openstreetmap.fr/api/interpreter",
@@ -83,18 +81,47 @@ static func chunk_file(cache_dir: String, ch: Dictionary) -> String:
 	return cache_dir.path_join(TILE_DIR).path_join("tile_%s.json" % h)
 
 
-static func file_ok(path: String) -> bool:
+# Plain reason why an Overpass map reply text is not usable, or "" when it
+# is. A reply is good only when it parses as JSON with an "elements" array
+# and the map service did not report an error (Overpass sends HTTP 200 with a
+# "remark" and no or cut-short data when a query fails or times out).
+static func text_problem(txt: String) -> String:
+	var st := txt.strip_edges()
+	if st == "":
+		return "is empty"
+	var data = JSON.parse_string(st)
+	if not (data is Dictionary):
+		return "is cut short or not valid JSON"
+	var d: Dictionary = data
+	var els = d.get("elements", null)
+	if not (els is Array):
+		return "has no map elements"
+	var remark := str(d.get("remark", "")).strip_edges()
+	if remark != "":
+		var low := remark.to_lower()
+		if (els as Array).is_empty() or low.find("error") >= 0 or low.find("timed out") >= 0 or low.find("timeout") >= 0:
+			return "was refused by the map service: %s" % remark.substr(0, 100)
+	return ""
+
+
+# Plain reason why a cached tile file is not usable, or "" when it is. A
+# partial, zero-byte, cut-short or non-JSON file is bad.
+static func file_problem(path: String) -> String:
 	if not FileAccess.file_exists(path):
-		return false
+		return "is missing"
 	var f := FileAccess.open(path, FileAccess.READ)
 	if f == null:
-		return false
+		return "cannot be read"
 	var sz := f.get_length()
 	f.close()
-	if sz < 80:
-		return false
+	if sz <= 0:
+		return "is empty (0 bytes)"
 	var txt := FileAccess.get_file_as_string(path)
-	return txt.find("\"elements\"") >= 0
+	return text_problem(txt)
+
+
+static func file_ok(path: String) -> bool:
+	return file_problem(path) == ""
 
 
 # Versioned tile cache index: an old or missing index clears the old tile
@@ -312,8 +339,9 @@ func _fetch_job(job: Dictionary) -> Dictionary:
 		var res := _http_post(url, body)
 		if bool(res["ok"]):
 			var txt := str(res["text"])
-			if txt.find("\"elements\"") < 0:
-				last_err = "empty Overpass reply"
+			var pr := text_problem(txt)
+			if pr != "":
+				last_err = "bad Overpass reply: %s" % pr
 				continue
 			if not _write_atomic(path, txt):
 				last_err = "could not write tile cache file"
