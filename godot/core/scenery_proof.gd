@@ -185,6 +185,13 @@ func run(host, out_dir: String) -> void:
 	var ws: Dictionary = world.scenery_info()
 	var bmarks: Array = ws.get("building_marks", [])
 	print("[SCENERY_PROOF] world: path_len=%.0f buildings=%d %s rss_mb=%.0f" % [path.length, bmarks.size(), _stats_line(ws), _rss_mb()])
+	var ole_ways := int(ws.get("electrified_ways", 0))
+	var ole_ways_built := int(ws.get("electrified_ways_ole", 0))
+	var ole_masts := int(ws.get("ole_masts", 0))
+	var ole_spans := int(ws.get("ole_spans", 0))
+	print("[SCENERY_PROOF] OLE: electrified_ways=%d ways_with_ole=%d masts=%d spans=%d portals=%d twin_cantilevers=%d tunnel_supports=%d" % [ole_ways, ole_ways_built, ole_masts, ole_spans, int(ws.get("ole_portals", 0)), int(ws.get("ole_twin_cantilevers", 0)), int(ws.get("ole_tunnel_supports", 0))])
+	if ole_ways > 0 and (ole_ways_built < ole_ways or ole_masts <= 0 or ole_spans <= 0):
+		_fail("OLE missing: electrified_ways=%d ways_with_ole=%d masts=%d spans=%d" % [ole_ways, ole_ways_built, ole_masts, ole_spans])
 	var stations: Array = inf.get("stations", [])
 	var wanted := ["Stirling", "Bridge of Allan"]
 	for wname in wanted:

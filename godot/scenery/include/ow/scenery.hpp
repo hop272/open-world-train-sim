@@ -157,6 +157,9 @@ struct SceneryCounts {
   int buildings_skipped_track = 0, buildings_skipped_road = 0, buildings_skipped_bounds = 0;
   int signals_osm = 0, signals_placed = 0, signals_skipped = 0;
   int masts_osm = 0, masts_placed = 0, masts_synthetic = 0, mast_wire_spans = 0;
+  // Overhead line equipment over every electrified way in the loaded corridor.
+  int electrified_ways = 0, electrified_ways_ole = 0;
+  int ole_masts = 0, ole_spans = 0, ole_portals = 0, ole_twin_cantilevers = 0, ole_tunnel_supports = 0;
   int trees_osm = 0, trees_placed = 0, trees_woodland = 0, trees_lineside = 0;
   int bushes_placed = 0, bushes_hedge = 0, bushes_scrub = 0, bushes_woodland = 0, bushes_lineside = 0,
       bushes_field = 0;

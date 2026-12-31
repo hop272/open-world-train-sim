@@ -28,6 +28,10 @@ int main(int argc, char** argv) {
   cfg.ground_half = std::atof(argv[8]);
   const double track_half = cfg.ground_half - 80.0;
   cfg.track_half = track_half;
+  if (const char* nz = std::getenv("OW_NWR_ZIP"); nz && *nz) {
+    cfg.nwr_zip = nz;
+    cfg.map_source = "nwr";
+  }
 
   // OW_STREAM_TEST=1 uses the streamed world path the game uses: prepare the
   // corridor, build every tile's geometry, and sum the tunnel lining mesh so the
@@ -62,6 +66,16 @@ int main(int argc, char** argv) {
                 tun_tris, struct_tris, ground_tris, ballast_tris, tunnel_tiles, W.rail_tunnels, W.tunnel_portals);
     std::printf("scenery_stats:\n");
     for (const auto& kv : W.scenery_stats) std::printf("  %-24s %d\n", kv.first.c_str(), kv.second);
+    int ew = 0, ewo = 0, om = 0, os = 0;
+    for (const auto& kv : W.scenery_stats) {
+      if (kv.first == "electrified_ways") ew = kv.second;
+      if (kv.first == "electrified_ways_ole") ewo = kv.second;
+      if (kv.first == "ole_masts") om = kv.second;
+      if (kv.first == "ole_spans") os = kv.second;
+    }
+    std::printf("OLE check: electrified_ways=%d ways_with_ole=%d ole_masts=%d ole_spans=%d\n", ew, ewo, om, os);
+    if (ew > 0 && (ewo < ew || om <= 0 || os <= 0)) { std::printf("OLE check: FAIL\n"); return 1; }
+    std::printf("OLE check: PASS\n");
     return 0;
   }
 
@@ -102,6 +116,14 @@ int main(int argc, char** argv) {
               W.s_building.tri_count(), W.s_signal.tri_count(), W.s_tree.tri_count(), W.s_bush.tri_count(),
               W.s_barrier.tri_count(), W.s_water.tri_count(), W.s_road.tri_count(), W.s_structure.tri_count(),
               W.scenery_tris);
+  int ew = 0, om = 0, os = 0;
+  for (const auto& kv : W.scenery_stats) {
+    if (kv.first == "electrified_ways") ew = kv.second;
+    if (kv.first == "ole_masts") om = kv.second;
+    if (kv.first == "ole_spans") os = kv.second;
+  }
+  std::printf("OLE check: electrified_ways=%d ole_masts=%d ole_spans=%d (%s)\n", ew, om, os,
+              (ew == 0 || (om > 0 && os > 0)) ? "PASS" : "FAIL");
   std::printf("counts:\n");
   std::string json = "{";
   bool first = true;
@@ -118,5 +140,6 @@ int main(int argc, char** argv) {
   }
   if (!W.lineside_note.empty()) std::printf("lineside note:\n%s\n", W.lineside_note.c_str());
   if (!W.scenery_note.empty()) std::printf("scenery note:\n%s\n", W.scenery_note.c_str());
+  if (ew > 0 && (om <= 0 || os <= 0)) return 1;
   return 0;
 }

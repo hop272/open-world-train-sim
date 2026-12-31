@@ -404,6 +404,13 @@ void fill_scenery_output(const ow::SceneryScene &ss, Output &out) {
     add("masts_placed", k.masts_placed);
     add("masts_synthetic", k.masts_synthetic);
     add("mast_wire_spans", k.mast_wire_spans);
+    add("electrified_ways", k.electrified_ways);
+    add("electrified_ways_ole", k.electrified_ways_ole);
+    add("ole_masts", k.ole_masts);
+    add("ole_spans", k.ole_spans);
+    add("ole_portals", k.ole_portals);
+    add("ole_twin_cantilevers", k.ole_twin_cantilevers);
+    add("ole_tunnel_supports", k.ole_tunnel_supports);
     add("trees_osm", k.trees_osm);
     add("trees_placed", k.trees_placed);
     add("trees_woodland", k.trees_woodland);
