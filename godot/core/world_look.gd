@@ -498,6 +498,15 @@ static func dress_world(w) -> Dictionary:
 			out["refl"].append({"mat": sm, "kind": "surface"})
 			out["wet"].append({"mat": sm, "wet": 1.0})
 
+	# Tunnel lining: plain unshaded dark vertex-colour material, so no sun or
+	# ambient light leaks into the bore. The geometry carries the dark tones.
+	var tun_mat := StandardMaterial3D.new()
+	tun_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	tun_mat.vertex_color_use_as_albedo = true
+	tun_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	tun_mat.albedo_color = Color(1.0, 1.0, 1.0)
+	w.set_material("sc_tunnel", tun_mat)
+
 	var slp := ShaderMaterial.new()
 	slp.shader = load(SLEEPER_SHADER)
 	slp.set_shader_parameter("timber_albedo", mp["sleeper"]["alb"])

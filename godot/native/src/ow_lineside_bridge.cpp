@@ -156,10 +156,16 @@ bool bridge_tag(const ow::Tags &tags) {
     return !b.empty() && b != "no" && b != "false" && b != "0";
 }
 bool tunnel_tag(const ow::Tags &tags) {
-    std::string t = lower_str(tags.get("tunnel"));
-    if (!t.empty() && t != "no" && t != "false" && t != "0") return true;
-    std::string c = lower_str(tags.get("covered"));
-    return c == "yes" || c == "true" || c == "1";
+    const std::string t = lower_str(tags.get("tunnel"));
+    const bool tunnel_no = !t.empty() && (t == "no" || t == "false" || t == "0");
+    if (!t.empty() && !tunnel_no) return true;
+    if (tunnel_no) return false;
+    const std::string c = lower_str(tags.get("covered"));
+    if (c == "yes" || c == "true" || c == "1") return true;
+    double layer = 0.0;
+    const std::string l = tags.get("layer");
+    if (!l.empty()) { try { layer = std::stod(l); } catch (...) { layer = 0.0; } }
+    return layer < 0.0;
 }
 
 // Parse a cached Overpass reply (ways with "geometry", nodes) into CorridorData
@@ -381,6 +387,7 @@ void fill_scenery_output(const ow::SceneryScene &ss, Output &out) {
     copy_mesh(ss.water_mesh, out.s_water);
     copy_mesh(ss.road_mesh, out.s_road);
     copy_mesh(ss.structure_mesh, out.s_structure);
+    copy_mesh(ss.tunnel_mesh, out.s_tunnel);
     const ow::SceneryCounts &k = ss.counts;
     auto add = [&](const char *name, int v) { out.scenery_stats.emplace_back(name, v); };
     add("buildings_osm", k.buildings_osm);
@@ -452,7 +459,7 @@ void fill_scenery_output(const ow::SceneryScene &ss, Output &out) {
     out.tunnel_portals = k.tunnel_portals;
     out.scenery_tris = (double)(out.s_building.tri_count() + out.s_signal.tri_count() + out.s_tree.tri_count() +
                                 out.s_bush.tri_count() + out.s_barrier.tri_count() + out.s_water.tri_count() +
-                                out.s_road.tri_count() + out.s_structure.tri_count()) + out.tree_tris;
+                                out.s_road.tri_count() + out.s_structure.tri_count() + out.s_tunnel.tri_count()) + out.tree_tris;
     for (const auto &d : ss.diagnoses) out.diagnoses.push_back(d);
 }
 
@@ -472,8 +479,15 @@ bool find_structures(const Input &in, std::vector<RailSpanInfo> &out) {
     std::function<double(ow::LatLon)> nat = [&](ow::LatLon p) {
         return in.natural_fn ? in.natural_fn(p.lat, p.lon) : 0.0;
     };
-    for (const ow::RailSpan &s : ow::find_rail_spans(sd, proj, line, nat))
-        out.push_back(RailSpanInfo{s.kind, s.s0, s.s1});
+    for (const ow::RailSpan &s : ow::find_rail_spans(sd, proj, line, nat)) {
+        RailSpanInfo info;
+        info.kind = s.kind;
+        info.s0 = s.s0;
+        info.s1 = s.s1;
+        info.tracks = s.tracks;
+        info.half_w = s.half_w;
+        out.push_back(info);
+    }
     return true;
 }
 
@@ -761,7 +775,15 @@ SceneryState *scenery_open(const Input &in) {
         er.rail_y = r.rail_y;
         st->extra.push_back(std::move(er));
     }
-    for (const RailSpanInfo &s : in.spans) st->spans.push_back(ow::RailSpan{s.kind, s.s0, s.s1, std::string()});
+    for (const RailSpanInfo &s : in.spans) {
+        ow::RailSpan sp;
+        sp.kind = s.kind;
+        sp.s0 = s.s0;
+        sp.s1 = s.s1;
+        sp.tracks = s.tracks;
+        sp.half_w = s.half_w;
+        st->spans.push_back(sp);
+    }
     st->base.natural_at = st->natural_at;
     st->base.s_min = in.place_s_min;
     st->base.s_max = in.place_s_max;

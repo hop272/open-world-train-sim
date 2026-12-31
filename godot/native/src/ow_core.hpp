@@ -121,7 +121,7 @@ struct TileGeom {
     owx::MeshData road, ramp, deck, platform, safety, board, bridge, subway;
     // Scenery of this tile (streamed): buildings, signals, trees, bushes, barriers,
     // water, scenery roads, rail bridges + tunnels, with the tile's scenery counts.
-    owx::MeshData s_building, s_signal, s_tree, s_bush, s_barrier, s_water, s_road, s_structure;
+    owx::MeshData s_building, s_signal, s_tree, s_bush, s_barrier, s_water, s_road, s_structure, s_tunnel;
     std::vector<owx::TreeInstance> s_trees;  // instanced trees of this tile (not baked)
     double tree_tris = 0.0;                  // full-detail triangle budget of s_trees
     std::vector<std::pair<std::string, int>> scenery_stats;  // this tile's scenery counts
@@ -153,8 +153,8 @@ public:
     // world every tile builds its own scenery; these whole-corridor meshes stay empty
     // and only the whole-corridor totals (s_mesh_tris, scenery_tris, counts, marks)
     // are kept for stats and scenery_info().
-    owx::MeshData s_building, s_signal, s_tree, s_bush, s_barrier, s_water, s_road, s_structure;
-    std::array<int, 8> s_mesh_tris{};  // whole-corridor triangle counts of the 8 scenery meshes
+    owx::MeshData s_building, s_signal, s_tree, s_bush, s_barrier, s_water, s_road, s_structure, s_tunnel;
+    std::array<int, 9> s_mesh_tris{};  // whole-corridor triangle counts of the 9 scenery meshes
     std::vector<std::pair<std::string, int>> scenery_stats;  // counts per source dataset
     std::vector<std::array<double, 3>> s_signal_marks, s_building_marks, s_lamp_marks;  // world (x, y, z)
     std::vector<owx::RailSpanInfo> spans;                    // rail bridges and tunnels on the route

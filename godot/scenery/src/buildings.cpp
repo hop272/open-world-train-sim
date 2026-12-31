@@ -256,7 +256,8 @@ void build_buildings(Ctx& c) {
     if (!blocked_track) {
       for (const RailSpan& sp : c.spans) {
         if (s_c + R < sp.s0 - 1.0 || s_c - R > sp.s1 + 1.0) continue;
-        double need = (sp.kind == 0 ? c.span_half(sp) + 0.34 + 1.2 : 5.0 + 1.2);
+        double need = (sp.kind == 0 ? c.span_half(sp) + 0.34 + 1.2
+                                   : scenery_const::tunnelPortalOuterHalf(sp.half_w) + 1.2);
         if (std::fabs(off_c) - R < need) { blocked_track = true; break; }
       }
     }

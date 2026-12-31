@@ -321,6 +321,15 @@ Ref<StandardMaterial3D> default_col_material(const std::string &name) {
     Ref<StandardMaterial3D> m;
     m.instantiate();
     m->set(StringName("vertex_color_use_as_albedo"), true);
+    if (name == "sc_tunnel") {
+        // Tunnel lining: unshaded, so sun and ambient cannot leak inside the bore.
+        m->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
+        m->set_roughness(1.0f);
+        m->set_metallic(0.0f);
+        m->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
+        m->set(StringName("albedo_color"), Color(1.0f, 1.0f, 1.0f));
+        return m;
+    }
     m->set_roughness(name == "road" || name == "ramp" ? 0.95f : 0.82f);
     m->set_metallic(0.0f);
     m->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
@@ -333,7 +342,8 @@ bool is_lineside_key(const std::string &k) {
     return k == "road" || k == "ramp" || k == "deck" || k == "platform" ||
            k == "safety" || k == "board" || k == "bridge" || k == "subway" ||
            k == "sc_building" || k == "sc_signal" || k == "sc_tree" || k == "sc_bush" ||
-           k == "sc_barrier" || k == "sc_water" || k == "sc_road" || k == "sc_structure";
+           k == "sc_barrier" || k == "sc_water" || k == "sc_road" || k == "sc_structure" ||
+           k == "sc_tunnel";
 }
 
 double now_ms() {
@@ -693,12 +703,15 @@ public:
         d["water_tris"] = world_.s_mesh_tris[5];
         d["scenery_road_tris"] = world_.s_mesh_tris[6];
         d["structure_tris"] = world_.s_mesh_tris[7];
+        d["tunnel_tris"] = world_.s_mesh_tris[8];
         Array sp;
         for (const owx::RailSpanInfo &s : world_.spans) {
             Dictionary o;
             o["kind"] = s.kind == 1 ? String("tunnel") : String("bridge");
             o["s0"] = s.s0;
             o["s1"] = s.s1;
+            o["tracks"] = s.tracks;
+            o["half_w"] = s.half_w;
             sp.append(o);
         }
         d["spans"] = sp;
@@ -1470,6 +1483,7 @@ private:
             case 20: return g.s_water.idx.size();
             case 21: return g.s_road.idx.size();
             case 22: return g.s_structure.idx.size();
+            case 23: return g.s_tunnel.idx.size();
             default: return 0;
         }
     }
@@ -1581,7 +1595,8 @@ private:
             case 20: add_col_mesh(root, sl, "SceneryWater", g->s_water, "sc_water", sub, chunks); break;
             case 21: add_col_mesh(root, sl, "SceneryRoads", g->s_road, "sc_road", sub, chunks); break;
             case 22: add_col_mesh(root, sl, "SceneryStructures", g->s_structure, "sc_structure", sub, chunks); break;
-            case 23:
+            case 23: add_col_mesh(root, sl, "TunnelLining", g->s_tunnel, "sc_tunnel", sub, chunks); break;
+            case 24:
                 if (sub == 0) {
                     for (int bi : g->boards)
                         if (bi >= 0 && bi < (int)world_.boards.size()) add_board_label(root, world_.boards[bi]);
@@ -1600,10 +1615,10 @@ private:
         }
         sl.sub = 0;
         stage++;
-        if (stage >= 24) {
+        if (stage >= 25) {
             {
                 std::lock_guard<std::mutex> lk(mu_);
-                sl.stage = 24;
+                sl.stage = 25;
                 sl.geom.reset();
                 sl.state = 4;
                 loaded_bytes_ += sl.bytes;

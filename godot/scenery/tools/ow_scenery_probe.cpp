@@ -29,6 +29,42 @@ int main(int argc, char** argv) {
   const double track_half = cfg.ground_half - 80.0;
   cfg.track_half = track_half;
 
+  // OW_STREAM_TEST=1 uses the streamed world path the game uses: prepare the
+  // corridor, build every tile's geometry, and sum the tunnel lining mesh so the
+  // tile partition and the new s_tunnel mesh are checked headlessly.
+  if (std::getenv("OW_STREAM_TEST")) {
+    ow::World W;
+    auto ts0 = std::chrono::steady_clock::now();
+    if (!W.prepare_stream(cfg)) {
+      std::fprintf(stderr, "stream prepare failed: %s\n", W.error.c_str());
+      return 1;
+    }
+    int nt = W.tile_count();
+    long long tun_tris = 0, struct_tris = 0, tunnel_tiles = 0;
+    long long ground_tris = 0, ballast_tris = 0;
+    for (int k = 0; k < nt; ++k) {
+      ow::TileGeom g;
+      W.build_tile_geom(k, g);
+      long long tt = (long long)g.s_tunnel.tri_count();
+      tun_tris += tt;
+      struct_tris += (long long)g.s_structure.tri_count();
+      if (tt > 0) ++tunnel_tiles;
+      ground_tris += (long long)g.ground.tri_count() + (long long)g.ground_shell.tri_count();
+      ballast_tris += (long long)g.ballast.tri_count() + (long long)g.rails.tri_count();
+    }
+    double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ts0).count();
+    std::printf("stream built in %.0f ms: route %.0f m, tiles %d\n", ms, W.stats.route_len, nt);
+    std::printf("spans (%zu):\n", W.spans.size());
+    for (const owx::RailSpanInfo& sp : W.spans)
+      std::printf("  %s world s=%.1f..%.1f (len %.1f m) tracks=%d half_w=%.2f\n",
+                  sp.kind == 1 ? "tunnel" : "bridge", sp.s0, sp.s1, sp.s1 - sp.s0, sp.tracks, sp.half_w);
+    std::printf("stream tris: tunnel=%lld structure=%lld ground=%lld ballast+rails=%lld tunnel_tiles=%lld rail_tunnels=%d tunnel_portals=%d\n",
+                tun_tris, struct_tris, ground_tris, ballast_tris, tunnel_tiles, W.rail_tunnels, W.tunnel_portals);
+    std::printf("scenery_stats:\n");
+    for (const auto& kv : W.scenery_stats) std::printf("  %-24s %d\n", kv.first.c_str(), kv.second);
+    return 0;
+  }
+
   ow::World W;
   auto t0 = std::chrono::steady_clock::now();
   bool ok = W.load_and_build(cfg);
@@ -45,8 +81,9 @@ int main(int argc, char** argv) {
     // spans are in world s: sample rail, natural and built ground along the span
     double rail0 = W.rail_level_at_s(s.s0), railm = W.rail_level_at_s(0.5 * (s.s0 + s.s1));
     double rail1 = W.rail_level_at_s(s.s1);
-    std::printf("  %s world s=%.1f..%.1f (len %.1f m) rail=%.2f/%.2f/%.2f\n",
-                s.kind == 1 ? "tunnel" : "bridge", s.s0, s.s1, s.s1 - s.s0, rail0, railm, rail1);
+    std::printf("  %s world s=%.1f..%.1f (len %.1f m) rail=%.2f/%.2f/%.2f tracks=%d half_w=%.2f\n",
+                s.kind == 1 ? "tunnel" : "bridge", s.s0, s.s1, s.s1 - s.s0, rail0, railm, rail1,
+                s.tracks, s.half_w);
     for (int k = 0; k <= 4; ++k) {
       double s_w = s.s0 + (s.s1 - s.s0) * k / 4.0;
       ow::Vec2 p{}, dir{}, lat{};

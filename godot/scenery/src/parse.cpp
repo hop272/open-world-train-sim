@@ -310,8 +310,11 @@ void parse_scenery_layers(const std::string& json, SceneryData& out) {
       lf.id = id;
       lf.kind = "railway:" + railway;
       lf.bridge = is_yes(tags, "bridge");
-      lf.tunnel = is_yes(tags, "tunnel") || lower_str(tags.get("covered")) == "yes";
       lf.layer = parse_layer(tags);
+      // A tunnel is a tunnel tag, a covered way, or a way below layer 0.
+      // An explicit tunnel=no wins over the layer hint.
+      const bool tunnel_no = tags.has("tunnel") && !is_yes(tags, "tunnel");
+      lf.tunnel = !tunnel_no && (is_yes(tags, "tunnel") || lower_str(tags.get("covered")) == "yes" || lf.layer < 0);
       lf.points = pts;
       lf.tags = tags;
       // All live rail ways are kept (the electrified tag decides overhead wires;
@@ -329,9 +332,10 @@ void parse_scenery_layers(const std::string& json, SceneryData& out) {
       lf.kind = "highway:" + highway;
       lf.sub = highway;
       lf.bridge = is_yes(tags, "bridge");
-      lf.tunnel = is_yes(tags, "tunnel");
-      lf.covered = lower_str(tags.get("covered")) == "yes";
       lf.layer = parse_layer(tags);
+      const bool tunnel_no = tags.has("tunnel") && !is_yes(tags, "tunnel");
+      lf.tunnel = !tunnel_no && (is_yes(tags, "tunnel") || lower_str(tags.get("covered")) == "yes" || lf.layer < 0);
+      lf.covered = lower_str(tags.get("covered")) == "yes";
       lf.points = pts;
       lf.tags = tags;
       out.roads.push_back(std::move(lf));

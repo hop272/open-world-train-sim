@@ -3096,6 +3096,80 @@ static std::vector<Piece> clip_edge(const World::Impl &I, const RawEdge &re, dou
 
 // ---------------------------------------------------------------- prepare tracks
 
+// A tunnel rail profile is a straight chord between the two portal ends: the
+// line keeps one continuous grade through the bore, and the ground builder
+// raises the hill cover from that same rail level.
+static void lock_tunnel_profile(World::Impl &I) {
+    if (I.R.empty() || I.r_step <= 0.0) return;
+    const int n = (int)I.R.size();
+    for (const owx::RailSpanInfo &sp : I.spans) {
+        if (sp.kind != 1) continue;
+        int i0 = (int)std::llround((sp.s0 - I.r_s0) / I.r_step);
+        int i1 = (int)std::llround((sp.s1 - I.r_s0) / I.r_step);
+        i0 = std::max(0, std::min(n - 1, i0));
+        i1 = std::max(0, std::min(n - 1, i1));
+        if (i1 <= i0) continue;
+        const double y0 = I.R[(size_t)i0], y1 = I.R[(size_t)i1];
+        for (int i = i0; i <= i1; ++i) {
+            double u = (double)(i - i0) / (double)(i1 - i0);
+            I.R[(size_t)i] = y0 + (y1 - y0) * u;
+        }
+    }
+}
+
+// Measure every tunnel span's width from the corridor tracks that actually run
+// through it at the bore rail level. Two or more distinct track positions widen
+// the bore so each track keeps the usual wall clearance. The width is needed
+// before the ground field is built, so the hill cover spans the whole bore.
+static void measure_tunnel_widths(World &W, World::Impl &I) {
+    for (owx::RailSpanInfo &sp : I.spans) {
+        if (sp.kind != 1 || sp.s1 - sp.s0 < 1.0) continue;
+        const double len = sp.s1 - sp.s0;
+        std::vector<double> cands{0.0};
+        for (const Track &tr : I.tracks) {
+            if (tr.pts.size() < 2) continue;
+            std::vector<double> os;
+            double s_lo = 1e30, s_hi = -1e30;
+            for (size_t i = 0; i < tr.pts.size(); ++i) {
+                const V2 p = tr.pts[i];
+                double s = I.s_of_point(p);
+                if (s < sp.s0 + 0.5 || s > sp.s1 - 0.5) continue;
+                V2 rp, dir, lat;
+                I.route_frame(s, rp, dir, lat);
+                double off = dot2(p - rp, lat);
+                if (std::fabs(off) > 12.0) continue;
+                double y = i < tr.y.size() ? tr.y[i] : I.rail_level(s);
+                if (std::fabs(y - I.rail_level(s)) > 1.6) continue;
+                os.push_back(off);
+                s_lo = std::min(s_lo, s);
+                s_hi = std::max(s_hi, s);
+            }
+            if (os.size() < 2) continue;
+            if (s_hi - s_lo < std::min(len * 0.5, 16.0)) continue;
+            std::sort(os.begin(), os.end());
+            cands.push_back(os[os.size() / 2]);
+        }
+        std::sort(cands.begin(), cands.end());
+        double max_abs = 0.0;
+        int tracks = 0;
+        double last = -1e9;
+        std::vector<double> distinct;
+        for (double o : cands) {
+            if (o - last > 0.75) {
+                distinct.push_back(o);
+                max_abs = std::max(max_abs, std::fabs(o));
+                last = o;
+                ++tracks;
+            }
+        }
+        (void)distinct;
+        sp.tracks = std::max(1, tracks);
+        sp.half_w = std::max(scenery_const::kTunnelBoreHalfW, max_abs + scenery_const::kTunnelBoreHalfW);
+        if (sp.half_w > 14.0) sp.half_w = 14.0;
+    }
+    W.spans = I.spans;
+}
+
 static void prepare_tracks(World::Impl &I, const WorldConfig &cfg) {
     const double tm0 = ow_now_ms();
     double tm_clip = 0, tm_pts = 0, tm_y = 0;
@@ -3104,7 +3178,10 @@ static void prepare_tracks(World::Impl &I, const WorldConfig &cfg) {
     double s_hi = I.planned_route ? (I.route_end_s + 20.0) : (cfg.ahead + 20.0);
     for (int ei = 0; ei < (int)I.raw.size(); ++ei) {
         const RawEdge &re = I.raw[ei];
-        if (re.tunnel) continue;  // bores are under the hill: the scenery bore carries the track
+        // Tunnel ways stay in the track list: their rail head heights follow the
+        // locked tunnel profile, the bore uses them to size itself for every
+        // track that runs through, and the open-air track mesh is skipped inside
+        // tunnel spans (the bore draws the track there).
         double c0 = ow_now_ms();
         std::vector<Piece> pieces = clip_edge(I, re, s_lo, s_hi, cfg.track_half);
         tm_clip += ow_now_ms() - c0;
@@ -3922,7 +3999,9 @@ static void build_ground_field_impl(World::Impl &I, const WorldConfig &cfg, Worl
         const owx::RailSpanInfo *tun = span_at(s, 1);
         const owx::RailSpanInfo *brg = span_at(s, 0);
         if (tun || brg) {
-            double cover = I.rail_level(s) + scenery_const::kTunnelCover;
+            double cover = tun ? I.rail_level(s) + scenery_const::tunnelCover(tun->half_w)
+                               : I.rail_level(s) + scenery_const::kTunnelCover;
+            double cover_half = tun ? scenery_const::tunnelCoverHalf(tun->half_w) : scenery_const::kTunnelCoverHalfW;
             double cap = I.rail_level(s) - scenery_const::kDeckTopDrop - scenery_const::kDeckThick - 0.35;
             for (int j = 0; j < I.nt; ++j) {
                 double t = I.tcols[j];
@@ -3937,10 +4016,10 @@ static void build_ground_field_impl(World::Impl &I, const WorldConfig &cfg, Worl
                     // over the bore width, then blend back to the natural hillside.
                     double capc = std::max(nat, cover);
                     double d = std::fabs(t);
-                    if (d <= scenery_const::kTunnelCoverHalfW) {
+                    if (d <= cover_half) {
                         row[j] = capc;
                     } else {
-                        double u = std::min(1.0, (d - scenery_const::kTunnelCoverHalfW) / scenery_const::kTunnelCoverBlend);
+                        double u = std::min(1.0, (d - cover_half) / scenery_const::kTunnelCoverBlend);
                         double sm = u * u * (3.0 - 2.0 * u);
                         row[j] = capc + (nat - capc) * sm;
                     }
@@ -4200,13 +4279,17 @@ static void emit_ground_rows(const World::Impl &I, const WorldConfig &cfg, int i
     // Tunnel portals: the thin quad between the two portal columns is left open
     // across the mouth (|t| <= 4.6 m); the stone headwall closes it from outside.
     auto portal_open = [&](int i, int j) {
-        if (I.tcols[j] < -scenery_const::kTunnelOpeningHalf - 1e-6 ||
-            I.tcols[j + 1] > scenery_const::kTunnelOpeningHalf + 1e-6)
-            return false;
         for (const owx::RailSpanInfo &sp : I.spans) {
             if (sp.kind != 1) continue;
+            double open_half = scenery_const::tunnelOpeningHalf(sp.half_w);
+            if (I.tcols[j] < -open_half - 1e-6 || I.tcols[j + 1] > open_half + 1e-6) continue;
+            // The cliff from the cutting up to the hill cover is the thin grid
+            // quad that contains the portal plane. A uniform grid column can
+            // sit exactly on the portal s and split that quad in two, so match
+            // any thin quad that covers the plane, not only one spanning it.
             for (double e : {sp.s0, sp.s1})
-                if (I.scols[i] < e - 0.02 && I.scols[i + 1] > e + 0.02) return true;
+                if (I.scols[i + 1] - I.scols[i] < 0.25 &&
+                    I.scols[i] <= e + 0.06 && I.scols[i + 1] >= e - 0.06) return true;
         }
         return false;
     };
@@ -4271,6 +4354,16 @@ static void emit_ground_rows(const World::Impl &I, const WorldConfig &cfg, int i
             // Underside at min(natural ground, graded top) minus the offset, so
             // the shell never rises above the graded top inside a cutting.
             double gb = std::min(gn[id], gh[id]) - cfg.underside_below;
+            // Never let the terrain underside slice through a tunnel bore: under
+            // the bore footprint the shell goes below the tunnel floor.
+            double ss = I.scols[i], tt = I.tcols[j];
+            for (const owx::RailSpanInfo &sp : I.spans) {
+                if (sp.kind != 1 || ss < sp.s0 || ss > sp.s1) continue;
+                if (std::fabs(tt) <= scenery_const::tunnelHalf(sp.half_w) + 1.0) {
+                    gb = std::min(gb, I.rail_level(ss) - scenery_const::kTunnelFloorDrop - 1.5);
+                }
+                break;
+            }
             shell.add_vertex(V3(wx[id], gb, wz[id]), Vec3{0, -1, 0}, (float)(wx[id] / 20.0), (float)(wz[id] / 20.0));
             add_land(shell, id);
         }
@@ -4592,8 +4685,15 @@ void World::build_lineside() {
         return natural_height(p.x, p.z);
     };
     // Rail spans (world s -> DrivenLine s) and the placement window (inside the built ground).
-    for (const owx::RailSpanInfo &sp : I.spans)
-        in.spans.push_back(owx::RailSpanInfo{sp.kind, sp.s0 - I.route_s0, sp.s1 - I.route_s0});
+    for (const owx::RailSpanInfo &sp : I.spans) {
+        owx::RailSpanInfo info;
+        info.kind = sp.kind;
+        info.s0 = sp.s0 - I.route_s0;
+        info.s1 = sp.s1 - I.route_s0;
+        info.tracks = sp.tracks;
+        info.half_w = sp.half_w;
+        in.spans.push_back(info);
+    }
     {
         double gs0 = I.scols.empty() ? I.g_s0 : I.scols.front();
         double gs1 = I.scols.empty() ? I.g_s0 + (I.ns - 1) * I.g_ds : I.scols.back();
@@ -4656,9 +4756,10 @@ void World::build_lineside() {
     s_water = std::move(out.s_water);
     s_road = std::move(out.s_road);
     s_structure = std::move(out.s_structure);
+    s_tunnel = std::move(out.s_tunnel);
     s_mesh_tris = {(int)s_building.tri_count(), (int)s_signal.tri_count(), (int)s_tree.tri_count(),
                    (int)s_bush.tri_count(), (int)s_barrier.tri_count(), (int)s_water.tri_count(),
-                   (int)s_road.tri_count(), (int)s_structure.tri_count()};
+                   (int)s_road.tri_count(), (int)s_structure.tri_count(), (int)s_tunnel.tri_count()};
     s_mesh_tris[2] = (int)std::llround(out.tree_tris);  // trees are instanced, counted by budget
     scenery_stats = std::move(out.scenery_stats);
     s_signal_marks = std::move(out.signal_marks);
@@ -4808,10 +4909,12 @@ bool World::load_and_build(const WorldConfig &c) {
         if (!error.empty()) return false;
     }
     ensure_ground_raster(*impl_, cfg);
+    load_rail_spans(*this, *impl_, cfg);
+    lock_tunnel_profile(*impl_);
     prepare_tracks(*impl_, cfg);
     polish_tracks(*impl_);
     build_junctions(*this, *impl_, cfg);
-    load_rail_spans(*this, *impl_, cfg);
+    measure_tunnel_widths(*this, *impl_);
     impl_->build_seg_grid();
     build_ground();
     build_track();
@@ -4862,7 +4965,7 @@ int TileGeom::size_bytes() const {
                    buffers.pos.size() + buffers.nrm.size() + buffers.uv.size() + buffers.idx.size()) * 4);
     for (const owx::MeshData *m : {&road, &ramp, &deck, &platform, &safety, &board, &bridge, &subway,
                                    &s_building, &s_signal, &s_tree, &s_bush, &s_barrier, &s_water, &s_road,
-                                   &s_structure})
+                                   &s_structure, &s_tunnel})
         n += (int)((m->pos.size() + m->nrm.size() + m->col.size() + m->idx.size()) * 4);
     n += (int)(s_trees.size() * sizeof(owx::TreeInstance));
     return n;
@@ -5142,7 +5245,11 @@ static void build_track_tile(const World::Impl &I, const WorldConfig &cfg, const
         for (int j = 0; j < sr.count; ++j) {
             double a = start + (double)(sr.i0 + j) * cfg.sleeper_spacing;
             double y = 0; V2 p, tan;
-            track_s_at_arc(tr, a, &y, &p, &tan);
+            double ss_arc = track_s_at_arc(tr, a, &y, &p, &tan);
+            bool in_tun = false;
+            for (const owx::RailSpanInfo &sp : I.spans)
+                if (sp.kind == 1 && ss_arc > sp.s0 + 0.05 && ss_arc < sp.s1 - 0.05) in_tun = true;
+            if (in_tun) continue;  // the tunnel bore carries the sleepers
             V2 l = perp2(tan);
             Vec3 c{p.x, y - cfg.rail_height - 0.08 + eps, p.z};
             int ti = sr.track + 1;
@@ -5158,10 +5265,18 @@ static void build_track_tile(const World::Impl &I, const WorldConfig &cfg, const
     }
     for (int bi : S.steel_by_tile[(size_t)k]) {
         const BoxItem &b = I.steel_boxes[(size_t)bi];
+        bool in_tun = false;
+        for (const owx::RailSpanInfo &sp : I.spans)
+            if (sp.kind == 1 && b.s > sp.s0 + 0.1 && b.s < sp.s1 - 0.1) in_tun = true;
+        if (in_tun) continue;
         add_box(out.steel, b.c, b.ax, b.ay, b.az, b.hx, b.hy, b.hz, 1.0f);
     }
     for (int bi : S.buffer_by_tile[(size_t)k]) {
         const BoxItem &b = I.buffer_boxes[(size_t)bi];
+        bool in_tun = false;
+        for (const owx::RailSpanInfo &sp : I.spans)
+            if (sp.kind == 1 && b.s > sp.s0 + 0.1 && b.s < sp.s1 - 0.1) in_tun = true;
+        if (in_tun) continue;
         add_box(out.buffers, b.c, b.ax, b.ay, b.az, b.hx, b.hy, b.hz, 1.0f);
     }
 }
@@ -5181,17 +5296,27 @@ static void prepare_tile_partitions(World::Impl &I, World::StreamData &S, const 
         split_track_samples(I, tr, S.track_samples[(size_t)ti0]);
         const std::vector<TSample> &smp = S.track_samples[(size_t)ti0];
         if (smp.size() < 2) continue;
-        size_t run_start = 0;
-        int run_tile = tile_of_s_impl(I, 0.5 * (smp[0].s + smp[1].s));
-        for (size_t i = 1; i < smp.size(); ++i) {
-            int seg_tile = (i + 1 < smp.size()) ? tile_of_s_impl(I, 0.5 * (smp[i].s + smp[i + 1].s)) : -999;
-            if (seg_tile != run_tile || i + 1 == smp.size()) {
-                if (run_tile >= 0 && run_tile < nt)
-                    S.track_runs[(size_t)run_tile].push_back(
-                        {ti0, (int)run_start, (int)i, run_start == 0, i == smp.size() - 1});
-                run_start = i;
-                run_tile = seg_tile;
+        // Segments inside a tunnel bore are left to the tunnel bore mesh: the
+        // open-air track stops at the portal face on every track.
+        auto in_tunnel_seg = [&](double s) {
+            for (const owx::RailSpanInfo &sp : I.spans)
+                if (sp.kind == 1 && s > sp.s0 + 0.02 && s < sp.s1 - 0.02) return true;
+            return false;
+        };
+        size_t a = 0;
+        while (a + 1 < smp.size()) {
+            double mid = 0.5 * (smp[a].s + smp[a + 1].s);
+            int t = tile_of_s_impl(I, mid);
+            bool tun = in_tunnel_seg(mid);
+            size_t b = a + 1;
+            while (b + 1 < smp.size()) {
+                double mid2 = 0.5 * (smp[b].s + smp[b + 1].s);
+                if (tile_of_s_impl(I, mid2) != t || in_tunnel_seg(mid2) != tun) break;
+                ++b;
             }
+            if (!tun && t >= 0 && t < nt)
+                S.track_runs[(size_t)t].push_back({ti0, (int)a, (int)b, a == 0, b + 1 == smp.size()});
+            a = b;
         }
         double start = tr.connector ? 2.0 : 0.3;
         long long idx = 0, cur_i0 = 0;
@@ -5269,13 +5394,15 @@ bool World::prepare_stream(const WorldConfig &c) {
     }
     ensure_ground_raster(*impl_, cfg);
     tm_mark("load", tm_load);
+    load_rail_spans(*this, *impl_, cfg);
+    lock_tunnel_profile(*impl_);
+    tm_mark("spans", tm_spans);
     report("Building track", 0.34);
     prepare_tracks(*impl_, cfg);
     polish_tracks(*impl_);
     build_junctions(*this, *impl_, cfg);
+    measure_tunnel_widths(*this, *impl_);
     tm_mark("tracks", tm_tracks);
-    load_rail_spans(*this, *impl_, cfg);
-    tm_mark("spans", tm_spans);
     report("Sampling ground height", 0.50);
     impl_->build_seg_grid();
     build_ground_field_impl(*impl_, cfg, stats);
@@ -5406,6 +5533,7 @@ void World::build_tile_geom(int k, TileGeom &out) const {
             out.s_water = std::move(so.s_water);
             out.s_road = std::move(so.s_road);
             out.s_structure = std::move(so.s_structure);
+            out.s_tunnel = std::move(so.s_tunnel);
             out.scenery_stats = std::move(so.scenery_stats);
             out.s_signal_marks = std::move(so.signal_marks);
             out.s_building_marks = std::move(so.building_marks);
@@ -5441,9 +5569,10 @@ void World::build_tile_geom(int k, TileGeom &out) const {
             self->stats.track_tris += (double)out.ballast.tri_count() + (double)out.sleepers.tri_count() +
                                       (double)out.rails.tri_count() + (double)out.steel.tri_count() +
                                       (double)out.buffers.tri_count();
-            const owx::MeshData *scm[8] = {&out.s_building, &out.s_signal, &out.s_tree, &out.s_bush,
-                                           &out.s_barrier, &out.s_water, &out.s_road, &out.s_structure};
-            for (int m = 0; m < 8; ++m) self->s_mesh_tris[(size_t)m] += (int)scm[m]->tri_count();
+            const owx::MeshData *scm[9] = {&out.s_building, &out.s_signal, &out.s_tree, &out.s_bush,
+                                           &out.s_barrier, &out.s_water, &out.s_road, &out.s_structure,
+                                           &out.s_tunnel};
+            for (int m = 0; m < 9; ++m) self->s_mesh_tris[(size_t)m] += (int)scm[m]->tri_count();
             self->s_mesh_tris[2] += (int)std::llround(out.tree_tris);  // instanced tree budget
             self->scenery_tris += out.scenery_tris;
             self->rail_bridges += out.rail_bridges;
