@@ -1690,11 +1690,14 @@ bool World::load_data() {
         if (!gauge.empty() && gauge != "1435") continue;
         std::string service = tags->s("service");
         if (service == "derail" || service == "runaway") continue;
-        std::string tunnel = tags->s("tunnel");
+        std::string tunnel = lower_str_ascii(tags->s("tunnel"));
+        std::string covered = lower_str_ascii(tags->s("covered"));
         // Tunnel ways stay in the route graph: the route drives into the bore, the ground
         // is raised over it and the scenery builder draws the bore rails and the portals.
-        // They are not drawn as open-air tracks (see prepare_tracks).
-        bool is_tunnel = !tunnel.empty() && tunnel != "no";
+        // They are not drawn as open-air tracks (see prepare_tracks). Only an explicit
+        // tunnel or covered tag marks a tunnel; a lower layer alone does not.
+        bool is_tunnel = (!tunnel.empty() && tunnel != "no" && tunnel != "false" && tunnel != "0") ||
+                         covered == "yes" || covered == "true" || covered == "1";
         if (is_dead(*tags)) continue;
         const JValue *nodes = e.get("nodes");
         const JValue *geom = e.get("geometry");
