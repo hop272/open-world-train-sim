@@ -15,10 +15,10 @@ const FONT_BOLD := "res://ui/fonts/LiberationSans-Bold.ttf"
 const RouteTileStream = preload("res://core/route_tile_stream.gd")
 
 const USER_AGENT := "OpenWorldTrainSim/0.2.0 (Open World Mode; https://github.com/hop272/open-world-train-sim)"
+# Live Overpass mirrors only. Dead entries (overpass.osm.lat: DNS gone,
+# maps.vk.com: 404, maps.mail.ru: no answer here) cost one full request
+# timeout each before the first good mirror is tried.
 const OVERPASS_MIRRORS := [
-	"https://overpass.osm.lat/api/interpreter",
-	"https://maps.vk.com/api/interpreter",
-	"https://maps.mail.ru/osm/tools/overpass/api/interpreter",
 	"https://z.overpass-api.de/api/interpreter",
 	"https://overpass-api.de/api/interpreter",
 	"https://overpass.openstreetmap.fr/api/interpreter",
@@ -145,6 +145,8 @@ var _nwr = null
 var _corridor_point := {}
 var _corridor_bbox := {}
 var _corridor_mirror := 0
+var _corridor_tries := 0
+var _corridor_last_err := ""
 var _corridor_step := ""
 var _corridor_dem_list: Array = []
 var _corridor_dem_i := 0
@@ -223,7 +225,7 @@ func _build_http() -> void:
 	add_child(_http_tiles)
 	_http_tiles.request_completed.connect(_on_tile_done)
 	_http_corridor = HTTPRequest.new()
-	_http_corridor.timeout = 100.0
+	_http_corridor.timeout = 60.0
 	_http_corridor.body_size_limit = -1
 	add_child(_http_corridor)
 	_http_corridor.request_completed.connect(_on_corridor_done)
@@ -1192,7 +1194,7 @@ func _on_tile_done(result: int, code: int, _headers: PackedStringArray, body: Pa
 	var ok := false
 	var errmsg := ""
 	if result != HTTPRequest.RESULT_SUCCESS:
-		errmsg = "network error: %s" % _http_error_text(result)
+		errmsg = "the map service could not be reached (%s)" % _http_error_text(result)
 	elif code != 200:
 		errmsg = "HTTP %d" % code
 	else:
@@ -1368,9 +1370,6 @@ func cached_area_for_point(point: Dictionary) -> Dictionary:
 		return {}
 	var rail_file := str(plan.get("rail_osm_file", ""))
 	if rail_file == "" or not FileAccess.file_exists(rail_file):
-		var old2 := _find_cached_area(pts)
-		if not old2.is_empty():
-			return old2
 		return {}
 	# DEM tiles must cover the route profile.
 	var d := DirAccess.open(cache)
@@ -1395,15 +1394,16 @@ func cached_area_for_point(point: Dictionary) -> Dictionary:
 				break
 		if not hit:
 			return {}
-	# The start tile(s) must be in the versioned tile cache; later tiles may
-	# still be missing and are fetched while driving.
+	# The start tile(s) must be in the versioned tile cache and must parse as
+	# map data; later tiles may still be missing and are fetched while driving.
+	# A bad or stale cached tile is thrown away here so it is fetched again.
 	for i in plan.get("start_indices", []):
-		if not RouteTileStream.file_ok(str(chunks[int(i)]["file"])):
-			# An older cache with the single merged OSM file still works on the
-			# old path: use it instead of downloading again.
-			var old := _find_cached_area(pts)
-			if not old.is_empty():
-				return old
+		var f := str(chunks[int(i)]["file"])
+		var pr := RouteTileStream.file_problem(f)
+		if pr != "":
+			if FileAccess.file_exists(f):
+				print("[map] start-area tile %s %s; removed from the cache, it will be fetched again" % [f.get_file(), pr])
+				DirAccess.remove_absolute(f)
 			return {}
 	return {"area": str(plan.get("area", "")), "_tile_plan": plan, "_rail_osm_file": rail_file}
 
@@ -1627,10 +1627,16 @@ func _start_corridor_fetch(point: Dictionary, pts: PackedFloat64Array) -> void:
 		if int(i) >= 0 and int(i) < all_chunks.size():
 			var ch: Dictionary = all_chunks[int(i)].duplicate()
 			ch["query"] = qs[int(i)] if int(i) < qs.size() else ""
+			# A good cached start tile is kept and checked again before the line
+			# is built; only missing or bad tiles go to the network.
+			if RouteTileStream.file_ok(str(ch.get("file", ""))):
+				continue
 			_corridor_chunks.append(ch)
 	_corridor_chunk_i = 0
 	_corridor_part_paths.clear()
 	_corridor_mirror = 0
+	_corridor_tries = 0
+	_corridor_last_err = ""
 	_corridor_step = "osm"
 	var dem_n := 0
 	for la in range(int(floor(float(_corridor_bbox["south"]))), int(floor(float(_corridor_bbox["north"]))) + 1):
@@ -1642,14 +1648,39 @@ func _start_corridor_fetch(point: Dictionary, pts: PackedFloat64Array) -> void:
 	if _proof_log:
 		print("[OW_MAP_PROOF] download_start area=%s chunks=%d route_tiles=%d dem_tiles=%d total=%d" % [_corridor_area, _corridor_chunks.size(), all_chunks.size(), dem_n, _dl_total])
 	queue_redraw()
-	_corridor_osm_request()
+	if _corridor_chunks.is_empty():
+		if _proof_log:
+			print("[OW_MAP_PROOF] download_skip_tiles area=%s (all start tiles cached and valid)" % _corridor_area)
+		_corridor_start_dem()
+	else:
+		_corridor_osm_request()
+
+
+# Plain message for a start-area tile that cannot be fetched, with the tile,
+# the step and what went wrong.
+func _corridor_tile_abort(errmsg: String) -> void:
+	var n := _corridor_chunks.size()
+	var where := "tile 1 of 1"
+	if n > 0:
+		var bb: Dictionary = _corridor_chunks[clampi(_corridor_chunk_i, 0, n - 1)]
+		where = "tile %d of %d (south %.3f, west %.3f, north %.3f, east %.3f)" % [clampi(_corridor_chunk_i, 0, n - 1) + 1, n, float(bb.get("south", 0.0)), float(bb.get("west", 0.0)), float(bb.get("north", 0.0)), float(bb.get("east", 0.0))]
+	var why := errmsg if errmsg != "" else "the map service did not answer"
+	var msg := "Could not get the start-area OpenStreetMap map data for %s: %s. Step: start-area map data. %s Check your internet connection, then press START DRIVING to try again." % [_corridor_area, why, where]
+	_corridor_cleanup_parts()
+	_corridor_abort(msg)
 
 
 func _corridor_osm_request() -> void:
 	if _corridor_mirror >= OVERPASS_MIRRORS.size():
-		_corridor_cleanup_parts()
-		_corridor_abort(_ow.plain_map_error("all mirrors failed"))
-		return
+		if _corridor_tries < 1:
+			# One full retry round on a fetch or parse failure.
+			_corridor_tries += 1
+			_corridor_mirror = 0
+			if _proof_log:
+				print("[OW_MAP_PROOF] download_retry chunk=%d err=%s" % [_corridor_chunk_i + 1, _corridor_last_err])
+		else:
+			_corridor_tile_abort(_corridor_last_err if _corridor_last_err != "" else _ow.plain_map_error("all mirrors failed"))
+			return
 	var bb: Dictionary = _corridor_chunks[_corridor_chunk_i]
 	_status = "Getting OpenStreetMap data for this route… (%d of %d)" % [_corridor_chunk_i + 1, _corridor_chunks.size()]
 	_dl_update("Downloading map data", _dl_done, _dl_total)
@@ -1675,28 +1706,29 @@ func _on_corridor_done(result: int, code: int, _headers: PackedStringArray, body
 	var txt := ""
 	var errmsg := ""
 	if result != HTTPRequest.RESULT_SUCCESS:
-		errmsg = "network error: %s" % _http_error_text(result)
+		errmsg = "the map service could not be reached (%s)" % _http_error_text(result)
 	elif code != 200:
 		errmsg = "HTTP %d" % code
 	else:
 		txt = body.get_string_from_utf8()
-		var st := txt.strip_edges()
-		if st == "":
-			errmsg = "empty Overpass reply"
-		elif not st.begins_with("{"):
-			errmsg = "not Overpass JSON"
-		elif txt.find("\"elements\"") < 0:
-			errmsg = "empty Overpass reply"
-		else:
-			ok = true
+		errmsg = RouteTileStream.text_problem(txt)
+		ok = errmsg == ""
 	if ok:
 		var path := str(_corridor_chunks[_corridor_chunk_i].get("file", _corridor_part_path(_corridor_chunk_i)))
 		if not _write_file_text(path, txt):
 			_corridor_cleanup_parts()
-			_corridor_abort("Could not save OpenStreetMap data to " + path)
+			_corridor_abort("Could not save the start-area OpenStreetMap map data for %s: cannot write %s. Check free disk space, then press START DRIVING to try again." % [_corridor_area, path])
 			return
+		var pcheck := RouteTileStream.file_problem(path)
+		if pcheck != "":
+			DirAccess.remove_absolute(path)
+			errmsg = "the saved tile %s" % pcheck
+			ok = false
+	if ok:
 		_corridor_chunk_i += 1
 		_corridor_mirror = 0
+		_corridor_tries = 0
+		_corridor_last_err = ""
 		_dl_done += 1
 		_dl_update("Downloading map data", _dl_done, _dl_total)
 		if _proof_log:
@@ -1706,12 +1738,18 @@ func _on_corridor_done(result: int, code: int, _headers: PackedStringArray, body
 		else:
 			_corridor_start_dem()
 	else:
+		_corridor_last_err = errmsg
 		_corridor_mirror += 1
 		if _corridor_mirror < OVERPASS_MIRRORS.size():
 			_corridor_osm_request()
+		elif _corridor_tries < 1:
+			_corridor_tries += 1
+			_corridor_mirror = 0
+			if _proof_log:
+				print("[OW_MAP_PROOF] download_retry chunk=%d err=%s" % [_corridor_chunk_i + 1, errmsg])
+			_corridor_osm_request()
 		else:
-			_corridor_cleanup_parts()
-			_corridor_abort(_ow.plain_map_error(errmsg))
+			_corridor_tile_abort(errmsg)
 
 
 func _corridor_merge_and_dem() -> void:

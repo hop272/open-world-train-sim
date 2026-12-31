@@ -132,6 +132,10 @@ func _ready() -> void:
 	if blur_dir != "":
 		await load("res://core/blur_proof.gd").new().run(self, blur_dir)
 		return
+	var start_tile_dir := OS.get_environment("OW_START_TILE_PROOF").strip_edges()
+	if start_tile_dir != "":
+		await load("res://core/start_tile_proof.gd").new().run(self, start_tile_dir)
+		return
 	var map_dir := OS.get_environment("OW_MAP_SHOTS")
 	if map_dir != "":
 		await _run_map_proof(map_dir)
@@ -677,6 +681,27 @@ func _wait_drive_ready(max_s: float = 900.0) -> bool:
 	return false
 
 
+# Plain reason why the start-area tile files that the world core will read are
+# not usable, or an empty problem when they are all there and parse as map data.
+func _start_tiles_problem(point: Dictionary) -> Dictionary:
+	var tp = point.get("_tile_plan", {})
+	if not (tp is Dictionary) or (tp as Dictionary).is_empty():
+		return {"problem": "", "file": ""}
+	var chunks: Array = (tp as Dictionary).get("chunks", [])
+	var idxs: Array = (tp as Dictionary).get("start_indices", [])
+	if idxs.is_empty():
+		return {"problem": "no start tile is listed for this route", "file": ""}
+	for i in idxs:
+		var ii := int(i)
+		if ii < 0 or ii >= chunks.size():
+			return {"problem": "the start tile list is bad", "file": ""}
+		var f := str(chunks[ii].get("file", ""))
+		var pr := RouteTileStream.file_problem(f)
+		if pr != "":
+			return {"problem": pr, "file": f}
+	return {"problem": "", "file": ""}
+
+
 func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) -> Dictionary:
 	var t_all := Time.get_ticks_msec()
 	if _paused:
@@ -702,17 +727,27 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 	var map_source := str(store.settings.get("map_source", "All")) if store != null else "All"
 	# Missing area data: download on the loading screen, with real file counts.
 	# NWR only still downloads OpenStreetMap for stations, signals and lineside.
-	if map_screen != null and map_screen.has_method("cached_area_for_point"):
-		var cached: Dictionary = map_screen.cached_area_for_point(point)
+	# Before the line is built the start-area tile files are checked: a bad or
+	# stale cached tile is removed and fetched again, and the check runs once
+	# more on the files the world core will really read.
+	var start_ok := false
+	for attempt in range(1, 3):
+		var cached: Dictionary = {}
+		if map_screen != null and map_screen.has_method("cached_area_for_point"):
+			cached = map_screen.cached_area_for_point(point)
 		if not cached.is_empty():
 			point["area"] = str(cached.get("area", ""))
+			if cached.has("_tile_plan"):
+				point["_tile_plan"] = cached["_tile_plan"]
+			if cached.has("_rail_osm_file"):
+				point["_rail_osm_file"] = str(cached["_rail_osm_file"])
 			print("[game] data cached for %s: area=%s" % [route_title, str(point["area"])])
 			if proof_on:
 				print("[OW_MAP_FIRST_PROOF] cached=true area=%s title='%s'" % [str(point["area"]), route_title])
-		elif map_screen.has_method("start_route_download_for_point"):
-			print("[game] downloading data for %s on the loading screen" % route_title)
+		elif map_screen != null and map_screen.has_method("start_route_download_for_point"):
+			print("[game] downloading data for %s on the loading screen (attempt %d)" % [route_title, attempt])
 			if proof_on:
-				print("[OW_MAP_FIRST_PROOF] cached=false title='%s'" % route_title)
+				print("[OW_MAP_FIRST_PROOF] cached=false title='%s' attempt=%d" % [route_title, attempt])
 			if _loading_layer != null:
 				_loading_layer.update_progress({"stage": "Downloading data for this route", "detail": "", "progress": 0.0, "steps_done": 0, "steps_total": 0})
 			var started: bool = map_screen.start_route_download_for_point(point)
@@ -760,6 +795,39 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 				_load_note = note
 				print("[game] could not download %s: %s" % [route_title, note])
 				return {"ok": false, "note": note}
+		# A finished download covers the route tiles and DEM tiles. Without a
+		# download, build the tile plan from the map screen so a plan is ready.
+		var tp0 = point.get("_tile_plan", {})
+		var rf0 := str(point.get("_rail_osm_file", ""))
+		if (not (tp0 is Dictionary) or (tp0 as Dictionary).is_empty() or rf0 == "" or not FileAccess.file_exists(rf0)) and map_screen != null and map_screen.has_method("route_tile_plan_for_point"):
+			var tp2: Dictionary = map_screen.route_tile_plan_for_point(point)
+			if not tp2.is_empty():
+				point["_tile_plan"] = tp2
+				point["_rail_osm_file"] = str(point.get("_rail_osm_file", ""))
+		var chk: Dictionary = _start_tiles_problem(point)
+		var prob := str(chk.get("problem", ""))
+		if prob == "":
+			start_ok = true
+			break
+		var bad_file := str(chk.get("file", ""))
+		print("[game] start-area map data for %s is not usable: %s %s" % [str(point.get("area", "")), bad_file.get_file() if bad_file != "" else "(no file)", prob])
+		if bad_file != "" and FileAccess.file_exists(bad_file):
+			DirAccess.remove_absolute(bad_file)
+		if attempt >= 2 or map_screen == null or not map_screen.has_method("start_route_download_for_point"):
+			break
+		print("[game] fetching the start-area map data again for %s" % route_title)
+	if not start_ok:
+		var chk2: Dictionary = _start_tiles_problem(point)
+		var bad2 := str(chk2.get("file", ""))
+		note = "The line could not be built: the start-area OpenStreetMap map data for %s is not usable. Tile %s %s. Step: checking the start-area map data before the build. Check your internet connection and free disk space, then press START DRIVING to try again." % [str(point.get("area", "")), bad2.get_file() if bad2 != "" else "(no file)", str(chk2.get("problem", "is missing"))]
+		_hide_loading()
+		if map_screen != null:
+			map_screen.on_drive_finished(false, note)
+		_restore_menu_after_fail(from_map)
+		_load_state = "failed"
+		_load_note = note
+		print("[game] could not build %s: %s" % [route_title, note])
+		return {"ok": false, "note": note}
 	if not point.has("opts") or not (point["opts"] is Dictionary):
 		point["opts"] = {}
 	point["opts"]["nwr_zip"] = str(store.settings.get("nwr_zip", "")) if store != null else ""
@@ -768,29 +836,33 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 	# stream from the worker threads while driving.
 	var tp = point.get("_tile_plan", {})
 	var rail_file := str(point.get("_rail_osm_file", ""))
-	if (not (tp is Dictionary) or (tp as Dictionary).is_empty() or rail_file == "" or not FileAccess.file_exists(rail_file)) and map_screen != null and map_screen.has_method("route_tile_plan_for_point"):
+	if (not (tp is Dictionary) or (tp as Dictionary).is_empty()) and map_screen != null and map_screen.has_method("route_tile_plan_for_point"):
 		var tp2: Dictionary = map_screen.route_tile_plan_for_point(point)
 		if not tp2.is_empty():
 			tp = tp2
 			rail_file = str(point.get("_rail_osm_file", ""))
-	if tp is Dictionary and not (tp as Dictionary).is_empty() and rail_file != "" and FileAccess.file_exists(rail_file):
+	var start_files := PackedStringArray()
+	var start_bounds := PackedFloat64Array()
+	var start_indices := PackedInt32Array()
+	if tp is Dictionary and not (tp as Dictionary).is_empty():
 		var all_chunks: Array = (tp as Dictionary).get("chunks", [])
-		var files := PackedStringArray()
-		var bounds := PackedFloat64Array()
-		var indices := PackedInt32Array()
 		for i in (tp as Dictionary).get("start_indices", []):
 			var ii := int(i)
 			if ii < 0 or ii >= all_chunks.size():
 				continue
 			var ch: Dictionary = all_chunks[ii]
-			files.append(str(ch["file"]))
-			bounds.append_array(PackedFloat64Array([float(ch["lat0"]), float(ch["lon0"]), float(ch["lat1"]), float(ch["lon1"])]))
-			indices.append(ii)
+			start_files.append(str(ch["file"]))
+			start_bounds.append_array(PackedFloat64Array([float(ch["lat0"]), float(ch["lon0"]), float(ch["lat1"]), float(ch["lon1"])]))
+			start_indices.append(ii)
+	if start_files.size() > 0:
 		point["opts"]["lazy_data"] = true
-		point["opts"]["osm_tile_files"] = files
-		point["opts"]["osm_tile_bounds"] = bounds
-		point["opts"]["osm_tile_indices"] = indices
-		point["opts"]["rail_osm_file"] = rail_file
+		point["opts"]["osm_tile_files"] = start_files
+		point["opts"]["osm_tile_bounds"] = start_bounds
+		point["opts"]["osm_tile_indices"] = start_indices
+		if rail_file != "" and FileAccess.file_exists(rail_file):
+			point["opts"]["rail_osm_file"] = rail_file
+		else:
+			print("[game] no OSM rail cache for %s; the world core uses the start-area map data" % route_title)
 	else:
 		print("[game] tile plan unavailable for %s" % route_title)
 	print("[game] map source: %s (nwr_zip=%s)" % [map_source, str(point["opts"]["nwr_zip"])])
