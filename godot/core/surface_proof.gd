@@ -222,8 +222,8 @@ func run(host, out_dir: String) -> void:
 	# Low fallback timing (all heavy layers off, 3D scale 0.67) at the same camera.
 	host._set_quality("Low")
 	if host._fx != null:
-		if host._fx._blur_layer != null:
-			host._fx._blur_layer.visible = false
+		if host._fx._blur_fx != null:
+			host._fx._blur_fx.strength = 0.0
 		host._fx.wetness = 1.0
 		host._fx._wet_target = 1.0
 		host._fx._apply_wetness(true)

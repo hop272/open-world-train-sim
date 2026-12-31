@@ -4,7 +4,9 @@ extends Node
 #    wet ground puddles);
 #  * final colour grade, gentle vignette and film grain (canvas layer under the
 #    HUD, above the sharpen layer);
-#  * light motion blur at speed and on camera swing (under the grade layer);
+#  * light motion blur at speed and on camera swing (compute pass in the 3D
+#    pass before tonemapping, below the grade and HUD layers; off by default;
+#    depth-limited to nearby lineside pixels);
 #  * particles: soft continuous exhaust and under-loco smoke, steam, wheel dust,
 #    rail spray, brake dust, rain with ground and train splashes, snow and
 #    lineside debris, with a hard count cap and a Reduced / Off setting;
@@ -15,7 +17,6 @@ extends Node
 
 const WorldLook = preload("res://core/world_look.gd")
 const TrainLook = preload("res://core/train_look.gd")
-const BLUR_SHADER := "res://core/shaders/motion_blur.gdshader"
 const SHARPEN_SHADER := "res://core/shaders/sharpen.gdshader"
 const GRADE_SHADER := "res://core/shaders/grade_post.gdshader"
 
@@ -44,8 +45,7 @@ var _vp: SubViewport
 var _mcam: Camera3D
 var _water_nodes: Array = []
 var _scan_t := 0.0
-var _blur_layer: CanvasLayer
-var _blur_mat: ShaderMaterial
+var _blur_fx
 var _blur_strength := 0.0
 var _prev_cam_fwd := Vector3(0, 0, 1)
 var _prev_cam_init := false
@@ -70,7 +70,7 @@ var _grade_mat: ShaderMaterial
 var grade_on := true
 var grade_enabled := true
 var film_look_on := true
-var motion_blur_on := true
+var motion_blur_on := false
 var light_shafts_on := true
 var particles_mode := "Full"
 var _master_off := false
@@ -141,7 +141,7 @@ func apply_options() -> void:
 		_sharpen_mat.set_shader_parameter("strength", sharpen_amount if sharpen_on else 0.0)
 	if _sharpen_layer != null:
 		_sharpen_layer.visible = sharpen_on and sharpen_amount > 0.001
-	motion_blur_on = bool(s.get("motion_blur", true))
+	motion_blur_on = bool(s.get("motion_blur", false))
 	film_look_on = bool(s.get("film_look", true))
 	light_shafts_on = bool(s.get("light_shafts", true))
 	particles_mode = str(s.get("particles", "Full"))
@@ -230,20 +230,19 @@ func _build_sharpen() -> void:
 
 
 func _build_blur() -> void:
-	_blur_layer = CanvasLayer.new()
-	_blur_layer.name = "MotionBlur"
-	_blur_layer.layer = 2
-	add_child(_blur_layer)
-	var rect := ColorRect.new()
-	rect.name = "BlurRect"
-	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_blur_mat = ShaderMaterial.new()
-	_blur_mat.shader = load(BLUR_SHADER)
-	_blur_mat.set_shader_parameter("strength", 0.0)
-	rect.material = _blur_mat
-	_blur_layer.add_child(rect)
-	_blur_layer.visible = false
+	# A compute pass after the 3D transparent pass, before tonemapping: a
+	# canvas layer cannot read the depth buffer, and a 3D screen-reading quad
+	# would be tonemapped a second time. The HUD, minimap, grade and sharpen
+	# layers draw after the 3D pass, so they stay outside it.
+	if _blur_fx != null:
+		_blur_fx._shutdown()
+	_blur_fx = load("res://core/motion_blur_effect.gd").new()
+	var env: WorldEnvironment = nodes.get("env", null)
+	if env == null:
+		return
+	var comp := Compositor.new()
+	comp.compositor_effects = [_blur_fx]
+	env.compositor = comp
 
 
 func _build_grade() -> void:
@@ -703,8 +702,6 @@ func set_planar_enabled(on: bool) -> void:
 func set_quality(q: String) -> void:
 	quality = q if ["Low", "Medium", "High"].has(q) else "Medium"
 	_planar_on = quality != "Low" and not _no_planar and not WorldLook.reflections_off()
-	if _blur_layer != null:
-		_blur_layer.visible = quality != "Low" and motion_blur_on and not capture_clean and not _master_off
 	if _vp != null:
 		_vp.render_target_update_mode = SubViewport.UPDATE_ONCE if _planar_on else SubViewport.UPDATE_DISABLED
 		_vp.scaling_3d_scale = 0.7 if quality == "High" else 0.5
@@ -899,10 +896,16 @@ func _update_blur(delta: float) -> void:
 			target *= 0.7
 		target = minf(target, 0.032)
 	_blur_strength = lerpf(_blur_strength, target, clampf(delta * 5.0, 0.0, 1.0))
-	if _blur_mat != null:
-		_blur_mat.set_shader_parameter("strength", _blur_strength)
-	if _blur_layer != null:
-		_blur_layer.visible = blur_on and _blur_strength > 0.0004
+	if _blur_fx != null:
+		# Zero strength passes every pixel through unchanged.
+		_blur_fx.strength = _blur_strength if blur_on else 0.0
+		if cam != null:
+			# Focus of expansion: where the direction of travel lies on
+			# screen. The blur spreads near pixels sideways away from it.
+			var vp_sz: Vector2 = get_viewport().get_visible_rect().size
+			var fp: Vector2 = cam.unproject_position(cam.global_position - cam.global_transform.basis.z * 300.0)
+			_blur_fx.center = Vector2(clampf(fp.x / maxf(vp_sz.x, 1.0), 0.15, 0.85), clampf(fp.y / maxf(vp_sz.y, 1.0), 0.15, 0.85))
+			_blur_fx.cam_near = cam.near
 
 
 # Final grade: colour follows time and weather, vignette and grain follow the
