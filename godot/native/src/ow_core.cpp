@@ -3965,6 +3965,39 @@ World::CurveProofResult World::curve_proof(double s0, double s1) const {
             }
         }
     }
+    // Rail centreline (the driven track, not the route): nearest track point at
+    // each 1 m route station and the turn between successive track segments.
+    // A kinked joint shows as a large turn over 1 m (small curve radius).
+    {
+        int hint_t = -1, hint_s = -1, prev_t = -1;
+        V2 prev_dir{0, 0};
+        bool have_prev = false;
+        for (double s = gs0; s <= gs1 + 0.01; s += 1.0) {
+            V2 p, d, l;
+            I.route_frame(s, p, d, l);
+            double gap = 1e15, fy = 0;
+            int ti = hint_t, si = hint_s;
+            I.nearest_track_hint(p.x, p.z, hint_t, hint_s, &gap, &fy, &ti, &si);
+            if (ti < 0 || ti >= (int)I.tracks.size() || si < 0 || si + 1 >= (int)I.tracks[(size_t)ti].pts.size() || gap > 6.0)
+                continue;
+            const Track &tr = I.tracks[(size_t)ti];
+            V2 dir = norm2(tr.pts[(size_t)si + 1] - tr.pts[(size_t)si]);
+            hint_t = ti; hint_s = si;
+            out.rail_gap = std::max(out.rail_gap, gap);
+            if (have_prev) {
+                if (ti != prev_t) out.rail_switches++;
+                else {
+                    double ang = std::acos(clampd(dot2(prev_dir, dir), -1.0, 1.0)) * 180.0 / 3.14159265358979323846;
+                    out.rail_turn_sum += ang;
+                    out.rail_samples++;
+                    if (ang > out.rail_max_angle) { out.rail_max_angle = ang; out.rail_s = s; }
+                }
+            }
+            prev_dir = dir; prev_t = ti; have_prev = true;
+        }
+        out.rail_mean_angle = out.rail_samples > 0 ? out.rail_turn_sum / (double)out.rail_samples : 0.0;
+        out.rail_min_radius = out.rail_max_angle > 1e-9 ? 1.0 / (out.rail_max_angle * 3.14159265358979323846 / 180.0) : 0.0;
+    }
     return out;
 }
 
@@ -4782,21 +4815,27 @@ void World::build_track() {
                     double y = tr.y[i];
                     base[i] = rails.vert_count();
                     float v = (float)(tr.arc[i] / 2.0);
+                    // One vertex pair per profile edge, with that edge's face normal:
+                    // the flat head top gets a true up normal (polished running
+                    // surface), the head sides, web and foot get rust-side normals.
                     for (int e = 0; e < 12; ++e) {
-                        double a = prof[e][0], b = prof[e][1] * scale_h;
-                        Vec3 pos{rc.x + l.x * a, y + b, rc.z + l.z * a};
-                        Vec3 n{en[e].x * l.x, en[e].y, en[e].x * l.z};
-                        // U = height in the rail profile: 0 at the foot bottom, 1 at the rail top.
-                        float hfrac = (float)((b + 0.175 * scale_h) / (0.175 * scale_h));
-                        rails.add_vertex(pos, norm3(n), hfrac, v);
+                        Vec3 ne = norm3(Vec3{en[e].x * l.x, en[e].y, en[e].x * l.z});
+                        for (int q = 0; q < 2; ++q) {
+                            int vi = (e + q) % 12;
+                            double a = prof[vi][0], b = prof[vi][1] * scale_h;
+                            Vec3 pos{rc.x + l.x * a, y + b, rc.z + l.z * a};
+                            // U = height in the rail profile: 0 at the foot bottom, 1 at the rail top.
+                            float hfrac = (float)((b + 0.175 * scale_h) / (0.175 * scale_h));
+                            rails.add_vertex(pos, ne, hfrac, v);
+                        }
                     }
                 }
                 for (size_t i = 0; i + 1 < tr.pts.size(); ++i) {
                     V2 tan = norm2(tr.pts[i + 1] - tr.pts[i]);
                     V2 l = perp2(tan);
                     for (int e = 0; e < 12; ++e) {
-                        int e1 = (e + 1) % 12;
-                        uint32_t a = base[i] + e, b = base[i] + e1, c = base[i + 1] + e1, d = base[i + 1] + e;
+                        uint32_t a = base[i] + e * 2, b = base[i] + e * 2 + 1;
+                        uint32_t c = base[i + 1] + e * 2 + 1, d = base[i + 1] + e * 2;
                         Vec3 nn{en[e].x * l.x, en[e].y, en[e].x * l.z};
                         Vec3 pa = V3(rails.pos[a * 3], rails.pos[a * 3 + 1], rails.pos[a * 3 + 2]);
                         Vec3 pb = V3(rails.pos[b * 3], rails.pos[b * 3 + 1], rails.pos[b * 3 + 2]);
@@ -5460,21 +5499,27 @@ static void emit_track_piece(const WorldConfig &cfg, const Track &tr, const std:
                 V2 rc = smp.p + l * lat0;
                 base[k] = rails.vert_count();
                 float v = (float)(smp.arc / 2.0);
+                // One vertex pair per profile edge, with that edge's face normal:
+                // the flat head top gets a true up normal (polished running
+                // surface), the head sides, web and foot get rust-side normals.
                 for (int e = 0; e < 12; ++e) {
-                    double pa = prof[e][0], pb = prof[e][1] * scale_h;
-                    Vec3 pos{rc.x + l.x * pa, smp.y + pb, rc.z + l.z * pa};
-                    Vec3 n{en[e].x * l.x, en[e].y, en[e].x * l.z};
-                    // U = height in the rail profile: 0 at the foot bottom, 1 at the rail top.
-                    float hfrac = (float)((pb + 0.175 * scale_h) / (0.175 * scale_h));
-                    rails.add_vertex(pos, norm3(n), hfrac, v);
+                    Vec3 ne = norm3(Vec3{en[e].x * l.x, en[e].y, en[e].x * l.z});
+                    for (int q = 0; q < 2; ++q) {
+                        int vi = (e + q) % 12;
+                        double pa = prof[vi][0], pb = prof[vi][1] * scale_h;
+                        Vec3 pos{rc.x + l.x * pa, smp.y + pb, rc.z + l.z * pa};
+                        // U = height in the rail profile: 0 at the foot bottom, 1 at the rail top.
+                        float hfrac = (float)((pb + 0.175 * scale_h) / (0.175 * scale_h));
+                        rails.add_vertex(pos, ne, hfrac, v);
+                    }
                 }
             }
             for (size_t k = 0; k + 1 < cnt; ++k) {
                 V2 tan = norm2(sm[a + k + 1].p - sm[a + k].p);
                 V2 l = perp2(tan);
                 for (int e = 0; e < 12; ++e) {
-                    int e1 = (e + 1) % 12;
-                    uint32_t va = base[k] + e, vb = base[k] + e1, vc = base[k + 1] + e1, vd = base[k + 1] + e;
+                    uint32_t va = base[k] + e * 2, vb = base[k] + e * 2 + 1;
+                    uint32_t vc = base[k + 1] + e * 2 + 1, vd = base[k + 1] + e * 2;
                     Vec3 nn{en[e].x * l.x, en[e].y, en[e].x * l.z};
                     Vec3 pa = V3(rails.pos[va * 3], rails.pos[va * 3 + 1], rails.pos[va * 3 + 2]);
                     Vec3 pb = V3(rails.pos[vb * 3], rails.pos[vb * 3 + 1], rails.pos[vb * 3 + 2]);

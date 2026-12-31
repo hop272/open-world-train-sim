@@ -948,6 +948,13 @@ public:
         d["nwr_connectors"] = cp.nwr_connectors;
         d["nwr_joint_angle_before"] = cp.nwr_joint_angle_before;
         d["nwr_joint_angle_after"] = cp.nwr_joint_angle_after;
+        d["rail_max_angle"] = cp.rail_max_angle;
+        d["rail_mean_angle"] = cp.rail_mean_angle;
+        d["rail_min_radius_m"] = cp.rail_min_radius;
+        d["rail_max_angle_s"] = cp.rail_s;
+        d["rail_gap"] = cp.rail_gap;
+        d["rail_samples"] = cp.rail_samples;
+        d["rail_switches"] = cp.rail_switches;
         return d;
     }
     double route_length() const { return world_.stats.route_len; }

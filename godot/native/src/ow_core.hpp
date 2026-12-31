@@ -256,6 +256,11 @@ public:
         double nwr_connector_angle_after = 0.0;
         int nwr_measured_points = 0, nwr_track_joints_before = 0, nwr_track_joints_after = 0, nwr_connectors = 0;
         double nwr_joint_angle_before = 0.0, nwr_joint_angle_after = 0.0;
+        // Rail centreline (the driven track, not the route): turn between
+        // successive 1 m track samples, worst joint and its curve radius.
+        double rail_max_angle = 0.0, rail_mean_angle = 0.0, rail_min_radius = 0.0, rail_s = 0.0, rail_gap = 0.0;
+        double rail_turn_sum = 0.0;
+        int rail_samples = 0, rail_switches = 0;
     };
     CurveProofResult curve_proof(double s0, double s1) const;
 
