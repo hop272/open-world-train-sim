@@ -452,6 +452,10 @@ public:
         read_opt(opts, "slope_width_cap", cfg.slope_width_cap);
         read_opt(opts, "underside_below", cfg.underside_below);
         read_opt(opts, "tile_len", cfg.tile_len);
+        if (opts.has("route_trip_end_lat") && opts.has("route_trip_end_lon")) {
+            cfg.route_trip_end_lat = (double)opts["route_trip_end_lat"];
+            cfg.route_trip_end_lon = (double)opts["route_trip_end_lon"];
+        }
         if (opts.has("route_lat") && opts.has("route_lon")) {
             PackedFloat64Array rl = opts["route_lat"];
             PackedFloat64Array ro = opts["route_lon"];

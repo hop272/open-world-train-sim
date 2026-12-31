@@ -106,10 +106,13 @@ public:
         d["message"] = S(rp.error);
         if (!rp.ok) return d;
         Dictionary pd;
+        const int trip_n = rp.trip_point_count > 0 && rp.trip_point_count <= (int)rp.points.size() ? rp.trip_point_count : (int)rp.points.size();
         pd["start_lat"] = rp.points.empty() ? start_lat : rp.points.front().lat;
         pd["start_lon"] = rp.points.empty() ? start_lon : rp.points.front().lon;
-        pd["end_lat"] = rp.points.empty() ? end_lat : rp.points.back().lat;
-        pd["end_lon"] = rp.points.empty() ? end_lon : rp.points.back().lon;
+        pd["end_lat"] = rp.points.empty() ? end_lat : rp.points[(size_t)trip_n - 1].lat;
+        pd["end_lon"] = rp.points.empty() ? end_lon : rp.points[(size_t)trip_n - 1].lon;
+        pd["route_end_lat"] = rp.points.empty() ? end_lat : rp.points.back().lat;
+        pd["route_end_lon"] = rp.points.empty() ? end_lon : rp.points.back().lon;
         PackedFloat64Array pts;
         pts.resize((int64_t)rp.points.size() * 2);
         for (size_t i = 0; i < rp.points.size(); ++i) {
@@ -118,6 +121,8 @@ public:
         }
         pd["points"] = pts;
         pd["length_m"] = rp.length_m;
+        pd["route_length_m"] = rp.route_length_m;
+        pd["overrun_m"] = rp.overrun_m;
         Array stations;
         stations.append(start_name);
         stations.append(end_name);

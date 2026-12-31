@@ -64,11 +64,19 @@ struct Info {
     double last_open_ms = 0.0;
 };
 
+// How far the line runs past the chosen end point (the last station or click)
+// where the track data continues. The route stops at the data end, or here.
+constexpr double ROUTE_OVERRUN_M = 400.0;
+
 struct RoutePlan {
     bool ok = false;
     std::string error;
+    // points = trip points (start to end) + the overrun tail past the end.
     std::vector<LatLon> points;
-    double length_m = 0.0;
+    int trip_point_count = 0;   // points that belong to the start-to-end trip
+    double length_m = 0.0;      // trip length, start to end
+    double route_length_m = 0.0; // full route length with the tail
+    double overrun_m = 0.0;     // tail length past the end point
     double start_snap_m = 0.0, end_snap_m = 0.0;
     int links_used = 0;
     bool can_drive = false;

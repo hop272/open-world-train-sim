@@ -902,6 +902,93 @@ std::vector<LatLon> link_sub(const Link& L, int seg0, double t0, int seg1, doubl
     return out;
 }
 
+// Append points of seg to out until acc reaches limit; returns true when the
+// limit is reached (the last point is cut at the limit).
+bool append_limited(std::vector<LatLon>& out, const std::vector<LatLon>& seg, double& acc, double limit) {
+    for (size_t i = 0; i < seg.size(); ++i) {
+        if (out.empty()) { out.push_back(seg[i]); continue; }
+        double d = Store::haversine_m(out.back(), seg[i]);
+        if (d < 1e-6) continue;
+        if (acc + d >= limit - 1e-9) {
+            double u = std::max(0.0, std::min(1.0, (limit - acc) / d));
+            if (u > 0.0) {
+                LatLon q{out.back().lat + (seg[i].lat - out.back().lat) * u,
+                         out.back().lon + (seg[i].lon - out.back().lon) * u};
+                out.push_back(q);
+            }
+            acc = limit;
+            return true;
+        }
+        acc += d;
+        out.push_back(seg[i]);
+    }
+    return false;
+}
+
+// Continue past the end snap along the NWR links that really carry on from
+// the end link: to the dead end of the track data, or limit metres.
+void extend_route_tail(std::vector<LatLon>& pts, const std::vector<Link>& links, int cur_link,
+                       int seg, double segt, int dir, double limit) {
+    if (pts.size() < 2 || links.empty() || cur_link < 0 || cur_link >= (int)links.size()) return;
+    double acc = 0.0;
+    const Link& L0 = links[(size_t)cur_link];
+    int lastseg = (int)L0.pts.size() - 2;
+    if (lastseg < 0) return;
+    std::vector<LatLon> seg0;
+    if (dir > 0) seg0 = link_sub(L0, seg, segt, lastseg, 1.0);
+    else {
+        seg0 = link_sub(L0, 0, 0.0, seg, segt);
+        std::reverse(seg0.begin(), seg0.end());
+    }
+    if (append_limited(pts, seg0, acc, limit)) return;
+    int cur = cur_link;
+    while (acc < limit - 0.01) {
+        LatLon endp = pts.back();
+        double ax = 0.0, ay = 0.0;
+        for (int i = (int)pts.size() - 2; i >= 0; --i) {
+            double latm = 111132.92, lonm = 111412.84 * std::cos(rad(pts[(size_t)i].lat));
+            double dx = (endp.lon - pts[(size_t)i].lon) * lonm, dy = (endp.lat - pts[(size_t)i].lat) * latm;
+            double l = std::sqrt(dx * dx + dy * dy);
+            if (l > 0.5) { ax = dx / l; ay = dy / l; break; }
+        }
+        int best_j = -1, best_dir = 0;
+        double best = 0.2;
+        for (size_t j = 0; j < links.size(); ++j) {
+            if ((int)j == cur) continue;
+            const Link& L = links[j];
+            for (int side = 0; side < 2; ++side) {
+                LatLon e = side == 0 ? L.pts.front() : L.pts.back();
+                if (Store::haversine_m(e, endp) > 6.0) continue;
+                double latm = 111132.92, lonm = 111412.84 * std::cos(rad(e.lat));
+                double ux = 0.0, uy = 0.0;
+                // Direction of the link going away from this end.
+                for (size_t k = 1; k < L.pts.size(); ++k) {
+                    const LatLon& q = side == 0 ? L.pts[k] : L.pts[L.pts.size() - 1 - k];
+                    double dx = (q.lon - e.lon) * lonm, dy = (q.lat - e.lat) * latm;
+                    double l = std::sqrt(dx * dx + dy * dy);
+                    if (l > 0.5) { ux = dx / l; uy = dy / l; break; }
+                }
+                if (ux == 0.0 && uy == 0.0) continue;
+                double dot = ax * ux + ay * uy;
+                if (dot > best) { best = dot; best_j = (int)j; best_dir = side == 0 ? 1 : -1; }
+            }
+        }
+        if (best_j < 0) break;
+        const Link& L = links[(size_t)best_j];
+        std::vector<LatLon> nxt;
+        if (best_dir > 0) nxt = L.pts;
+        else nxt.assign(L.pts.rbegin(), L.pts.rend());
+        cur = best_j;
+        if (append_limited(pts, nxt, acc, limit)) break;
+    }
+}
+
+double polyline_len_n(const std::vector<LatLon>& pts, int n) {
+    double L = 0;
+    for (int i = 1; i < n && i < (int)pts.size(); ++i) L += Store::haversine_m(pts[(size_t)i - 1], pts[(size_t)i]);
+    return L;
+}
+
 }  // namespace
 
 RoutePlan Store::plan(LatLon start, LatLon end) {
@@ -935,12 +1022,19 @@ RoutePlan Store::plan(LatLon start, LatLon end) {
             if (sa.link == sb.link) {
                 const Link& L = links[(size_t)sa.link];
                 bool fwd = (sa.seg < sb.seg) || (sa.seg == sb.seg && sa.segt <= sb.segt);
-                if (fwd) res.points = link_sub(L, sa.seg, sa.segt, sb.seg, sb.segt);
+                std::vector<LatLon> trip;
+                if (fwd) trip = link_sub(L, sa.seg, sa.segt, sb.seg, sb.segt);
                 else {
-                    std::vector<LatLon> rev = link_sub(L, sb.seg, sb.segt, sa.seg, sa.segt);
-                    res.points.assign(rev.rbegin(), rev.rend());
+                    trip = link_sub(L, sb.seg, sb.segt, sa.seg, sa.segt);
+                    std::reverse(trip.begin(), trip.end());
                 }
-                res.length_m = polyline_len(res.points);
+                res.trip_point_count = (int)trip.size();
+                res.length_m = polyline_len(trip);
+                std::vector<LatLon> pts = std::move(trip);
+                extend_route_tail(pts, links, sa.link, sb.seg, sb.segt, fwd ? 1 : -1, ROUTE_OVERRUN_M);
+                res.route_length_m = polyline_len(pts);
+                res.overrun_m = std::max(0.0, res.route_length_m - res.length_m);
+                res.points = std::move(pts);
                 res.links_used = 1;
                 res.ok = res.points.size() >= 2;
                 if (!res.ok) res.error = "No NWR link near the start and end";
@@ -1098,8 +1192,14 @@ RoutePlan Store::plan(LatLon start, LatLon end) {
                 ++used;
             }
             append({sb.pos});
+            const int trip_n = (int)pts.size();
+            const int tail_dir = (arrive == endv[sb.link * 2]) ? 1 : -1;
+            res.trip_point_count = trip_n;
+            res.length_m = polyline_len_n(pts, trip_n);
+            extend_route_tail(pts, links, sb.link, sb.seg, sb.segt, tail_dir, ROUTE_OVERRUN_M);
+            res.route_length_m = polyline_len(pts);
+            res.overrun_m = std::max(0.0, res.route_length_m - res.length_m);
             res.points = std::move(pts);
-            res.length_m = polyline_len(res.points);
             res.links_used = used;
             res.ok = res.points.size() >= 2 && res.length_m > 1.0;
             if (!res.ok) res.error = "NWR: no drivable NWR link route between these points";

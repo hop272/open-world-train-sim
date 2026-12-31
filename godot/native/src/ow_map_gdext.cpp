@@ -429,6 +429,10 @@ public:
         }
         pd["points"] = pts;
         pd["length_m"] = p.length_m;
+        pd["route_length_m"] = p.route_length_m;
+        pd["overrun_m"] = p.overrun_m;
+        pd["route_end_lat"] = p.points.empty() ? p.end.lat : p.points.back().lat;
+        pd["route_end_lon"] = p.points.empty() ? p.end.lon : p.points.back().lon;
         Array stations;
         for (const std::string &s : p.stations) stations.append(String::utf8(s.c_str()));
         pd["stations"] = stations;
