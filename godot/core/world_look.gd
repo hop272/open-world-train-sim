@@ -520,7 +520,8 @@ static func dress_world(w) -> Dictionary:
 	_mats_registry.append(slp)
 	w.set_material("sleeper", slp)
 	out["wet"].append({"mat": slp, "wet": 0.6})
-	w.set_material("steel", _surf(mp["steel"], {"tex_scale": 1.4, "use_vertex_color": false, "metallic": 0.55, "rough_scale": 1.15, "rough_min": 0.24, "normal_strength": 0.9, "specular": 0.5, "tint": Color(0.50, 0.51, 0.55)}))
+	# Base plates, clips and track fastenings: dark, slightly rusty, not bright steel.
+	w.set_material("steel", _surf(mp["rust"], {"tex_scale": 2.4, "use_vertex_color": false, "metallic": 0.15, "rough_scale": 1.0, "rough_min": 0.58, "normal_strength": 0.9, "specular": 0.30, "tint": Color(0.60, 0.52, 0.46)}))
 	w.set_material("buffer", _surf(mp["steel"], {"tex_scale": 1.2, "use_vertex_color": false, "metallic": 0.35, "rough_scale": 1.0, "normal_strength": 0.6, "tint": Color(0.95, 0.16, 0.11)}))
 
 	var fm := ShaderMaterial.new()
