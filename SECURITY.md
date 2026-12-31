@@ -67,7 +67,7 @@ This section matches the code:
 - The game makes outbound HTTPS requests only to fetch map and weather
   data:
   - OpenStreetMap Overpass API mirrors for rail and station data. The
-    mirror list is in `src/openworld/fetch.rs`.
+    mirror list is in `godot/data/src/osm.cpp`.
   - OpenStreetMap Nominatim for place search.
   - The OpenStreetMap tile server `tile.openstreetmap.org` for map
     background tiles.

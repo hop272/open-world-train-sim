@@ -1,0 +1,13 @@
+[configuration]
+entry_symbol = "train_core_library_init"
+compatibility_minimum = "4.3"
+reloadable = false
+
+[libraries]
+; Paths are relative to this .gdextension file, so the same file works in the
+; trains proof project (res://native/) and in the merged project
+; (res://trains/native/).
+linux.debug.x86_64 = "bin/libtrain_core.linux.template_debug.x86_64.so"
+linux.release.x86_64 = "bin/libtrain_core.linux.template_release.x86_64.so"
+windows.debug.x86_64 = "bin/libtrain_core.windows.template_debug.x86_64.dll"
+windows.release.x86_64 = "bin/libtrain_core.windows.template_release.x86_64.dll"

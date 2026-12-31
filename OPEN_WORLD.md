@@ -132,15 +132,23 @@ tracing tile grid; `LINUX_TRAINSIM_OPENWORLD_DIR` moves the cache folder.
 
 - **Terrain**: Copernicus DEM height inside the corridor, shaped around
   the line so the track sits on a cutting or an embankment with a gentle
-  slope, never a wall. The ground height is the mean of three rings around
-  the point, each taking the second lowest of sixteen samples on a 100 m
-  ring plus the centre, so ground under trees and buildings (where the
-  DEM sits at canopy or roof height) stays closer to the true ground.
+  slope, never a wall. The natural ground comes from the raw Copernicus
+  DEM once per route area: a 10 m grid over the corridor is smoothed by
+  three passes: a 3 x 3 grey opening (lowest of the neighbours, then
+  highest, edge clamped) that removes single-cell spikes from tree clumps
+  and roofs, then a Gaussian roll with sigma 25 m. Both passes are
+  symmetric, so a slope keeps its height (a plane stays the same plane):
+  the ground is not pulled downhill the way the old three-ring filter did
+  (it lowered the land by 4.3 m on average and by up to 53 m on slopes).
+  The rail profile still follows the raw DEM with its own 90 m smooth and
+  2.5 % grade limit, and the ground is levelled to it: flat formation
+  under the track, cuttings and embankments at 1 : 2.5 beside it.
   Lakes get a flat water level and a carved bed; rivers follow the valley.
   Land under a still-water outline is carved from the water's bounding
   circle: inside 0.9 of the radius the bed sits 0.8 m below the water
-  level, then a 6.5 m lip sits 0.12 m below it, then a 40 m apron blends
-  back to the normal ground, so a pond is never buried by grass. Each
+  level, then a 9 m lip sits 0.12 m below it, then a bank rises at 0.45
+  rise/run back to the natural ground, so a pond is never buried by grass
+  and a high terrace beside a low pond gets a long steady bank. Each
   terrain chunk picks its building pads and water beds by world overlap
   with its own terrain rectangle, so a neighbouring chunk that also draws
   ground over a pond carves it the same way. Roads, street furniture,
@@ -157,11 +165,22 @@ tracing tile grid; `LINUX_TRAINSIM_OPENWORLD_DIR` moves the cache folder.
   wires and droppers, signals, platforms, and switch rails where another
   line joins the driven line. Every other railway line near the route is
   drawn too: loops, sidings and yards in a duller tone, disused lines rusty
-  and overgrown, each with textured ballast, sleepers and rails.
+  and overgrown, each with textured ballast, sleepers and rails. Weathered
+  track look: timber sleepers are matte dark creosoted wood with a tone and
+  grain per sleeper, grey bleaching on the top face and damp dark patches;
+  only the flat top of the rail head is polished worn steel, while the head
+  sides, web and foot are brown-orange rust that darkens to dirt at the
+  foot; base plates and clips are dark rusty steel; a dark oil and dirt
+  stain runs down the four foot on the ballast and fades to the shoulders.
 - **Buildings**: each building stands flat on a levelled pad under its own
   OpenStreetMap footprint, with windows, doors, roofs and chimneys. The pad
-  takes the middle of the natural ground range under the footprint and blends
-  back to the natural slope over an apron; road shelves, water shores and
+  takes the middle of the natural ground range under the footprint (outer
+  rings of one multipolygon building share one level) and blends back to the
+  natural slope over an apron of 5 m plus 2.2 m per metre of cut or fill, at
+  most about 0.6 rise/run; water and road carving fades out under the pad rim
+  so a road or shore beside a raised pad blends into the apron, and a road
+  blends over its shoulder (3 m plus 2 m per metre of cut or fill, at most
+  about 0.75 rise/run); road shelves, water shores and
   bridge approach ramps beside the footprint do not set its level, and the
   pad cuts a ramp that passes through the footprint. Walls reach below the
   pad to the lowest footprint ground. A
@@ -177,12 +196,33 @@ tracing tile grid; `LINUX_TRAINSIM_OPENWORLD_DIR` moves the cache folder.
   and underpass approach ramps follow the bends of the actual road centre
   line, not the straight crossing tangent, and the ground is graded to the
   road bed on the approaches but left natural across the span.
-- **Vegetation**: trees, conifers, bushes, hedges and grass tufts as alpha
-  cards. Trees come from mapped trees, tree rows, woods, scrub and
-  orchards. All cards go through one foliage material with no mirror
-  sheen; the fragment stage mixes a strong share of the leaf colour with
-  the lit result, so leaves keep their colour in shade and at a grazing
-  angle. Wind sway is off for now (see the limits below).
+- **Vegetation**: trees, bushes, shrubs and grass tufts drawn as instanced
+  alpha-tested cards through one shader (`godot/core/shaders/tree.gdshader`),
+  with linear filtering only (no TAA, FSR or blur). Trees: two shared
+  prototypes (broadleaf, conifer) with bark and leaf cards, three LOD levels
+  and a distance fade; they come from mapped trees, tree rows, woods, scrub
+  and orchards. Bushes and shrubs: three shared prototypes (leafy shrub,
+  gorse, bramble clump) with small woody stems, twigs and leaf cards, three
+  LOD levels, per-instance colour tint and a distance fade (LOD 42/115 m,
+  fade 240..320 m). They grow in mapped hedges, scrub and waste ground,
+  field boundaries, along fences, on steep embankments beside the line, at
+  woodland edges and in the lineside scatter. Grass: two shared prototypes
+  (a small tuft and a wider clump), each with three LOD levels in one mesh
+  and a smooth cross-fade instead of a hard switch. The near level is the
+  detailed blades (5 crossed cards for a tuft, 11 for a clump, 10/22
+  triangles). It shrinks into the ground over 26..46 m while a few wider
+  cards (2 or 3 cards, 4/6 triangles) grow in over the same band; those hand
+  over over 86..122 m to one wide card (2 triangles) that turns to face the
+  camera about the vertical axis. The far card fades out over 140..210 m.
+  Tufts grow dense just past the ballast shoulder on both sides of the line
+  in six lateral rows out to about 110 m, with fewer tufts in the outer rows,
+  and in fields and open green ground. Field grass reaches 220 m from the
+  line and steps down in density: dense to 70 m, thinner to 140 m, sparse
+  far cards beyond that. Bushes and grass share the
+  tree shader, the leaf/bark shader path, the per-instance tint and the
+  quality backlight control. They stay off the track and ballast shoulder,
+  platforms, roads, water, buildings, and inside tunnels and bridge spans.
+  Wind sway of all cards is off together for now (see the limits below).
 - **Water**: lake, pond and river surfaces with ripples, sheen, sun
   glitter and a teal depth colour; from above the surface adds a soft sky
   sheen, so steep views read as blue-green water; rivers flow down the
@@ -194,10 +234,10 @@ tracing tile grid; `LINUX_TRAINSIM_OPENWORLD_DIR` moves the cache folder.
 ## Texture credits
 
 - Surface textures, normal maps and roughness maps: our own work.
-  `src/openworld/procedural.rs` generates them at load time, so no
-  texture image files are shipped.
-- Leaf and grass cards (`foliage_broad`, `foliage_conifer`, `grass_card`):
-  generated by the same code, our own work.
+  The world core generates them at load time, so no texture image files
+  are shipped.
+- Leaf, needle, bush and grass cards, and bark: generated by the same code
+  in `godot/core/tree_mesh.gd`, our own work.
 - Map background: Natural Earth (public domain).
 - Map and line data: © OpenStreetMap contributors, ODbL 1.0.
 - Search: OpenStreetMap Nominatim.
@@ -210,62 +250,21 @@ See `CREDITS.md` for the libraries, shaders and fonts.
 
 ## Build and run
 
-Needs Rust (edition 2024 toolchain), a Vulkan driver, X11 or Wayland and
-the usual system libraries listed in `CREDITS.md`.
+See [README.md](README.md) for the Godot 4 and C++ build steps.
 
-```
-cargo build --release
-./target/release/linux-trainsim
-```
-
-Choose **Open World Mode** in the main menu. The cache lives in
-`$XDG_DATA_HOME/linux-trainsim/openworld` (usually
-`~/.local/share/linux-trainsim/openworld`): rail data, corridor data, DEM
+The cache lives in `$OW_CACHE` when set, else
+`$XDG_DATA_HOME/open-world-train-sim/cache` or
+`~/.local/share/open-world-train-sim/cache`: rail data, corridor data, DEM
 tiles and the last route area. Nothing is written into the repository.
-
-Automatic proof shots for development: set `OW_AUTO_DIR` to a folder and
-start the game. It plans the route given by `OW_AUTO_FROM_LAT/LON` and
-`OW_AUTO_TO_LAT/LON` (default: Stirling to Dunblane), saves four views
-(chase, driver eye, tree line, water) and exits. Extra views:
-`OW_AUTO_CHASE_S=40,1600` (chase at those metre marks),
-`OW_AUTO_LINESIDE_S=339,7500` with `OW_AUTO_LINESIDE_SIDE=1` (or `-1`),
-`OW_AUTO_LINESIDE_DIST=25` and `OW_AUTO_LINESIDE_HEIGHT=8` (lineside views),
-`OW_AUTO_ONLY=01,05` (prefix list of views to keep), `OW_AUTO_SETTLE=3`
-(frames to wait per view) and `OW_AUTO_AHEAD=1500` (metres of chunks
-ahead). `OW_AUTO_FIXED=0` drops the four default views and starts numbering
-at 01; `OW_AUTO_WIND_MS=0` or `16` pins the water wind speed for calm and
-windy comparison shots. Add `OW_WEATHER=clear|cloudy|rain|fog|snow|thunder`
-(with `OW_WEATHER_FLASH=1` for a held bolt) and `OW_TIME` to make weather
-proof shots repeatable at any corridor. `OW_WINDOW=1920x1080` sets the window size,
-and `OW_PERF_FRAMES=14` runs that many playing frames, logs the average frame
-time (`Open World perf: frame avg ... ms`) and exits; both are for frame-cost
-measurements. `OW_MAP_SHOT=<dir>` with optional `OW_MAP_ZOOM=13` opens the map,
-saves `map.png` and exits. `OW_NO_MIPS=1` and `OW_ANISO=1` shorten
-software Vulkan proof runs.
-
-Saved proof cameras live in `tools/openworld_proof_views.json`. Re-take the
-same Stirling to Dunblane views with:
-
-```
-python3 tools/openworld_proof.py --route stirling --shots /tmp/owts-views \
-  --cache-dir /tmp/owts-proof-cache --saved-views tools/openworld_proof_views.json \
-  --view-set stirling --views-only
-```
-
-The `stirling` set holds fixed cameras for the harbour road, the apartment
-wall, the River Forth water, the slate church roof and a corrugated metal
-harbour roof. `water_calm` and `water_windy` use the same water camera with
-`wind_ms` 0 and 16, so only the wind speed changes between the two shots
-(`--wind-ms` overrides the saved speed). Each view in the file has a `name`,
-an `s` chunk anchor, an `eye` and a `look` in world metres.
 
 ## Limits
 
 - The world is built within about 240 m of the line and the terrain within
   about 360 m; beyond that only fog and sky remain.
 - In dense woodland and dense city the DEM can sit at canopy or roof
-  height. The ground filter lowers it toward the true ground, but a small
-  pond in deep cover can still sit in a hollow.
+  height. The 3 x 3 opening cuts single-cell canopy and roof spikes back
+  toward the true ground, but a wide clump of tall trees can still lift a
+  small pond or a clearing by a few metres.
 - The first drive over an area needs network access (Overpass, Nominatim,
   DEM and map tiles) unless the cache already holds that area.
 - Other railway lines are drawn as fixed tracks. Junctions and crossovers
@@ -283,21 +282,23 @@ an `s` chunk anchor, an `eye` and a `look` in world metres.
 - Still water shore: a small pond (radius up to 30 m) is carved by its
   bounding circle, so a coarse grid cannot slip between its outline points.
   A long lake is carved by its own outline: bed inside the outline, a flat
-  lip 6.5 m wide just below the water, then the bank rises to the DEM over
-  a 40 m apron. The Rannoch to Corrour lake (398 m radius) overhead view
+  lip 9 m wide just below the water, then the bank rises at 0.45 back to
+  the ground. The Rannoch to Corrour lake (398 m radius) overhead view
   at s 3358 now shows the lake sheet following the real shore with grass
   banks; the steep dark pit and the circular bowl with its straight rim
   are gone.
-- Vegetation: all leaf cards (broadleaf, conifer, bush, grass tufts) go
-  through one foliage material with one fragment shader. The pale
-  blue-white half of each tree came from the wind vertex shader: with its
-  displacement running, part of every tree was drawn a second time at the
-  undisplaced position in pale sky colour (magenta test fragment, hidden
-  kinds, a plain StandardMaterial and a default vertex shader were tried
-  one by one; the pale part disappeared with the default vertex shader and
-  with the displacement switched off). The foliage material now uses the
-  standard PBR vertex shader, so every card on both sides reads leaf
-  colour; wind sway of the cards is off until the second draw is found.
+- Vegetation: trees, bushes and grass all use instanced prototypes and one
+  shader (`tree.gdshader`, alpha-test cut in the opaque pass). The older
+  baked bush blobs and the separate foliage material are gone; the old
+  bush material stays only as an unused fallback for tiles from an older
+  build. The pale blue-white half of each tree came from a wind vertex
+  displacement shader: with its displacement running, part of every tree
+  was drawn a second time at the undisplaced position in pale sky colour
+  (magenta test fragment, hidden kinds, a plain StandardMaterial and a
+  default vertex shader were tried one by one; the pale part disappeared
+  with the default vertex shader and with the displacement switched off).
+  Wind sway of the cards is off for trees, bushes and grass together
+  until the second draw is found.
 - The choose-route map: `OW_MAP_SHOT` opens the map screen itself, the
   basemap loads on a worker thread, and the map image is painted on a
   worker thread (`ow-mappaint`): the UI thread hands over a scene shot
@@ -447,6 +448,66 @@ an `s` chunk anchor, an `eye` and a `look` in world metres.
   Perth to Stirling with the corridor and tiles cached starts shots in
   36-51 s (including software-rendered frames); a cold corridor fetch
   took 13.8 s when mirror 1 answered.
+- Tunnels in the C++ world core follow the map data, everywhere (no place
+  names). A rail way is a tunnel when `tunnel` is set (including
+  `building_passage`), `covered=yes`, or `layer` is below 0, unless
+  `tunnel=no`. Parallel OSM tunnel ways on each track merge into one span.
+  The DEM no longer gates a tunnel: a tunnel runs from portal to portal over
+  the whole tagged stretch, and the rail profile is locked to a straight
+  chord between the ends. The bore width is measured from every corridor
+  track that runs through at the bore rail level: single track keeps the
+  3.2 m half width, two or more tracks widen it to `max |offset| + 3.2 m`
+  (at most 14 m) and the arch becomes a half circle of radius = half width,
+  so walls, roof, overhead line gear and train keep clearance. The ground
+  field raises the hill cover to `rail + 3.7 + half + 0.9 m` over the full
+  cover width, lowers the terrain underside below the tunnel floor, opens
+  the ground only across the mouth at each portal, and the bore cuts
+  through the hill. Portals have a stone headwall ring, projecting arch
+  ring with keystone, coping course, reveal, sill and splayed wing walls
+  with coping. The lining, floor, ballast, sleepers and rails inside the
+  bore are a separate unshaded dark mesh (`sc_tunnel`), so no sun or
+  ambient light leaks inside. Open-air track, sleepers, masts, wires,
+  signals, barriers, buildings and trees stay out of the bore; water is
+  clipped out of the bore footprint; roads over a tunnel stay on the hill
+  surface. Checked on the real NWR Stirling - Dunblane route: Kippenross
+  Tunnel is one 577 m span with 2 tracks, half width 8.59 m, 2 portals
+  and 31.7k tunnel lining triangles; the surrounding streamed tiles carry
+  the hill and track without a gap.
+- Bridge width and road/rail layering follow the map data, everywhere (no
+  place names). A rail bridge deck is measured from the tracks that share
+  its level: driven and other tracks within the span (+-1 m), within 12 m
+  of the line and within 1.2 m of the bridge rail height, where the rail
+  top is at least 2.0 m above the natural ground (a ground-level line
+  beside the bridge does not count). The deck half width is
+  `max(3.65, max |offset| + 3.65)` m, at most 18 m; a single-track bridge
+  keeps the old 3.65 m half width, and parapets, coping, wing walls,
+  abutments and piers follow the wider deck (`bridge_wide`,
+  `bridge_tracks_max` stats). Which way round a crossing is comes from
+  `decide_crossing_above`: effective level = `layer` + 0.5 for a bridge tag
+  or - 0.5 for a tunnel tag; the higher level is on top. If both are
+  bridges at the same level, or neither is tagged, a major road class
+  (motorway to tertiary and their links) is above the rail. A rail span
+  is dropped when a crossing road is above it, and a level crossing is
+  not built when the rail top is more than 1.5 m above the road. A road
+  way tagged `bridge` (or with layer above 0) that passes over the
+  railway within 5 m gets a concrete road bridge: asphalt deck at max rail
+  top + 5.8 m clearance + 0.85 m slab, concrete slab, parapets, coping,
+  abutments with wing walls, piers that stay clear of the track corridor,
+  centre dashes, and 8 % ramps that follow the connected road ways down to
+  the ground. A road that goes under a rail bridge is drawn as a ground
+  road when it is tagged `tunnel`, `covered` or a layer other than 0 and
+  has a sample under a driven-line rail span (`road_under_bridge`,
+  `road_bridges`, `road_bridge_piers`, `road_bridge_abutments` stats).
+  checks: the Stirling OSM probe gives two double-track rail spans (half
+  widths 6.62 m and 6.97 m) and the two road bridges over the line (Kerse
+  Road primary with its rail way at layer 0, Seaforth Place tertiary over
+  the main line); the Causewayhead Road bridge over the river has no rail
+  within 5 m and is not built. The NWR Stirling to Dunblane world reports
+  `bridge_wide=1` (the double-track viaduct north of Stirling), keeps the
+  single-track bridge by Dunblane narrow, and builds `road_bridges=1`
+  (Seaforth Place) with parapets, abutments and ramps; proof frames show
+  the wide deck with piers under both tracks, the narrow single deck, and
+  the concrete road bridge over the station tracks at 5.2 GB RAM.
 - Luzern to Küssnacht am Rigi (Switzerland, 16.91 km planned with 8
   stations) was built from network data with no manual setup: track,
   ground, buildings on levelled pads, green trees on both sides, a lake

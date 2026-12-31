@@ -1,0 +1,151 @@
+# Open World Train Sim - How to run (branch `main-rc-cpp`)
+
+One Godot 4 project (`godot/`) holds the real world (OpenStreetMap rails + Copernicus DEM),
+level crossings and stations, the five trains with cabs, the driving session, HUD,
+minimap, start menu and the scene lighting.
+
+## 1. Build the C++ libraries (once)
+
+Needs Linux x86-64, a C++17 compiler, CMake, git, Python 3 and Godot 4.5.
+
+```sh
+# World core: libow_native.so (OWWorld + lineside crossings/stations)
+bash godot/tools/build_native.sh
+
+# Train core: libtrain_core.linux.*.so (trains, cabs, driving physics)
+# Reuses the godot-cpp that build_native.sh cloned and built.
+mkdir -p /tmp/ow-gcpp
+ln -sfn "$PWD/godot/native/third_party/godot-cpp/include" /tmp/ow-gcpp/include
+ln -sfn "$PWD/godot/native/third_party/godot-cpp/gdextension" /tmp/ow-gcpp/gdextension
+ln -sfn "$PWD/godot/native/build/third_party/godot-cpp/gen" /tmp/ow-gcpp/gen
+ln -sfn "$PWD/godot/native/build/bin" /tmp/ow-gcpp/bin
+TARGET=template_release GODOT_CPP=/tmp/ow-gcpp bash godot/trains/native/build.sh
+cp -f godot/trains/native/bin/libtrain_core.linux.template_release.x86_64.so \
+      godot/trains/native/bin/libtrain_core.linux.template_debug.x86_64.so
+
+# Register both GDExtensions with Godot (writes godot/.godot/extension_list.cfg)
+godot --headless --path godot --import
+```
+
+`packaging/build_linux.sh` runs these steps itself when a library is missing.
+
+## 2. Make a world data cache
+
+The core never touches the network; it reads cached Overpass OSM + Copernicus DEM files.
+`godot/tools/ow_fetch.py` downloads them:
+
+```sh
+# Stirling corridor (area "stirling"): Stirling station, 3 level crossings
+python3 godot/tools/ow_fetch.py --cache /tmp/owcache --name stirling \
+    --lat 56.11965 --lon -3.9343 --span-km 10
+
+# Tuebingen yard (area "tuebingen"): turnouts that join, mapped buffer stops
+python3 godot/tools/ow_fetch.py --cache /tmp/owcache --name tuebingen \
+    --lat 48.5155 --lon 9.0555 --span-km 3
+```
+
+Start points and corridor sizes live in `godot/scenarios/*.json`; the menu
+default point "Stirling – Dunblane" uses area `stirling`. The menu lists real-world
+start points only. `tuebingen` is a hidden debug point: it never appears in the menu
+and needs `OW_DEBUG_POINT=tuebingen` (or `all`) in the environment.
+
+## 3. Run from the source tree
+
+```sh
+OW_CACHE=/tmp/owcache godot --path godot
+```
+
+The start menu opens. Pick a start point and a train, press **Start**. Menu keys:
+F1 key commands, F2 Options (quality, master volume, camera, FPS, mouse sensitivity,
+speed limit enforce), F9 resume from the save, Esc back. Driving keys: W/S throttle,
+D brake apply, A brake release, R reverser, Space horn, E emergency brake, H lights,
+C camera, 1 cab, 2 chase, 3 side, right mouse drag in the cab to look around, V reset
+the cab look to forward, F3 FPS counter, F12 hide HUD (see `godot/trains/README.md`).
+Settings and saves go to these folders: `~/.config/linux-trainsim/settings.ron` and
+`save.ron`, and `~/.local/share/linux-trainsim/openworld/map/last_area.txt`
+(`LINUX_TRAINSIM_CONFIG_DIR` and `LINUX_TRAINSIM_OPENWORLD_DIR` override the roots).
+
+Proof frames from the real world without a display or GPU (Xvfb + Mesa llvmpipe).
+`proof_linux.sh` wraps any command and provides the software display:
+
+```sh
+OW_CACHE=/tmp/owcache OW_GAME_SHOTS=/tmp/gameshots \
+  bash godot/tools/proof_linux.sh /path/to/Godot_v4.5-stable_linux.x86_64 \
+  --path godot --resolution 1280x720 --audio-driver Dummy
+
+# same frames from the Linux package launcher
+OW_CACHE=/tmp/owcache OW_GAME_SHOTS=/tmp/gameshots \
+  bash godot/tools/proof_linux.sh dist/open-world-train-sim-linux/open-world-train-sim
+```
+
+With `OW_GAME_SHOTS=<dir>` the game saves 28 PNG frames and quits: 01 start menu; 01b
+Options dialog; 02/03 HST 43159 chase and side at Stirling; 04 HST at the platform; 05
+cab view with painted dials, HUD and minimap at about 60 km/h; 17 cab braking; 18 cab
+after a right-drag mouse look; 19 FPS counter on; 20 the Class 66, 158, 390 and 08 cabs;
+06/07 cutting cab and chase; 08 cutting outside; 09-11 level crossing "Ladysneuk Road"
+(deck 0.03 m below the rail head with the real rails through it, approach, wide);
+12 all 9 Stirling platforms; 13 footbridge; 14 name board; 21 Stirling station overhead
+(bay platforms and their buffer stops); 22/23 Stirling north yard turnouts and overhead;
+24 Stirling south yard turnouts; 15/16 junction turnouts and yard overhead (Tuebingen,
+only when `OW_DEBUG_POINT=tuebingen` is set). The log also prints the cab sound levels at standstill, about 60 km/h under
+power, at speed, horn and braking, the audio capture RMS on the master bus, the `V` look
+reset, F3 saved in settings.ron, settings.ron / save.ron / last_area.txt read back, and a
+resume from save.
+
+`OW_STREAM_PROOF=<dir>` runs the streaming proof instead: it drives the HST 43159
+through the tile boundaries at world s = 1120, 1620, 2120 and 2620 at Stirling, saves
+cab, side and seam frames at each boundary and prints tiles loaded, tiles queued, frame
+time, memory and seam-check numbers.
+
+## 4. Linux package
+
+```sh
+GODOT_BIN=/path/to/Godot_v4.5-stable_linux.x86_64 bash packaging/build_linux.sh
+```
+
+Output `dist/open-world-train-sim-linux/`:
+
+- `open-world-train-sim` - launcher (sets `LD_LIBRARY_PATH`, `OW_CACHE`)
+- `game/` - the whole project with `bin/libow_native.so` and
+  `trains/native/bin/libtrain_core.linux.*.so`, imported once
+- `runtime/godot` - Godot binary (skip with `OW_SKIP_BUNDLE_GODOT=1`)
+- `README.txt`
+
+Run it: `OW_CACHE=/tmp/owcache dist/open-world-train-sim-linux/open-world-train-sim`
+
+## 5. Windows zip (UNTESTED)
+
+```sh
+bash packaging/build_windows.sh
+```
+
+Output `dist/open-world-train-sim-windows-UNTESTED.zip`. The zip has the project,
+`run-untested.bat` and `README-UNTESTED.txt`. **The Windows package is untested**: it
+was made on Linux, has never been run on Windows and contains no Windows DLLs
+(`libow_native.windows.*.dll`, `libtrain_core.windows.*.dll`). The readme inside the
+zip lists the steps to build those DLLs on Windows and finish the package.
+
+## Known limits
+
+- Windows package: untested, no DLLs.
+- The world streams in 500 m tiles around the train from the start point's cached data;
+  tiles ahead are built on worker threads and tiles far behind are unloaded. It does
+  not fetch new OSM or DEM data from the network while driving.
+- Stations are the platforms of every track in the corridor (Stirling: 9 at their real
+  height and length, each at the edge offset of its own track) with safety lines, a
+  footbridge (deck, parapets, solid stairs with sloped handrails) or subway where OSM
+  maps one, and one name board per station; there are no buildings, canopies or signals.
+  Buffer stops stand only on true dead ends (Stirling: 6 mapped buffer stops at the 5
+  bay platform ends and 1 siding end; the other 8 yard loose ends join). Two stray OSM
+  platform rings 2.8 km from Stirling are skipped; platform 2 is 8 m wide as mapped.
+- Level crossings are drawn from OSM highway ways that cross the driven line: deck 0.03 m
+  below the rail head with the real rails through it, road ribbon draped on the ground
+  with solid ramp sides (no floating plates or skirts), deck 0.10 m past the road edge
+  either side; 3 on the Stirling corridor (Ladysneuk Road and 2 unnamed roads), 0 on the
+  Tuebingen start.
+- The ground shader paints rock on banks steeper than about 1:1.9; a few steep natural
+  hillsides (e.g. behind the Ladysneuk Road crossing) show a pale sand-coloured patch.
+- Proof rendering used software Vulkan (Mesa llvmpipe) only; no GPU was tested.
+- Sound was checked with the Dummy audio driver and bus capture; no sound card was heard.
+- The cab panel is plain painted metal without the Rust painted panel texture; engine
+  loops are 2D players (horn and clack are 3D at the locomotive).

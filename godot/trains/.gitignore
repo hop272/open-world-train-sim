@@ -1,0 +1,13 @@
+# Godot import cache and build output (not committed)
+.godot/
+native/bin/
+build/
+.sconsign.dblite
+*.o
+# The proof scene is source; the repo root ignores every "proof/" folder, so
+# re-include this one. Screenshots in proof/shots/ stay ignored.
+!proof/
+!proof/**
+proof/shots/
+*.uid
+*.import

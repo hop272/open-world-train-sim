@@ -1,0 +1,17 @@
+{
+ "area": "stirling",
+ "start_lat": 56.11965,
+ "start_lon": -3.9343,
+ "heading_deg": 345.0,
+ "opts": {
+  "back": 300,
+  "ahead": 4400,
+  "ground_half": 420,
+  "track_half": 340,
+  "ground_cell": 4.0,
+  "ground_fine_cell": 2.0,
+  "ground_fine_half": 100.0,
+  "join_radius": 28.0
+ },
+ "views": []
+}
