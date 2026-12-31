@@ -77,8 +77,11 @@ struct WorldConfig {
     double tile_len = 500.0;
     // Optional planned route polyline (lat/lon pairs, start to end). When set,
     // the world route follows this polyline instead of walking the rails from
-    // the start point in the heading direction.
+    // the start point in the heading direction. The polyline may carry an
+    // overrun tail past the chosen destination; route_trip_end is that
+    // destination (the map end point). lat > 90 means "same as the last point".
     std::vector<double> route_lat, route_lon;
+    double route_trip_end_lat = 1e9, route_trip_end_lon = 1e9;
     // Network Rail Track Model zip and map source: "all" (NWR > OS > OSM),
     // "nwr" (NWR rail + DEM terrain, OpenStreetMap for stations, signals and
     // lineside only), "osm" (OSM only).

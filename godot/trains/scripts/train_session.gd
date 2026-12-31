@@ -86,6 +86,13 @@ var _render_car_s := PackedFloat32Array()
 var _render_s_front := 0.0
 var _render_wheel_m := 0.0
 var _sim_alpha := 0.0
+# End of line: the train brakes for the buffer stop at the end of the built
+# line and stops just before it, instead of hitting an invisible wall.
+const END_STOP_GAP_M := 1.0
+const END_STOP_BRAKE_DECEL := 0.55
+const END_STOP_REBOUND_MPS := 0.4
+var _end_stop_braking := false
+var _end_stop_contacts := 0
 var _limit_changes: Array = []
 var _blocker_marks: Array = []
 var _blocker_cells: Dictionary = {}
@@ -214,11 +221,8 @@ func _process(delta: float) -> void:
 		_sim_accum -= SIM_STEP
 		elapsed_s += SIM_STEP
 		steps += 1
-		if sim.get_s_front() > path.length:
-			sim.set_s_front(path.length)
-			sim.set_speed_mps(0.0)
+		if _end_stop_contact():
 			_sim_accum = 0.0
-			_sync_render_to_sim()
 			break
 	_interpolate_render()
 	_stream_update(false)
@@ -281,6 +285,51 @@ func _stream_update(flush: bool) -> void:
 
 
 # Advance one physics step with the grade at each vehicle's own track position.
+func _end_stop_limit_s() -> float:
+	return maxf(sim.consist_length() + 2.0, path.length - END_STOP_GAP_M)
+
+
+# Full brake when the train cannot stop before the buffer stop in the
+# remaining distance. The driver sees the brake handle go full on.
+func _end_stop_approach() -> void:
+	if sim == null or path == null:
+		return
+	var v: float = sim.speed_mps
+	var lim: float = _end_stop_limit_s()
+	var d: float = lim - sim.get_s_front()
+	if v > 0.05 and d > 0.0 and d <= (v * v) / (2.0 * END_STOP_BRAKE_DECEL) + 1.0:
+		if not _end_stop_braking:
+			_end_stop_braking = true
+			print("[stop] end of the line %.0f m ahead at %.0f km/h: full brake" % [d, v * 3.6])
+		sim.set_throttle(0)
+		sim.set_brake(5)
+	elif _end_stop_braking and v <= 0.02:
+		_end_stop_braking = false
+
+
+# Buffer stop contact: the train front never passes the end of the built line.
+# At speed the stop pushes the train back a little and stops it.
+func _end_stop_contact() -> bool:
+	if sim == null or path == null:
+		return false
+	var lim: float = _end_stop_limit_s()
+	if sim.get_s_front() <= lim:
+		return false
+	var v_in: float = sim.speed_mps
+	sim.set_s_front(lim)
+	if v_in > 0.05:
+		sim.set_speed_mps(-minf(END_STOP_REBOUND_MPS, v_in * 0.15))
+		sim.set_throttle(0)
+		sim.set_brake(5)
+		_end_stop_contacts += 1
+		print("[stop] buffer stop at the end of the line: hit at %.1f km/h, pushed back %.2f m/s" % [v_in * 3.6, -minf(END_STOP_REBOUND_MPS, v_in * 0.15)])
+	else:
+		sim.set_speed_mps(0.0)
+	_end_stop_braking = false
+	_sync_render_to_sim()
+	return true
+
+
 func _step_sim(dt: float) -> void:
 	if sim == null or path == null:
 		return
@@ -290,7 +339,9 @@ func _step_sim(dt: float) -> void:
 	grades.resize(ncar)
 	for i in range(ncar):
 		grades[i] = float(path.sample(clampf(float(sim.car_s(i)), 0.0, path.length))["grade"])
+	_end_stop_approach()
 	sim.step_cars(dt, grades, path.speed_limit_for(sf, sim.consist_length()))
+	_end_stop_contact()
 
 
 func _place(use_render: bool = false) -> void:

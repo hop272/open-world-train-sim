@@ -1433,8 +1433,80 @@ bool plan_route(const RailData &data, LatLon start, LatLon end, const std::strin
         }
         points = std::move(dedup);
     }
+    const int trip_pts = (int)points.size();
     double length_m = 0;
-    for (size_t i = 1; i < points.size(); ++i) length_m += haversine_m(points[i - 1], points[i]);
+    for (size_t i = 1; i < (size_t)trip_pts; ++i) length_m += haversine_m(points[i - 1], points[i]);
+    // Overrun tail past the end point: follow the real line (the same rail
+    // graph) so a train can run past the last station. The tail stops where
+    // the mapped track ends, or at ROUTE_OVERRUN_M metres, whichever is first.
+    double tail_m = 0.0;
+    if (trip_pts >= 2 && !chosen_path.empty()) {
+        auto dir_m = [](LatLon a, LatLon b, double &dx, double &dy) {
+            double latm = 111132.92, lonm = 111412.84 * std::cos(a.lat * 3.14159265358979323846 / 180.0);
+            dx = (b.lon - a.lon) * lonm; dy = (b.lat - a.lat) * latm;
+        };
+        VKey at = key_b;
+        int prev_ei = chosen_path.back();
+        int prev_way = graph.edges[(size_t)prev_ei].way_index;
+        while (tail_m < ROUTE_OVERRUN_M - 0.01) {
+            double ax = 0, ay = 0;
+            for (int i = (int)points.size() - 2; i >= 0; --i) {
+                double dx, dy;
+                dir_m(points[(size_t)i], points.back(), dx, dy);
+                double l = std::sqrt(dx * dx + dy * dy);
+                if (l > 0.5) { ax = dx / l; ay = dy / l; break; }
+            }
+            if (ax == 0 && ay == 0) break;
+            int best_ei = -1;
+            bool best_from_a = true;
+            double best_score = -1e9;
+            for (int ei : graph.adjacency[at]) {
+                if (ei == prev_ei) continue;
+                const GEdge &e = graph.edges[(size_t)ei];
+                bool from_a = e.a == at;
+                double ux = 0, uy = 0;
+                // Direction of the edge going away from the vertex `at`.
+                const size_t n = e.points.size();
+                for (size_t k = 1; k < n; ++k) {
+                    double dx, dy;
+                    if (from_a) dir_m(e.points[0], e.points[k], dx, dy);
+                    else dir_m(e.points[n - 1], e.points[n - 1 - k], dx, dy);
+                    double l = std::sqrt(dx * dx + dy * dy);
+                    if (l > 0.5) { ux = dx / l; uy = dy / l; break; }
+                }
+                if (ux == 0 && uy == 0) continue;
+                double dot = ax * ux + ay * uy;
+                if (dot < 0.2) continue;  // no sharp turn and no reversal
+                double score = dot + (e.way_index == prev_way ? 0.05 : 0.0);
+                if (score > best_score) { best_score = score; best_ei = ei; best_from_a = from_a; }
+            }
+            if (best_ei < 0) break;
+            const GEdge &e = graph.edges[(size_t)best_ei];
+            std::vector<LatLon> seq;
+            if (best_from_a) seq.assign(e.points.begin(), e.points.end());
+            else seq.assign(e.points.rbegin(), e.points.rend());
+            bool stop = false;
+            for (size_t k = 1; k < seq.size(); ++k) {
+                const LatLon &q = seq[k];
+                double d = haversine_m(points.back(), q);
+                if (d < 1e-6) continue;
+                if (tail_m + d >= ROUTE_OVERRUN_M) {
+                    double u = (ROUTE_OVERRUN_M - tail_m) / d;
+                    LatLon c{points.back().lat + (q.lat - points.back().lat) * u,
+                             points.back().lon + (q.lon - points.back().lon) * u};
+                    if (haversine_m(points.back(), c) > 0.05) points.push_back(c);
+                    tail_m = ROUTE_OVERRUN_M;
+                    stop = true;
+                    break;
+                }
+                if (d > 0.05) { points.push_back(q); tail_m += d; }
+            }
+            prev_ei = best_ei;
+            prev_way = e.way_index;
+            at = best_from_a ? e.b : e.a;
+            if (stop) break;
+        }
+    }
     double electrified_len = 0;
     bool gauge_assumed = false;
     bool has_maxspeed = false;
@@ -1471,7 +1543,7 @@ bool plan_route(const RailData &data, LatLon start, LatLon end, const std::strin
         if (s.kind == "platform") continue;
         size_t best_i = 0;
         double best_d = std::numeric_limits<double>::infinity();
-        for (size_t i = 0; i < points.size(); ++i) {
+        for (size_t i = 0; i < (size_t)trip_pts; ++i) {
             double d = haversine_m(points[i], s.pos);
             if (d < best_d) {
                 best_d = d;
@@ -1498,7 +1570,10 @@ bool plan_route(const RailData &data, LatLon start, LatLon end, const std::strin
     out.start = snap_a;
     out.end = snap_b;
     out.points = std::move(points);
+    out.trip_point_count = trip_pts;
     out.length_m = length_m;
+    out.route_length_m = length_m + tail_m;
+    out.overrun_m = tail_m;
     out.stations = std::move(station_names);
     out.start_snap_m = dist_a;
     out.end_snap_m = dist_b;

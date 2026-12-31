@@ -1405,6 +1405,12 @@ static void adjust_route_start_to_platform(World::Impl &I, const ow::JValue &els
     if (cfg.route_lat.size() < 2 || cfg.route_lon.size() != cfg.route_lat.size()) return;
     ownwr::LatLon start{cfg.route_lat.front(), cfg.route_lon.front()};
     ownwr::LatLon end{cfg.route_lat.back(), cfg.route_lon.back()};
+    // The re-planned route ends at the chosen destination, not at the end of
+    // the overrun tail past it. The NWR plan adds its own tail once.
+    if (cfg.route_trip_end_lat <= 90.0 && cfg.route_trip_end_lat >= -90.0 &&
+        cfg.route_trip_end_lon >= -180.0 && cfg.route_trip_end_lon <= 180.0) {
+        end = {cfg.route_trip_end_lat, cfg.route_trip_end_lon};
+    }
     struct Plat { long long id = 0; double lat = 0, lon = 0; std::vector<ownwr::LatLon> pts; };
     std::vector<Plat> plats;
     double st_lat = 0, st_lon = 0, st_d = 1e30;

@@ -1310,7 +1310,10 @@ func _make_drive_point() -> Dictionary:
 		"limit_kmh": 160.0,
 		"opts": {
 			"back": 0.0,
-			"ahead": float(_plan["length_m"]),
+			# Full built line length (trip plus the overrun tail past the end).
+			"ahead": float(_plan.get("route_length_m", _plan["length_m"])),
+			"route_trip_end_lat": float(_plan.get("end_lat", _plan.get("lat", 0.0))),
+			"route_trip_end_lon": float(_plan.get("end_lon", _plan.get("lon", 0.0))),
 			"route_lat": lats,
 			"route_lon": lons,
 			"stream_behind": 1150.0,
