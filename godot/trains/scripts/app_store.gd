@@ -62,7 +62,7 @@ static func default_settings() -> Dictionary:
 		"fsr": false,
 		"sharpen": true,
 		"sharpen_amount": 0.15,
-		"motion_blur": true,
+		"motion_blur": false,
 		"particles": "Full",
 		"film_look": true,
 		"light_shafts": true,
