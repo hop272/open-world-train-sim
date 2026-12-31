@@ -419,6 +419,31 @@ tiles and the last route area. Nothing is written into the repository.
   Perth to Stirling with the corridor and tiles cached starts shots in
   36-51 s (including software-rendered frames); a cold corridor fetch
   took 13.8 s when mirror 1 answered.
+- Tunnels in the C++ world core follow the map data, everywhere (no place
+  names). A rail way is a tunnel when `tunnel` is set (including
+  `building_passage`), `covered=yes`, or `layer` is below 0, unless
+  `tunnel=no`. Parallel OSM tunnel ways on each track merge into one span.
+  The DEM no longer gates a tunnel: a tunnel runs from portal to portal over
+  the whole tagged stretch, and the rail profile is locked to a straight
+  chord between the ends. The bore width is measured from every corridor
+  track that runs through at the bore rail level: single track keeps the
+  3.2 m half width, two or more tracks widen it to `max |offset| + 3.2 m`
+  (at most 14 m) and the arch becomes a half circle of radius = half width,
+  so walls, roof, overhead line gear and train keep clearance. The ground
+  field raises the hill cover to `rail + 3.7 + half + 0.9 m` over the full
+  cover width, lowers the terrain underside below the tunnel floor, opens
+  the ground only across the mouth at each portal, and the bore cuts
+  through the hill. Portals have a stone headwall ring, projecting arch
+  ring with keystone, coping course, reveal, sill and splayed wing walls
+  with coping. The lining, floor, ballast, sleepers and rails inside the
+  bore are a separate unshaded dark mesh (`sc_tunnel`), so no sun or
+  ambient light leaks inside. Open-air track, sleepers, masts, wires,
+  signals, barriers, buildings and trees stay out of the bore; water is
+  clipped out of the bore footprint; roads over a tunnel stay on the hill
+  surface. Checked on the real NWR Stirling - Dunblane route: Kippenross
+  Tunnel is one 577 m span with 2 tracks, half width 8.59 m, 2 portals
+  and 31.7k tunnel lining triangles; the surrounding streamed tiles carry
+  the hill and track without a gap.
 - Bridge width and road/rail layering follow the map data, everywhere (no
   place names). A rail bridge deck is measured from the tracks that share
   its level: driven and other tracks within the span (+-1 m), within 12 m

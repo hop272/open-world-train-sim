@@ -86,6 +86,10 @@ void build_items(Ctx& c) {
     if (h.s < c.s_min || h.s > c.s_max) continue;
     if (h.dist > 9.0) continue;
     if (!c.owned(h.s)) continue;  // streamed tiles: the tile that owns the signal builds it
+    bool in_tunnel_sig = false;
+    for (const RailSpan& t : c.tunnels)
+      if (h.s > t.s0 - 1.0 && h.s < t.s1 + 1.0) in_tunnel_sig = true;
+    if (in_tunnel_sig) continue;
     cnt.signals_osm++;
     // Several OSM nodes (aspects / repeaters on one post) can sit on the same spot: one signal.
     bool dup = false;
@@ -108,8 +112,14 @@ void build_items(Ctx& c) {
         if (c.road_grid.nearest(cand) < 0.25) continue;
         if (c.on_platform(cand)) continue;
         bool in_struct = false;
-        for (const RailSpan& sp : c.spans)
-          if (h.s >= sp.s0 && h.s <= sp.s1 && l < 5.6) in_struct = true;
+        for (const RailSpan& sp : c.spans) {
+          if (sp.kind == 0) {
+            if (h.s >= sp.s0 && h.s <= sp.s1 && l < 5.6) in_struct = true;
+          } else if (h.s >= sp.s0 - 4.0 && h.s <= sp.s1 + 4.0 &&
+                     l < scenery_const::tunnelPortalOuterHalf(sp.half_w) + 0.4) {
+            in_struct = true;
+          }
+        }
         if (in_struct) continue;
         placed = true;
         side = sd;
@@ -195,6 +205,10 @@ void build_items(Ctx& c) {
       // only the owner tile builds the mast itself.
       mapped_s.push_back(h.s);
       if (!c.owned(h.s)) continue;
+      bool in_tunnel_mast = false;
+      for (const RailSpan& t : c.tunnels)
+        if (h.s > t.s0 - 2.0 && h.s < t.s1 + 2.0) in_tunnel_mast = true;
+      if (in_tunnel_mast) continue;
       cnt.masts_osm++;
       // Same footing/mast/arm as the synthetic masts, at the mapped position.
       int side = h.offset >= 0 ? -1 : 1;  // node left of track -> negative right coordinate
@@ -385,7 +399,8 @@ void build_items(Ctx& c) {
         bool in_struct = false;
         for (const RailSpan& sp : c.spans) {
           if (s < sp.s0 - 0.5 || s > sp.s1 + 0.5) continue;
-          double lat = sp.kind == 0 ? c.span_half(sp) + 0.34 : 5.0;
+          double lat = sp.kind == 0 ? c.span_half(sp) + 0.34
+                                    : scenery_const::tunnelPortalOuterHalf(sp.half_w);
           if (std::fabs(off) < lat + 0.4) in_struct = true;
         }
         if (in_struct) continue;

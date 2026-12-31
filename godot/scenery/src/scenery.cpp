@@ -385,6 +385,7 @@ std::vector<RailSpan> find_rail_spans(const SceneryData& data, const Projection&
   const std::vector<LocalPoint>& rp = line.points();
   const int n = (int)rp.size();
   std::vector<int> assign(n, -1);
+  std::vector<char> tun_hit(n, 0);
   std::vector<double> ss(n, 0.0);
   const double match_m = 14.0;
   for (int i = 0; i < n; ++i) {
@@ -401,6 +402,7 @@ std::vector<RailSpan> find_rail_spans(const SceneryData& data, const Projection&
       if (p.x < x0 - match_m || p.x > x1 + match_m || p.y < y0 - match_m || p.y > y1 + match_m) continue;
       for (size_t j = 0; j + 1 < cd.pts.size(); ++j) d2 = std::min(d2, point_seg_dist2(p, cd.pts[j], cd.pts[j + 1]));
       // Tunnels win ties: a tunnel-tagged way is preferred within the same radius.
+      if (cd.kind == 1 && std::sqrt(d2) <= match_m) tun_hit[i] = 1;
       double score = d2 + (cd.kind == 1 ? 0.0 : 2.0);
       if (std::sqrt(d2) <= match_m && score < best) {
         best = score;
@@ -408,6 +410,27 @@ std::vector<RailSpan> find_rail_spans(const SceneryData& data, const Projection&
       }
     }
     assign[i] = bi;
+  }
+  // A tunnel is the whole continuous stretch of route near any tunnel-tagged
+  // way. Parallel OSM tunnel ways (one per track, opposite directions) overlap
+  // on the same route stretch and must give one tunnel, not alternating pieces.
+  for (int k = 0; k < n; ++k)
+    if (tun_hit[k] && assign[k] >= 0 && cands[(size_t)assign[k]].kind == 0) assign[k] = -1;
+  {
+    int k = 0;
+    while (k < n) {
+      if (!tun_hit[k]) { ++k; continue; }
+      int a = k;
+      while (k + 1 < n && tun_hit[k + 1]) ++k;
+      int b = k;
+      ++k;
+      if (b - a < 1) continue;
+      double t0 = ss[a], t1 = ss[b];
+      if (t1 - t0 < 6.0) continue;
+      std::string nm;
+      if (assign[a] >= 0) nm = cands[(size_t)assign[a]].name;
+      out.push_back(RailSpan{1, t0, t1, nm});
+    }
   }
   int i = 0;
   while (i < n) {
@@ -418,8 +441,9 @@ std::vector<RailSpan> find_rail_spans(const SceneryData& data, const Projection&
     ++i;
     if (b - a < 1) continue;
     const Cand& cd = cands[assign[a]];
+    if (cd.kind != 0) continue;  // tunnels were emitted above
     const double s0 = ss[a], s1 = ss[b];
-    if (cd.kind == 0) {
+    {
       if (s1 - s0 < 8.0) continue;
       // Which side is really above at a road crossing on this bridge? If the
       // road way is tagged above the rail (higher layer, or road bridge over a
@@ -453,24 +477,6 @@ std::vector<RailSpan> find_rail_spans(const SceneryData& data, const Projection&
       double med = hts[hts.size() / 2];
       if (med < 2.5) continue;  // an embankment or a culvert, not a bridge deck
       out.push_back(RailSpan{0, s0, s1, cd.name});
-    } else {
-      int first = -1, last = -1;
-      for (int k = a; k <= b; ++k) {
-        double gmax = -1e30;
-        for (int d = -1; d <= 1; ++d) {
-          int q = std::min(n - 1, std::max(0, k + d));
-          LatLon ll = proj.from_local(rp[q]);
-          gmax = std::max(gmax, natural_at ? natural_at(ll) : 0.0);
-        }
-        if (gmax >= line.rail_top_at_s(ss[k]) + scenery_const::kTunnelPortalCover) {
-          if (first < 0) first = k;
-          last = k;
-        }
-      }
-      if (first < 0) continue;
-      double t0 = ss[first], t1 = ss[last];
-      if (t1 - t0 < 10.0) continue;
-      out.push_back(RailSpan{1, t0, t1, cd.name});
     }
   }
   return out;
@@ -698,6 +704,58 @@ SceneryScene build_scenery(const SceneryData& data, const Projection& proj, cons
     sp.tracks = std::max(1, tracks_on);
     sp.half_w = std::max(scenery_const::kDeckHalfW, max_off + scenery_const::kDeckHalfW);
     if (sp.half_w > 18.0) sp.half_w = 18.0;
+  }
+  // Tunnel bore width follows the tracks that run through it too: every track
+  // at the bore rail level inside the span keeps the full wall clearance, so a
+  // two-track or larger tunnel gets a wider bore and a wider arch. The world
+  // core measures this first (it needs the width for the hill cover); scenery
+  // measures it again when it is called on its own.
+  for (RailSpan& sp : c.tunnels) {
+    if (sp.half_w > 0.0) {
+      sp.half_w = std::min(std::max(sp.half_w, scenery_const::kTunnelBoreHalfW), 14.0);
+      continue;
+    }
+    double max_off = 0.0;
+    std::vector<double> offsets;
+    for (size_t ti = 0; ti < c.tracks.size(); ++ti) {
+      const std::vector<V2>& tr = c.tracks[ti];
+      if (tr.size() < 2) continue;
+      const std::vector<double>& ty = ti < c.track_y.size() ? c.track_y[ti] : std::vector<double>();
+      bool on = false;
+      double off_here = 0.0, off_signed = 0.0;
+      int inside = 0;
+      for (size_t k = 0; k + 1 < tr.size(); ++k) {
+        double L = len(tr[k + 1] - tr[k]);
+        int ns = std::max(1, (int)std::ceil(L / 2.0));
+        for (int q = 0; q <= ns; ++q) {
+          V2 p = tr[k] + (tr[k + 1] - tr[k]) * ((double)q / ns);
+          DrivenLine::Hit h = line.project(LocalPoint{p.x, p.y});
+          if (h.s < sp.s0 - 1.0 || h.s > sp.s1 + 1.0) continue;
+          if (std::fabs(h.offset) > 12.0) continue;
+          double y = 0.0;
+          if (ty.size() == tr.size())
+            y = ty[k] + (ty[k + 1] - ty[k]) * ((double)q / ns);
+          else
+            y = line.rail_top_at_s(clampd(h.s, 0.0, line.length()));
+          if (std::fabs(y - line.rail_top_at_s(clampd(h.s, 0.0, line.length()))) > 1.6) continue;
+          on = true;
+          ++inside;
+          if (std::fabs(h.offset) > off_here) { off_here = std::fabs(h.offset); off_signed = h.offset; }
+        }
+      }
+      if (on && inside >= 2) {
+        offsets.push_back(off_signed);
+        max_off = std::max(max_off, off_here);
+      }
+    }
+    std::sort(offsets.begin(), offsets.end());
+    int tracks_on = 0;
+    double last_off = -1e9;
+    for (double o : offsets) {
+      if (o - last_off > 0.7) { ++tracks_on; last_off = o; }
+    }
+    sp.tracks = std::max(1, tracks_on);
+    sp.half_w = std::min(std::max(scenery_const::kTunnelBoreHalfW, max_off + scenery_const::kTunnelBoreHalfW), 14.0);
   }
   const bool tm_on = std::getenv("OW_TIMING") != nullptr;
   auto nowms = []() {

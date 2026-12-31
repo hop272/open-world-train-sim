@@ -69,6 +69,8 @@ struct StartPlatformInfo {
 struct RailSpanInfo {
     int kind = 0;
     double s0 = 0, s1 = 0;
+    int tracks = 1;       // tracks through the structure
+    double half_w = 0.0;  // structure half width in metres (0 = not measured yet)
 };
 
 // One track of the corridor (other than the driven line) with rail-top heights.
@@ -107,7 +109,7 @@ struct Output {
     MeshData road, ramp, deck, platform, safety, board, bridge, subway;
     // Scenery (godot/scenery): buildings, signals, trees, bushes, barriers, water,
     // roads, rail bridges + tunnels. Counts per source dataset as name/value pairs.
-    MeshData s_building, s_signal, s_tree, s_bush, s_barrier, s_water, s_road, s_structure;
+    MeshData s_building, s_signal, s_tree, s_bush, s_barrier, s_water, s_road, s_structure, s_tunnel;
     std::vector<TreeInstance> trees;    // placed trees (instanced by the Godot extension)
     double tree_tris = 0.0;             // full-detail triangle budget of the placed trees
     std::vector<std::pair<std::string, int>> scenery_stats;

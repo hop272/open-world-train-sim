@@ -24,5 +24,17 @@ constexpr double kTunnelCoverHalfW = kTunnelBoreHalfW + 1.0;         // 4.2 m
 constexpr double kTunnelCoverBlend = 5.0;
 constexpr double kTunnelOpeningHalf = 4.6;  // open ground quads across the tunnel mouth
 constexpr double kTunnelPortalCover = 5.8;  // natural ground must cover the bore this far to be tunnel
+
+// Tunnel sizes follow the tracks that run through. A single track uses the base
+// bore (half 3.2 m, arch radius 3.2 m, apex 6.9 m above rail). A wider bore keeps
+// the arch springing height and makes the arch a half circle of radius = half
+// width, so every track keeps the full clearance at the walls and at the roof.
+constexpr double tunnelHalf(double half_w) { return half_w > 0.0 ? half_w : kTunnelBoreHalfW; }
+constexpr double tunnelArchRadius(double half_w) { return tunnelHalf(half_w); }
+constexpr double tunnelArchApex(double half_w) { return kTunnelArchC + tunnelArchRadius(half_w); }
+constexpr double tunnelCover(double half_w) { return tunnelArchApex(half_w) + kTunnelRoofCover; }
+constexpr double tunnelCoverHalf(double half_w) { return tunnelHalf(half_w) + 1.0; }
+constexpr double tunnelOpeningHalf(double half_w) { return tunnelHalf(half_w) + 1.4; }
+constexpr double tunnelPortalOuterHalf(double half_w) { return tunnelHalf(half_w) + 1.8; }
 }  // namespace scenery_const
 }  // namespace ow

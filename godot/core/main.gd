@@ -2707,10 +2707,10 @@ func _run_proof(dir: String) -> void:
 	for k in cnt_keys:
 		parts.append("%s=%d" % [k, int(sinf.get(k, 0))])
 	print("[proof] scenery counts: ", ", ".join(parts))
-	print("[proof] scenery tris: building=%d signal=%d tree=%d bush=%d barrier=%d water=%d road=%d structure=%d; rail_bridges=%d rail_tunnels=%d tunnel_portals=%d; spans=%d" % [
+	print("[proof] scenery tris: building=%d signal=%d tree=%d bush=%d barrier=%d water=%d road=%d structure=%d tunnel=%d; rail_bridges=%d rail_tunnels=%d tunnel_portals=%d; spans=%d" % [
 		int(sinf.get("building_tris", 0)), int(sinf.get("signal_tris", 0)), int(sinf.get("tree_tris", 0)),
 		int(sinf.get("bush_tris", 0)), int(sinf.get("barrier_tris", 0)), int(sinf.get("water_tris", 0)),
-		int(sinf.get("scenery_road_tris", 0)), int(sinf.get("structure_tris", 0)),
+		int(sinf.get("scenery_road_tris", 0)), int(sinf.get("structure_tris", 0)), int(sinf.get("tunnel_tris", 0)),
 		int(sinf.get("rail_bridges", 0)), int(sinf.get("rail_tunnels", 0)), int(sinf.get("tunnel_portals", 0)),
 		(sinf.get("spans", []) as Array).size()])
 

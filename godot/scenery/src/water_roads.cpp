@@ -90,6 +90,10 @@ void build_water_roads(Ctx& c) {
         if (!c.reach(p, 0.0, &s, &off)) continue;
         for (const RailSpan& sp : c.bridges)
           if (s >= sp.s0 - 0.5 && s <= sp.s1 + 0.5 && std::fabs(off) <= c.span_half(sp) + 1.5) return true;
+        // A road tunnel way that lies over a rail tunnel at surface level is
+        // still a road on the hill top, not a tunnel inside the bore.
+        for (const RailSpan& sp : c.tunnels)
+          if (s >= sp.s0 && s <= sp.s1 && std::fabs(off) <= scenery_const::tunnelCoverHalf(sp.half_w) + 2.0) return true;
       }
     }
     return false;
@@ -97,6 +101,15 @@ void build_water_roads(Ctx& c) {
   auto under_tunnel = [&](double s) -> bool {
     for (const RailSpan& sp : c.tunnels)
       if (s >= sp.s0 - 0.5 && s <= sp.s1 + 0.5) return true;
+    return false;
+  };
+  // True when a point is inside the tunnel bore footprint (span s and within the
+  // bore half width). Water is kept out of the bore; roads over the tunnel stay
+  // on the hill surface above it.
+  auto in_tunnel_bore = [&](double s, double off) -> bool {
+    for (const RailSpan& sp : c.tunnels)
+      if (s >= sp.s0 && s <= sp.s1 &&
+          std::fabs(off) <= scenery_const::tunnelHalf(sp.half_w) + 0.5) return true;
     return false;
   };
 
@@ -200,6 +213,7 @@ void build_water_roads(Ctx& c) {
       // Hide only water that the finished ground already covers (a lake edge
       // under a bridge or bank). Visible water sits in its carved bed.
       if (c.ground(m) > level - 0.06) continue;
+      if (in_tunnel_bore(ms, moff)) continue;  // no water inside the tunnel bore
       tri_y(wm, W(a0, wy(a0)), W(b0, wy(b0)), W(c0, wy(c0)), water_c);
       water_any = true;
     }
@@ -293,6 +307,8 @@ void build_water_roads(Ctx& c) {
       auto emit_tri = [&](Vec3 A, Vec3 B, Vec3 C) {
         V2 cm{(A.x + B.x + C.x) / 3.0, -(A.z + B.z + C.z) / 3.0};
         double yavg = (A.y + B.y + C.y) / 3.0;
+        double cs = 0, coff = 0;
+        if (c.reach(cm, 0.0, &cs, &coff) && in_tunnel_bore(cs, coff)) return;
         if (c.ground(cm) > yavg - 0.06) return;
         tri_y(wm, A, B, C, wc);
       };
@@ -501,7 +517,8 @@ void build_water_roads(Ctx& c) {
       if (!on_bridge && !in_tunnel) {
         // Also keep clear of a tunnel mouth / portal zone.
         for (const RailSpan& t : c.tunnels)
-          if (s > t.s0 - 3.0 && s < t.s1 + 3.0 && std::fabs(off) < 7.0) { ok = false; clipped = true; }
+          if (s > t.s0 - 3.5 && s < t.s1 + 3.5 &&
+              std::fabs(off) < scenery_const::tunnelPortalOuterHalf(t.half_w) + 2.0) { ok = false; clipped = true; }
       }
       sp.valid = ok;
     }

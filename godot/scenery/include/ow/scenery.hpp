@@ -198,7 +198,8 @@ struct SceneryScene {
   Mesh barrier_mesh;    // walls, fences, guard rails, lamps, traffic signals, furniture
   Mesh water_mesh;
   Mesh road_mesh;       // roads outside the level crossings
-  Mesh structure_mesh;  // rail bridges and tunnels
+  Mesh structure_mesh;  // rail bridge decks, abutments and tunnel portals
+  Mesh tunnel_mesh;     // unshaded dark tunnel lining, floor and track inside the bore
   SceneryCounts counts;
   std::vector<std::string> diagnoses;
   // World positions (x, y, z) of placed signals and of placed buildings (centre, eaves height).
@@ -206,7 +207,8 @@ struct SceneryScene {
 };
 
 // Find rail bridges and tunnels on the driven line from the tagged rail ways
-// (bridge / tunnel tags) and the natural ground (tunnel needs cover).
+// (bridge tags and tunnel / covered / layer<0 tags; bridges also need natural
+// valley cover).
 std::vector<RailSpan> find_rail_spans(const SceneryData& data, const Projection& proj, const DrivenLine& line,
                                       const std::function<double(LatLon)>& natural_at);
 
