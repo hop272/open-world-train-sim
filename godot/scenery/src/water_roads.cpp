@@ -73,7 +73,25 @@ void build_water_roads(Ctx& c) {
 
   auto bridge_over = [&](double s, double off) -> bool {
     for (const RailSpan& sp : c.bridges)
-      if (s >= sp.s0 && s <= sp.s1 && std::fabs(off) < 7.5) return true;
+      if (s >= sp.s0 && s <= sp.s1 && std::fabs(off) < c.span_half(sp) + 0.6) return true;
+    return false;
+  };
+  // A road way that passes under a railway bridge. OSM often tags such an
+  // underpass road as tunnel=yes or layer=-1: it is still a road on the ground
+  // under the bridge, not a tunnel, so draw it there.
+  auto road_under_bridge = [&](const std::vector<V2>& pts) -> bool {
+    for (size_t i = 0; i + 1 < pts.size(); ++i) {
+      V2 a = pts[i], b = pts[i + 1];
+      double L = len(b - a);
+      int n = std::max(1, (int)std::ceil(L / 4.0));
+      for (int k = 0; k <= n; ++k) {
+        V2 p = a + (b - a) * ((double)k / n);
+        double s = 0, off = 0;
+        if (!c.reach(p, 0.0, &s, &off)) continue;
+        for (const RailSpan& sp : c.bridges)
+          if (s >= sp.s0 - 0.5 && s <= sp.s1 + 0.5 && std::fabs(off) <= c.span_half(sp) + 1.5) return true;
+      }
+    }
     return false;
   };
   auto under_tunnel = [&](double s) -> bool {
@@ -299,7 +317,7 @@ void build_water_roads(Ctx& c) {
   std::vector<JPoint> jpts;
   {
     auto add_pts = [&](const LineFeature& lf, int way, double hw, bool kerbed) {
-      if (lf.bridge || lf.tunnel || lf.covered || lf.layer != 0 || lf.points.size() < 2) return;
+      if (lf.points.size() < 2) return;
       for (const LatLon& ll : lf.points) {
         LocalPoint lp = c.proj->to_local(ll);
         V2 p{lp.x, lp.north};
@@ -313,6 +331,16 @@ void build_water_roads(Ctx& c) {
     };
     for (size_t wi = 0; wi < c.data->roads.size(); ++wi) {
       const LineFeature& lf = c.data->roads[wi];
+      if (lf.bridge) continue;
+      if (lf.tunnel || lf.covered || lf.layer != 0) {
+        std::vector<V2> lp;
+        lp.reserve(lf.points.size());
+        for (const LatLon& ll : lf.points) {
+          LocalPoint q = c.proj->to_local(ll);
+          lp.push_back({q.x, q.north});
+        }
+        if (!road_under_bridge(lp)) continue;
+      }
       int jsur = 0;
       bool jpath = false;
       double jw = road_width_m_for(lf.tags, lf.sub, &jsur, &jpath);
@@ -342,19 +370,20 @@ void build_water_roads(Ctx& c) {
   for (size_t wi = 0; wi < c.data->roads.size(); ++wi) {
     const LineFeature& lf = c.data->roads[wi];
     const int own_way = (int)wi;
-    if (lf.bridge || lf.tunnel || lf.covered || lf.layer != 0) continue;
+    if (lf.bridge) continue;  // road bridges over the railway are built in structures.cpp
     if (lf.points.size() < 2) continue;
-    const std::string hw_class = lower_str(lf.sub);
-    int sur = 0;
-    bool path = false;
-    double w = road_width_m_for(lf.tags, lf.sub, &sur, &path);
-    double hw = 0.5 * w;
     std::vector<V2> pts;
     pts.reserve(lf.points.size());
     for (const LatLon& ll : lf.points) {
       LocalPoint lp = c.proj->to_local(ll);
       pts.push_back({lp.x, lp.north});
     }
+    if ((lf.tunnel || lf.covered || lf.layer != 0) && !road_under_bridge(pts)) continue;
+    const std::string hw_class = lower_str(lf.sub);
+    int sur = 0;
+    bool path = false;
+    double w = road_width_m_for(lf.tags, lf.sub, &sur, &path);
+    double hw = 0.5 * w;
     V2 lo, hi;
     poly_bbox(pts, lo, hi);
     V2 cen = (lo + hi) * 0.5;

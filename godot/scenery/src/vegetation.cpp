@@ -166,7 +166,7 @@ void build_vegetation(Ctx& c) {
     if (c.road_grid.nearest(p) < 1.0 + 0.15 * radius) return true;
     for (const RailSpan& sp : c.spans) {
       if (s < sp.s0 - 1.0 || s > sp.s1 + 1.0) continue;
-      double lat = sp.kind == 0 ? scenery_const::kDeckHalfW + 0.34 + 1.0 : 5.0 + 1.0;
+      double lat = sp.kind == 0 ? c.span_half(sp) + 0.34 + 1.0 : 5.0 + 1.0;
       if (std::fabs(off) < lat + radius) return true;
     }
     return false;

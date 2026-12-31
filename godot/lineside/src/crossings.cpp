@@ -522,6 +522,10 @@ void build_crossings(const CorridorData& data, const Projection& proj, const Dri
       for (auto& h : cl) ds_avg += h.driven_s;
       ds_avg /= std::max<std::size_t>(1, cl.size());
       double rt_y = line.rail_top_at_s(ds_avg);
+      // A rail that stands well above the ground here is on a bridge, not at
+      // grade: the bridge deck and the road under it carry that crossing.
+      double road_ground_y = ground_at ? ground_at(cl_ll) : rt_y;
+      if (rt_y - road_ground_y > 1.5) continue;
       // Deck surface 3 cm below the rail head: the rail heads stand proud
       // through the deck on the real track line (no painted-on rail strips).
       double deck_top = rt_y - 0.03;

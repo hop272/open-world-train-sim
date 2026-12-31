@@ -385,7 +385,7 @@ void build_items(Ctx& c) {
         bool in_struct = false;
         for (const RailSpan& sp : c.spans) {
           if (s < sp.s0 - 0.5 || s > sp.s1 + 0.5) continue;
-          double lat = sp.kind == 0 ? scenery_const::kDeckHalfW + 0.34 : 5.0;
+          double lat = sp.kind == 0 ? c.span_half(sp) + 0.34 : 5.0;
           if (std::fabs(off) < lat + 0.4) in_struct = true;
         }
         if (in_struct) continue;

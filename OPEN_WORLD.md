@@ -419,6 +419,41 @@ tiles and the last route area. Nothing is written into the repository.
   Perth to Stirling with the corridor and tiles cached starts shots in
   36-51 s (including software-rendered frames); a cold corridor fetch
   took 13.8 s when mirror 1 answered.
+- Bridge width and road/rail layering follow the map data, everywhere (no
+  place names). A rail bridge deck is measured from the tracks that share
+  its level: driven and other tracks within the span (+-1 m), within 12 m
+  of the line and within 1.2 m of the bridge rail height, where the rail
+  top is at least 2.0 m above the natural ground (a ground-level line
+  beside the bridge does not count). The deck half width is
+  `max(3.65, max |offset| + 3.65)` m, at most 18 m; a single-track bridge
+  keeps the old 3.65 m half width, and parapets, coping, wing walls,
+  abutments and piers follow the wider deck (`bridge_wide`,
+  `bridge_tracks_max` stats). Which way round a crossing is comes from
+  `decide_crossing_above`: effective level = `layer` + 0.5 for a bridge tag
+  or - 0.5 for a tunnel tag; the higher level is on top. If both are
+  bridges at the same level, or neither is tagged, a major road class
+  (motorway to tertiary and their links) is above the rail. A rail span
+  is dropped when a crossing road is above it, and a level crossing is
+  not built when the rail top is more than 1.5 m above the road. A road
+  way tagged `bridge` (or with layer above 0) that passes over the
+  railway within 5 m gets a concrete road bridge: asphalt deck at max rail
+  top + 5.8 m clearance + 0.85 m slab, concrete slab, parapets, coping,
+  abutments with wing walls, piers that stay clear of the track corridor,
+  centre dashes, and 8 % ramps that follow the connected road ways down to
+  the ground. A road that goes under a rail bridge is drawn as a ground
+  road when it is tagged `tunnel`, `covered` or a layer other than 0 and
+  has a sample under a driven-line rail span (`road_under_bridge`,
+  `road_bridges`, `road_bridge_piers`, `road_bridge_abutments` stats).
+  checks: the Stirling OSM probe gives two double-track rail spans (half
+  widths 6.62 m and 6.97 m) and the two road bridges over the line (Kerse
+  Road primary with its rail way at layer 0, Seaforth Place tertiary over
+  the main line); the Causewayhead Road bridge over the river has no rail
+  within 5 m and is not built. The NWR Stirling to Dunblane world reports
+  `bridge_wide=1` (the double-track viaduct north of Stirling), keeps the
+  single-track bridge by Dunblane narrow, and builds `road_bridges=1`
+  (Seaforth Place) with parapets, abutments and ramps; proof frames show
+  the wide deck with piers under both tracks, the narrow single deck, and
+  the concrete road bridge over the station tracks at 5.2 GB RAM.
 - Luzern to Küssnacht am Rigi (Switzerland, 16.91 km planned with 8
   stations) was built from network data with no manual setup: track,
   ground, buildings on levelled pads, green trees on both sides, a lake

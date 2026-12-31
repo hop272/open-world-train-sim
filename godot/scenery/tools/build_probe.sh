@@ -17,6 +17,11 @@ g++ -std=c++17 -O2 -w \
   "$here/ow_scenery_probe.cpp" \
   "$godot/native/src/ow_core.cpp" \
   "$godot/native/src/ow_lineside_bridge.cpp" \
+  "$godot/native/src/ow_nwr.cpp" \
+  "$godot/data/third_party/miniz/miniz.c" \
+  "$godot/data/third_party/miniz/miniz_tdef.c" \
+  "$godot/data/third_party/miniz/miniz_tinfl.c" \
+  "$godot/data/third_party/miniz/miniz_zip.c" \
   "$godot/lineside/src/lineside.cpp" \
   "$godot/lineside/src/crossings.cpp" \
   "$godot/lineside/src/stations.cpp" \
