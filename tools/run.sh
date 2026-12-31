@@ -2,7 +2,9 @@
 # Build what is out of date, import the Godot project when needed, then run it.
 #
 # Usage:
-#   ./tools/run.sh [godot arguments...]
+#   ./tools/run.sh [--install-deps] [godot arguments...]
+#
+#   --install-deps  install missing build tools with the system package manager
 #
 # Environment:
 #   GODOT_BIN  Godot 4.5 binary to use instead of the automatic search
@@ -10,10 +12,23 @@
 # The script finds Godot 4.5 in GODOT_BIN, godot/godot4 on PATH, the repo
 # root, ~/Downloads, ~/bin, ~/Applications, /opt or a flatpak install. If it
 # is missing, it downloads the official Linux x86_64 build into .cache/godot/.
+
+# Run under bash when started with a POSIX sh such as dash.
+if [ -z "${BASH_VERSION:-}" ]; then
+    exec bash "$0" "$@"
+fi
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+
+INSTALL_DEPS=0
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --install-deps) INSTALL_DEPS=1; shift ;;
+        *) break ;;
+    esac
+done
 
 # --- Build tools: find them on PATH and in common install folders. ----------
 tool_path() {
@@ -57,60 +72,181 @@ find_tool() {
     return 1
 }
 
-install_prefix() {
-    if grep -qiE "^(ID|ID_LIKE)=[\"']?(arch|cachyos)" /etc/os-release 2>/dev/null || [[ -f /etc/arch-release ]]; then
-        printf '%s\n' "sudo pacman -S"
-    elif grep -qiE "^(ID|ID_LIKE)=[\"']?(debian|ubuntu|linuxmint)" /etc/os-release 2>/dev/null; then
-        printf '%s\n' "sudo apt install"
-    elif command -v pacman >/dev/null 2>&1; then
-        printf '%s\n' "sudo pacman -S"
-    elif command -v apt-get >/dev/null 2>&1; then
-        printf '%s\n' "sudo apt install"
+# --- Distro package manager, read from /etc/os-release. ---------------------
+detect_pm() {
+    local id="" like="" keys=""
+    if [[ -r /etc/os-release ]]; then
+        id="$(sed -n 's/^ID=//p' /etc/os-release | head -n 1 | tr -d "\"'")"
+        like="$(sed -n 's/^ID_LIKE=//p' /etc/os-release | head -n 1 | tr -d "\"'")"
+    elif [[ -r /etc/debian_version ]]; then
+        id="debian"
+    elif [[ -r /etc/arch-release ]]; then
+        id="arch"
+    elif [[ -r /etc/fedora-release ]]; then
+        id="fedora"
+    elif [[ -r /etc/SuSE-release || -e /etc/zypp ]]; then
+        id="opensuse"
     fi
+    keys=" $(printf '%s %s' "$id" "$like" | tr '[:upper:]' '[:lower:]') "
+    case "$keys" in
+        *" arch "*|*" cachyos "*|*" manjaro "*|*" endeavouros "*|*" garuda "*|*" artix "*) printf '%s\n' "pacman" ;;
+        *" debian "*|*" ubuntu "*|*" linuxmint "*|*" pop "*|*" elementary "*|*" zorin "*|*" kali "*|*" raspbian "*) printf '%s\n' "apt" ;;
+        *" fedora "*|*" rhel "*|*" centos "*|*" rocky "*|*" almalinux "*|*" nobara "*|*" ol "*) printf '%s\n' "dnf" ;;
+        *" suse "*|*" opensuse "*|*" opensuse-tumbleweed "*|*" opensuse-leap "*|*" sles "*|*" sled "*) printf '%s\n' "zypper" ;;
+    esac
+}
+
+install_prefix() {
+    case "$1" in
+        pacman) printf '%s\n' "sudo pacman -S" ;;
+        dnf) printf '%s\n' "sudo dnf install" ;;
+        zypper) printf '%s\n' "sudo zypper install" ;;
+        *) printf '%s\n' "sudo apt install" ;;
+    esac
 }
 
 MISSING_NAMES=()
 MISSING_APT=()
 MISSING_PAC=()
-check_tool() {
-    local label="$1" env_name="$2" apt_pkg="$3" pac_pkg="$4"
-    shift 4
+MISSING_DNF=()
+MISSING_ZYP=()
+PKG_CONFIG_BIN=""
+
+add_missing() {
+    MISSING_NAMES+=("$1")
+    MISSING_APT+=("$2")
+    MISSING_PAC+=("$3")
+    MISSING_DNF+=("$4")
+    MISSING_ZYP+=("$5")
+}
+
+check_program() {
+    local label="$1" env_name="$2" apt_pkg="$3" pac_pkg="$4" dnf_pkg="$5" zyp_pkg="$6"
+    shift 6
     if ! find_tool "$env_name" "$@" >/dev/null; then
-        MISSING_NAMES+=("$label")
-        MISSING_APT+=("$apt_pkg")
-        MISSING_PAC+=("$pac_pkg")
+        add_missing "$label" "$apt_pkg" "$pac_pkg" "$dnf_pkg" "$zyp_pkg"
     fi
 }
-check_tool "cmake" CMAKE cmake cmake cmake
-check_tool "C++ compiler" CXX g++ gcc g++ c++ clang++
-check_tool "make" "" make make make
-check_tool "git" "" git git git
-check_tool "Python 3" "" python3 python python3 python
-if [[ ${#MISSING_NAMES[@]} -gt 0 ]]; then
-    names="${MISSING_NAMES[0]}"
-    for extra in "${MISSING_NAMES[@]:1}"; do
-        names="$names, $extra"
+
+has_libudev() {
+    [[ -f /usr/include/libudev.h || -f /usr/local/include/libudev.h ]] && return 0
+    [[ -n "$PKG_CONFIG_BIN" ]] || return 1
+    "$PKG_CONFIG_BIN" --exists libudev 2>/dev/null
+}
+
+check_build_deps() {
+    MISSING_NAMES=()
+    MISSING_APT=()
+    MISSING_PAC=()
+    MISSING_DNF=()
+    MISSING_ZYP=()
+    PKG_CONFIG_BIN=""
+    check_program "cmake" CMAKE cmake cmake cmake cmake cmake
+    check_program "C compiler" CC build-essential gcc gcc gcc-c++ gcc clang cc
+    check_program "C++ compiler" CXX build-essential gcc gcc-c++ gcc-c++ g++ clang++ c++
+    check_program "make" "" make make make make make
+    check_program "git" "" git git git git git
+    check_program "Python 3" "" python3 python python3 python3 python3 python
+    if ! PKG_CONFIG_BIN="$(find_tool "" pkg-config pkgconf)"; then
+        PKG_CONFIG_BIN=""
+        add_missing "pkg-config" pkg-config pkgconf pkgconf-pkg-config pkgconf-pkg-config
+    fi
+    if ! has_libudev; then
+        add_missing "libudev headers" libudev-dev systemd systemd-devel libudev-devel
+    fi
+}
+
+dedupe_join() {
+    local out="" p q seen
+    for p in "$@"; do
+        [[ -n "$p" ]] || continue
+        seen=0
+        for q in $out; do
+            if [[ "$q" == "$p" ]]; then
+                seen=1
+                break
+            fi
+        done
+        [[ "$seen" -eq 1 ]] || out="${out:+$out }$p"
     done
-    prefix="$(install_prefix)"
-    if [[ -n "$prefix" ]]; then
-        if [[ "$prefix" == *pacman* ]]; then
-            pkgs="${MISSING_PAC[*]}"
-        else
-            pkgs="${MISSING_APT[*]}"
-        fi
+    printf '%s\n' "$out"
+}
+
+join_names() {
+    local out="" n
+    for n in "$@"; do
+        out="${out:+$out, }$n"
+    done
+    printf '%s\n' "$out"
+}
+
+pkg_list_for_pm() {
+    case "$1" in
+        pacman) dedupe_join "${MISSING_PAC[@]}" ;;
+        dnf) dedupe_join "${MISSING_DNF[@]}" ;;
+        zypper) dedupe_join "${MISSING_ZYP[@]}" ;;
+        *) dedupe_join "${MISSING_APT[@]}" ;;
+    esac
+}
+
+report_missing() {
+    local pm names prefix pkgs
+    pm="$(detect_pm)"
+    names="$(join_names "${MISSING_NAMES[@]}")"
+    if [[ -n "$pm" ]]; then
+        prefix="$(install_prefix "$pm")"
+        pkgs="$(pkg_list_for_pm "$pm")"
         if [[ ${#MISSING_NAMES[@]} -eq 1 ]]; then
             printf 'run.sh: missing build tool: %s; install it with: %s %s\n' "$names" "$prefix" "$pkgs" >&2
         else
             printf 'run.sh: missing build tools: %s; install them with: %s %s\n' "$names" "$prefix" "$pkgs" >&2
         fi
+    elif [[ ${#MISSING_NAMES[@]} -eq 1 ]]; then
+        printf 'run.sh: missing build tool: %s; install it with your package manager\n' "$names" >&2
     else
-        if [[ ${#MISSING_NAMES[@]} -eq 1 ]]; then
-            printf 'run.sh: missing build tool: %s; install it with your package manager\n' "$names" >&2
-        else
-            printf 'run.sh: missing build tools: %s; install them with your package manager\n' "$names" >&2
+        printf 'run.sh: missing build tools: %s; install them with your package manager\n' "$names" >&2
+    fi
+}
+
+install_missing() {
+    local pm="$1" pkgs="$2"
+    local -a cmd=()
+    if [[ "$(id -u)" -ne 0 ]]; then
+        if ! command -v sudo >/dev/null 2>&1; then
+            printf 'run.sh: sudo is needed to install packages.\n' >&2
+            return 1
+        fi
+        cmd+=(sudo)
+    fi
+    case "$pm" in
+        pacman) cmd+=(pacman -S --needed --noconfirm) ;;
+        dnf) cmd+=(dnf install -y) ;;
+        zypper) cmd+=(zypper --non-interactive install) ;;
+        apt) cmd+=(apt install -y) ;;
+        *) return 1 ;;
+    esac
+    printf 'run.sh: installing missing build tools with: %s %s\n' "${cmd[*]}" "$pkgs"
+    # shellcheck disable=SC2086
+    "${cmd[@]}" $pkgs
+}
+
+check_build_deps
+if [[ ${#MISSING_NAMES[@]} -gt 0 ]]; then
+    if [[ "$INSTALL_DEPS" -eq 1 ]]; then
+        pm="$(detect_pm)"
+        if [[ -n "$pm" ]]; then
+            pkgs="$(pkg_list_for_pm "$pm")"
+            if ! install_missing "$pm" "$pkgs"; then
+                printf 'run.sh: could not install build tools.\n' >&2
+                exit 1
+            fi
+            check_build_deps
         fi
     fi
-    exit 1
+    if [[ ${#MISSING_NAMES[@]} -gt 0 ]]; then
+        report_missing
+        exit 1
+    fi
 fi
 
 GODOT_URL="https://github.com/godotengine/godot/releases/download/4.5-stable/Godot_v4.5-stable_linux.x86_64.zip"
