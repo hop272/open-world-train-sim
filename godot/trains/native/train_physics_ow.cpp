@@ -203,19 +203,30 @@ void Sim::step_cars(float dt, const float* grades_pct, int grade_count, float li
     bool release_assist = false;
     float excess = speed_kmh() - speed_limit_kmh;
     speeding = excess > 0.5f;
-    if (auto_brake && excess <= 1.0f) {
-        if (brake > 0) brake -= 1;
-        auto_brake = false;
-        over_s = 0.0f;
+    if (auto_brake && excess <= 0.2f) {
+        if (brake > assist_base_notch) brake -= 1;
+        if (brake <= assist_base_notch) {
+            auto_brake = false;
+            over_s = 0.0f;
+        }
         release_assist = true;
     }
-    if (enforce_limit && excess > 5.0f && car_v[0] != 0.0f) {
+    // Speed limit assist: a penalty that holds the train at the line limit.
+    // After 0.5 s half a km/h over the limit the service brake steps on (up to
+    // full brake) and stays on until the speed is back at the limit. With the
+    // assist off the HUD still shows the overspeed warning, but no brake is
+    // applied.
+    if (enforce_limit && excess > 0.5f && car_v[0] > 0.5f) {
         over_s += dt;
-        if (over_s > 3.0f && brake < 2 && !release_assist) {
-            brake += 1;
-            auto_brake = true;
+        if (over_s > 0.5f && !release_assist) {
+            if (!auto_brake) {
+                assist_base_notch = brake;
+                auto_brake = true;
+            }
+            if (brake < 5) brake += 1;
+            auto_brake_notch = brake;
         }
-    } else if (!enforce_limit || excess <= 5.0f) {
+    } else if (!enforce_limit || excess <= 0.5f) {
         over_s = 0.0f;
     }
 

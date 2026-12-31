@@ -205,7 +205,7 @@ func _draw() -> void:
 	var warn_col := HUD_RED
 	if limit > 0.0 and excess > 0.5:
 		if excess > 5.0:
-			warning = "OVERSPEED  +%.0f %s (warning only)" % [excess, unit_txt]
+			warning = "OVERSPEED  +%.0f %s%s" % [excess, unit_txt, "  AUTO BRAKE" if bool(state.get("auto_brake", false)) else " (warning only)"]
 			warn_col = HUD_RED
 		else:
 			warning = "OVERSPEED  +%.0f %s" % [excess, unit_txt]
