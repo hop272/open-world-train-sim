@@ -108,6 +108,13 @@ func _ready() -> void:
 
 
 func _load_font(path: String) -> Font:
+	# Imported FontFile (res://....ttf.import -> .fontdata): the only form that
+	# exists in an exported .pck.
+	if ResourceLoader.exists(path):
+		var res = ResourceLoader.load(path)
+		if res is Font:
+			return res
+	# Raw .ttf beside the script (dev checkout, or a build that packs the file).
 	if FileAccess.file_exists(path):
 		var f := FontFile.new()
 		if f.load_dynamic_font(path) == OK:
@@ -120,6 +127,9 @@ func _f(bold: bool) -> Font:
 		return _bold
 	if _regular != null:
 		return _regular
+	var fb: Font = ThemeDB.fallback_font
+	if fb != null:
+		return fb
 	return get_theme_default_font()
 
 
