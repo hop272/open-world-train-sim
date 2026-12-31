@@ -138,6 +138,8 @@ static func ensure_cache(cache_dir: String) -> bool:
 		var d = JSON.parse_string(txt)
 		if d is Dictionary:
 			ver = int(d.get("version", 0))
+		else:
+			print("[tiles] cache index %s is empty, cut short or not JSON; clearing old tile files" % ipath)
 	if ver != VERSION:
 		var dir := DirAccess.open(tiles_dir)
 		if dir != null:
@@ -148,6 +150,8 @@ static func ensure_cache(cache_dir: String) -> bool:
 		if f2 != null:
 			f2.store_string(JSON.stringify({"version": VERSION, "key": "route-tile-osm-v%d" % VERSION}))
 			f2.close()
+		else:
+			print("[tiles] cannot write cache index %s" % ipath)
 		return false
 	return true
 
@@ -181,16 +185,28 @@ static func write_rail_osm(roots: Array, line_tiles: Array, out_path: String) ->
 		var key := "%.4f,%.4f,%.4f,%.4f" % [float(t["south"]), float(t["west"]), float(t["north"]), float(t["east"])]
 		var txt := ""
 		var found := false
+		var bad_path := ""
 		for root in roots:
 			for prefix in ["rail2:", "rail:"]:
 				var p: String = str(root).path_join("rail").path_join(prefix + key + ".json")
-				if FileAccess.file_exists(p) and FileAccess.get_file_as_string(p).length() > 2:
-					txt = FileAccess.get_file_as_string(p)
-					found = true
-					break
+				if not FileAccess.file_exists(p):
+					continue
+				var t_txt := FileAccess.get_file_as_string(p)
+				if t_txt.strip_edges() == "":
+					bad_path = p
+					continue
+				var t_data = JSON.parse_string(t_txt)
+				if not (t_data is Dictionary) or not (t_data.get("elements", null) is Array):
+					bad_path = p
+					continue
+				txt = t_txt
+				found = true
+				break
 			if found:
 				break
-		if txt == "":
+		if not found:
+			if bad_path != "":
+				print("[tiles] cached rail tile %s is empty, cut short or not map JSON; skipped" % bad_path)
 			continue
 		var data = JSON.parse_string(txt)
 		if not (data is Dictionary):
@@ -233,10 +249,12 @@ static func write_rail_osm(roots: Array, line_tiles: Array, out_path: String) ->
 	var tmp := out_path + ".part"
 	var f := FileAccess.open(tmp, FileAccess.WRITE)
 	if f == null:
+		print("[tiles] cannot write route rail file %s" % out_path)
 		return ""
 	f.store_string(JSON.stringify({"version": 0.6, "elements": els}))
 	f.close()
 	if DirAccess.rename_absolute(tmp, out_path) != OK:
+		print("[tiles] cannot save route rail file %s" % out_path)
 		return ""
 	return out_path
 
@@ -259,6 +277,7 @@ var retries := 0
 var started := false
 var finished := false
 var _next_idx := 0
+var _bad_cache_logged: Dictionary = {}
 
 var _mutex := Mutex.new()
 var _queue: Array = []
@@ -431,6 +450,7 @@ func _http_post(url: String, body: String) -> Dictionary:
 		http.close()
 		return {"ok": false, "text": "", "error": "response failed (%d)" % st2}
 	var bytes := PackedByteArray()
+	var max_bytes := 256 * 1024 * 1024
 	t0 = Time.get_ticks_msec()
 	while http.get_status() == HTTPClient.STATUS_BODY:
 		if _is_stopped():
@@ -445,6 +465,9 @@ func _http_post(url: String, body: String) -> Dictionary:
 			OS.delay_msec(5)
 		else:
 			bytes.append_array(chunk)
+			if bytes.size() > max_bytes:
+				http.close()
+				return {"ok": false, "text": "", "error": "reply too large"}
 	var code := http.get_response_code()
 	http.close()
 	if code != 200:
@@ -564,10 +587,14 @@ func update(train_s: float, speed_mps: float) -> void:
 		if st != "pending" and st != "retry":
 			continue
 		var path := str(ch["file"])
-		if file_ok(path):
+		var prob := file_problem(path)
+		if prob == "":
 			cache_hits += 1
 			_apply_chunk(idx)
 			continue
+		if prob != "is missing" and not _bad_cache_logged.has(path):
+			print("[tiles] cached route tile %s %s; fetching it again" % [path.get_file(), prob])
+			_bad_cache_logged[path] = true
 		var s0 := float(ch["s0"])
 		var ahead := s0 <= train_s + look and float(ch["s1"]) >= train_s - 900.0
 		if not ahead:

@@ -499,17 +499,34 @@ CorridorData CorridorStore::load_impl(const Bbox& bbox, bool rail_only) {
   if (rail_only) file = file.substr(0, file.size() - 8) + ".rail.json.zst";
   std::vector<std::uint8_t> raw;
   std::string json_text;
+  std::string cache_problem;
+  FILE* probe = std::fopen(file.c_str(), "rb");
+  const bool file_exists = probe != nullptr;
+  if (probe) std::fclose(probe);
   if (read_file(file, raw)) {
-    std::vector<std::uint8_t> plain;
-    if (zstd_decompress(raw.data(), raw.size(), plain)) {
-      json_text.assign(plain.begin(), plain.end());
-      ++cache_hits_;
+    if (raw.empty()) {
+      cache_problem = "is empty";
+    } else {
+      std::vector<std::uint8_t> plain;
+      if (zstd_decompress(raw.data(), raw.size(), plain)) {
+        json_text.assign(plain.begin(), plain.end());
+        ++cache_hits_;
+      } else {
+        cache_problem = "is cut short or not valid zstd data";
+      }
     }
+  } else if (file_exists) {
+    cache_problem = "cannot be read";
+  }
+  if (!cache_problem.empty()) {
+    std::fprintf(stderr, "[ow] corridor cache %s %s; %s\n", file.c_str(), cache_problem.c_str(),
+                 cfg_.offline ? "running without cached map data" : "fetching it again");
   }
   std::string source = "cache";
   if (json_text.empty()) {
     if (cfg_.offline) {
-      last_error_ = "offline and no cache at " + file;
+      last_error_ = cache_problem.empty() ? ("offline and no cache at " + file)
+                                          : ("offline and cached map data " + cache_problem + " at " + file);
       return CorridorData();
     }
     std::string query = rail_only ? rail_query(bbox) : corridor_query(bbox);

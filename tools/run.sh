@@ -22,10 +22,29 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+usage() {
+    cat <<'EOF'
+Usage: ./tools/run.sh [--install-deps] [--] [godot arguments...]
+
+  --install-deps  install missing build tools with the system package manager
+  -h, --help      show this help and exit
+  --              stop reading run.sh options; the rest goes to Godot
+
+Environment:
+  GODOT_BIN  Godot 4.5 binary to use instead of the automatic search
+EOF
+}
+
 INSTALL_DEPS=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --install-deps) INSTALL_DEPS=1; shift ;;
+        -h|--help) usage; exit 0 ;;
+        --) shift; break ;;
+        --install-deps=*)
+            printf 'run.sh: unknown option: %s\n' "$1" >&2
+            usage >&2
+            exit 2 ;;
         *) break ;;
     esac
 done
@@ -128,12 +147,6 @@ check_program() {
     fi
 }
 
-has_libudev() {
-    [[ -f /usr/include/libudev.h || -f /usr/local/include/libudev.h ]] && return 0
-    [[ -n "$PKG_CONFIG_BIN" ]] || return 1
-    "$PKG_CONFIG_BIN" --exists libudev 2>/dev/null
-}
-
 check_build_deps() {
     MISSING_NAMES=()
     MISSING_APT=()
@@ -150,9 +163,6 @@ check_build_deps() {
     if ! PKG_CONFIG_BIN="$(find_tool "" pkg-config pkgconf)"; then
         PKG_CONFIG_BIN=""
         add_missing "pkg-config" pkg-config pkgconf pkgconf-pkg-config pkgconf-pkg-config
-    fi
-    if ! has_libudev; then
-        add_missing "libudev headers" libudev-dev systemd systemd-devel libudev-devel
     fi
 }
 
@@ -300,6 +310,9 @@ if [[ "$GODOT_FOUND" -eq 0 && -n "${GODOT_BIN:-}" ]]; then
         bin="$(command -v "$GODOT_BIN")"
         try_godot "$bin" "$bin" || true
     fi
+    if [[ "$GODOT_FOUND" -eq 0 ]]; then
+        printf 'run.sh: GODOT_BIN=%s is not a Godot 4.5 binary; looking for another Godot 4.5\n' "$GODOT_BIN" >&2
+    fi
 fi
 if [[ "$GODOT_FOUND" -eq 0 ]]; then
     for name in godot godot4; do
@@ -351,12 +364,13 @@ else
         zip_part="$GODOT_CACHE/Godot_v4.5-stable_linux.x86_64.zip.part"
         rm -f "$zip_part" "$GODOT_CACHE_BIN"
         if command -v curl >/dev/null 2>&1; then
-            curl -fL --retry 3 --silent --show-error -o "$zip_part" "$GODOT_URL" || {
+            curl -fL --connect-timeout 15 --max-time 600 --retry 3 --retry-delay 2 \
+                --silent --show-error -o "$zip_part" "$GODOT_URL" || {
                 rm -f "$zip_part"
                 download_failed
             }
         elif command -v wget >/dev/null 2>&1; then
-            wget -q -O "$zip_part" "$GODOT_URL" || {
+            wget -q --timeout=30 --tries=3 --max-redirect=5 -O "$zip_part" "$GODOT_URL" || {
                 rm -f "$zip_part"
                 download_failed
             }
@@ -365,6 +379,22 @@ else
         fi
         zip_size="$(stat -c '%s' "$zip_part" 2>/dev/null || printf '0')"
         if [[ "$zip_size" -lt 50000000 ]]; then
+            rm -f "$zip_part"
+            download_failed
+        fi
+        # Refuse a zip with absolute or parent-relative paths so extraction
+        # can only write inside the cache folder.
+        if ! python3 - "$zip_part" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+    for info in z.infolist():
+        name = info.filename.replace("\\", "/")
+        parts = [p for p in name.split("/") if p]
+        if name.startswith("/") or ".." in parts or (parts and ":" in parts[0]):
+            sys.exit("unsafe zip entry: " + info.filename)
+PY
+        then
+            printf 'run.sh: downloaded Godot zip has an unsafe path; refusing to extract it\n' >&2
             rm -f "$zip_part"
             download_failed
         fi

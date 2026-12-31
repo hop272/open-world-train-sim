@@ -700,6 +700,22 @@ static bool read_text_file(const std::string &path, std::string &out) {
     return ok;
 }
 
+static bool file_exists(const std::string &path) {
+    FILE *fp = std::fopen(path.c_str(), "rb");
+    if (!fp) return false;
+    std::fclose(fp);
+    return true;
+}
+
+// An area name is used in cache file names. It must not be a path.
+static bool safe_area_name(const std::string &area) {
+    if (area.empty() || area == "." || area == "..") return false;
+    for (unsigned char c : area) {
+        if (c == '/' || c == '\\' || c < 0x20) return false;
+    }
+    return true;
+}
+
 static bool load_dems(World::Impl &I, const WorldConfig &cfg) {
     DIR *dir = opendir(cfg.cache_dir.c_str());
     if (!dir) return false;
@@ -712,7 +728,12 @@ static bool load_dems(World::Impl &I, const WorldConfig &cfg) {
     std::sort(names.begin(), names.end());
     for (const std::string &name : names) {
         Dem d;
-        if (d.load(cfg.cache_dir + "/" + name)) I.dems.push_back(std::move(d));
+        const std::string path = cfg.cache_dir + "/" + name;
+        if (d.load(path)) {
+            I.dems.push_back(std::move(d));
+        } else {
+            std::fprintf(stderr, "[ow] DEM cache %s is empty, cut short or not a valid OWDEM001 file; skipped\n", path.c_str());
+        }
     }
     if (I.dems.empty()) return false;
     bool covers = false;
@@ -2113,6 +2134,11 @@ static void build_route_profile(World::Impl &I, const WorldConfig &cfg) {
 bool World::load_data() {
     Impl &I = *impl_;
     const WorldConfig &cfg = this->cfg;
+    if (!safe_area_name(cfg.area)) {
+        error = "bad area name for cache files: " + cfg.area;
+        std::fprintf(stderr, "[ow] cannot build world: bad area name '%s' (it must not be a path)\n", cfg.area.c_str());
+        return false;
+    }
     // metres per degree (WGS84 series at the start latitude)
     double phi = rad(cfg.start_lat);
     I.mlat = 111132.92 - 559.82 * std::cos(2 * phi) + 1.175 * std::cos(4 * phi);
@@ -2145,14 +2171,37 @@ bool World::load_data() {
     if (cfg.lazy_data) {
         // Route data tiles: only the start-area tiles are ready at START.
         bool ok = true;
+        std::string bad_path, bad_why;
         for (size_t fi = 0; fi < cfg.start_osm_files.size(); ++fi) {
+            const std::string &path = cfg.start_osm_files[fi];
             std::string text;
-            if (!read_text_file(cfg.start_osm_files[fi], text)) { ok = false; break; }
+            if (!read_text_file(path, text)) {
+                ok = false;
+                bad_path = path;
+                bad_why = file_exists(path) ? "cannot be read" : "is missing";
+                break;
+            }
+            if (text.empty()) {
+                ok = false;
+                bad_path = path;
+                bad_why = "is empty";
+                break;
+            }
             JValue one;
             JParser parser(text);
-            if (!parser.parse(one)) { ok = false; break; }
+            if (!parser.parse(one)) {
+                ok = false;
+                bad_path = path;
+                bad_why = "is cut short or not valid JSON";
+                break;
+            }
             const JValue *oe = one.get("elements");
-            if (!oe || oe->type != JValue::Arr) { ok = false; break; }
+            if (!oe || oe->type != JValue::Arr) {
+                ok = false;
+                bad_path = path;
+                bad_why = "has no elements array";
+                break;
+            }
             if (fi == 0) lazy_root = std::move(one);
             else {
                 for (auto &kv : lazy_root.obj) {
@@ -2165,40 +2214,67 @@ bool World::load_data() {
         }
         if (ok) {
             els = lazy_root.get("elements");
-            if (!els || els->type != JValue::Arr) { els = nullptr; ok = false; }
+            if (!els || els->type != JValue::Arr) { els = nullptr; ok = false; bad_why = "has no elements array"; }
         }
         if (!ok) {
+            if (bad_path.empty()) bad_path = "start-area tile for " + cfg.area;
+            std::fprintf(stderr, "[ow] start-area OSM tile %s %s; %s\n", bad_path.c_str(), bad_why.c_str(),
+                         map_nwr_only ? "lineside data skipped, route continues" : "cannot build the route");
             if (map_nwr_only) I.nwr_note += "Start-area OpenStreetMap tiles missing or bad for lineside. ";
             else { error = "start-area OSM tile missing or bad for " + cfg.area; return false; }
         }
         if (!cfg.rail_osm_file.empty()) {
             std::string text;
-            if (read_text_file(cfg.rail_osm_file, text)) {
+            const bool exists = file_exists(cfg.rail_osm_file);
+            if (!read_text_file(cfg.rail_osm_file, text)) {
+                std::fprintf(stderr, "[ow] route rail file %s %s; using start-area rail data only\n",
+                             cfg.rail_osm_file.c_str(), exists ? "cannot be read" : "is missing");
+            } else if (text.empty()) {
+                std::fprintf(stderr, "[ow] route rail file %s is empty; using start-area rail data only\n",
+                             cfg.rail_osm_file.c_str());
+            } else {
                 JParser parser(text);
-                if (parser.parse(rail_root)) {
+                if (!parser.parse(rail_root)) {
+                    std::fprintf(stderr, "[ow] route rail file %s is cut short or not valid JSON; using start-area rail data only\n",
+                                 cfg.rail_osm_file.c_str());
+                } else {
                     const JValue *re = rail_root.get("elements");
                     if (re && re->type == JValue::Arr) rail_els = re;
+                    else std::fprintf(stderr, "[ow] route rail file %s has no elements array; using start-area rail data only\n",
+                                      cfg.rail_osm_file.c_str());
                 }
             }
         }
         if (!rail_els) rail_els = els;
         if (!rail_els && !map_nwr_only) { error = "missing rail OSM data for " + cfg.area; return false; }
     } else {
+        std::string why;
+        const bool exists = file_exists(osm_path);
         bool osm_ok = read_text_file(osm_path, text);
-        if (osm_ok) {
+        if (!osm_ok) {
+            why = exists ? "cannot be read" : "is missing";
+        } else if (text.empty()) {
+            osm_ok = false;
+            why = "is empty";
+        } else {
             JParser parser(text);
-            if (!parser.parse(root)) osm_ok = false;
-            else {
+            if (!parser.parse(root)) {
+                osm_ok = false;
+                why = "is cut short or not valid JSON";
+            } else {
                 els = root.get("elements");
-                if (!els || els->type != JValue::Arr) { els = nullptr; osm_ok = false; }
+                if (!els || els->type != JValue::Arr) { els = nullptr; osm_ok = false; why = "has no elements array"; }
             }
         }
         if (!osm_ok) {
             els = nullptr;
+            std::fprintf(stderr, "[ow] OSM cache file %s %s; %s\n", osm_path.c_str(), why.c_str(),
+                         map_nwr_only ? "lineside data skipped, route continues" : "cannot build the route");
             if (map_nwr_only) {
                 I.nwr_note += "OpenStreetMap file missing or bad for lineside: " + osm_path + ". ";
             } else {
-                error = text.empty() ? ("missing OSM cache file " + osm_path) : ("bad OSM JSON in " + osm_path);
+                error = why == "is missing" ? ("missing OSM cache file " + osm_path)
+                                             : ("bad OSM JSON in " + osm_path);
                 return false;
             }
         }
@@ -2315,6 +2391,10 @@ bool World::load_data() {
     if (nwr_ok) {
         I.nwr_speeds = ownwr::load_nwr_speeds(cfg.nwr_zip);
         I.nwr_gradients = ownwr::load_gradients(cfg.nwr_zip);
+        if (I.nwr_speeds.rows.empty())
+            std::fprintf(stderr, "[ow] NWR speed table not found in %s; speed limits fall back to OSM maxspeed tags or the default limit\n", cfg.nwr_zip.c_str());
+        if (I.nwr_gradients.rows.empty())
+            std::fprintf(stderr, "[ow] NWR gradient table not found in %s; gradients fall back to OSM tags or the terrain fit\n", cfg.nwr_zip.c_str());
         load_nwr_window(I, cfg, stats);
     }
     if (!I.raw.empty() && els && !cfg.lazy_data) load_ground_features(I, cfg, *els, stats);
@@ -5868,8 +5948,16 @@ void World::build_lineside() {
     const WorldConfig &c = this->cfg;
     std::string path = c.cache_dir + "/osm_" + c.area + ".json";
     std::string text;
-    if (!read_text_file(path, text)) { lineside_note = "no OSM cache file at " + path; return; }
-    if (text.size() < 64) { lineside_note = "OSM cache file is empty"; return; }
+    if (!read_text_file(path, text)) {
+        lineside_note = "no OSM cache file at " + path;
+        std::fprintf(stderr, "[ow] lineside: OSM cache file %s is missing or cannot be read; lineside scenery skipped\n", path.c_str());
+        return;
+    }
+    if (text.size() < 64) {
+        lineside_note = "OSM cache file is empty";
+        std::fprintf(stderr, "[ow] lineside: OSM cache file %s is empty or cut short; lineside scenery skipped\n", path.c_str());
+        return;
+    }
     owx::Input in;
     make_lineside_input(*this, I, c, text, in);
     // Streamed world: the scenery is built per tile from the scenery state (see
@@ -5956,8 +6044,14 @@ static void load_rail_spans(World &W, World::Impl &I, const WorldConfig &c) {
     std::string path = c.cache_dir + "/osm_" + c.area + ".json";
     if (c.lazy_data && !c.rail_osm_file.empty()) path = c.rail_osm_file;
     std::string text;
-    if (!read_text_file(path, text)) return;
-    if (text.size() < 64) return;
+    if (!read_text_file(path, text)) {
+        std::fprintf(stderr, "[ow] rail structures: OSM file %s is missing or cannot be read; bridge/tunnel spans skipped\n", path.c_str());
+        return;
+    }
+    if (text.size() < 64) {
+        std::fprintf(stderr, "[ow] rail structures: OSM file %s is empty or cut short; bridge/tunnel spans skipped\n", path.c_str());
+        return;
+    }
     owx::Input in;
     in.osm_json = std::move(text);
     in.origin_lat = c.start_lat;

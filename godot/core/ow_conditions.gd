@@ -394,9 +394,11 @@ static func read_report_file(path: String) -> Dictionary:
 	var txt := FileAccess.get_file_as_string(path)
 	var d = JSON.parse_string(txt)
 	if not (d is Dictionary):
+		print("[conditions] weather cache %s is empty, cut short or not JSON; ignored" % path)
 		return {}
 	var st = d.get("state", null)
 	if not (st is Dictionary):
+		print("[conditions] weather cache %s has no weather state; ignored" % path)
 		return {}
 	if d.has("utc_offset_s"):
 		st["_utc_offset_s"] = int(_num(d.get("utc_offset_s", 0.0)))

@@ -161,6 +161,7 @@ var _dl_done := 0
 var _dl_total := 0
 var _cache_source := "none"
 var _cache_load_ms := 0
+var _bad_cache_warned: Dictionary = {}
 var _map_open_ms := 0
 var _created_ms := 0
 var _first_rail_ms := -1
@@ -536,7 +537,10 @@ func _load_tile_from_cache(t: Dictionary) -> bool:
 			if not FileAccess.file_exists(path):
 				continue
 			var txt := FileAccess.get_file_as_string(path)
-			if txt.length() < 2:
+			if txt.strip_edges() == "":
+				if not _bad_cache_warned.has(path):
+					print("[map] cached rail tile %s is empty or unreadable; skipped" % path)
+					_bad_cache_warned[path] = true
 				continue
 			var n: int = _ow.add_rail_json(txt, float(t["south"]), float(t["west"]), float(t["north"]), float(t["east"]))
 			if n >= 0:
@@ -546,6 +550,9 @@ func _load_tile_from_cache(t: Dictionary) -> bool:
 				_save_rail_cache()
 				_request_paint()
 				return true
+			if not _bad_cache_warned.has(path):
+				print("[map] cached rail tile %s is cut short or not map JSON (%s); skipped" % [path, str(_ow.last_error())])
+				_bad_cache_warned[path] = true
 	return false
 
 
@@ -604,9 +611,11 @@ func _load_rail_cache() -> bool:
 			continue
 		var bytes := FileAccess.get_file_as_bytes(path)
 		if bytes.size() < 9:
+			print("[map] rail cache %s is empty or cut short; skipped" % path)
 			continue
 		var n: int = _ow.import_rail_cache(bytes)
 		if n < 0:
+			print("[map] rail cache %s is corrupt or not a map cache (%s); skipped" % [path, str(_ow.last_error())])
 			continue
 		for bx in _ow.rail_boxes():
 			_loaded_tiles[_tile_key(bx)] = true
@@ -645,6 +654,7 @@ func _load_station_index() -> void:
 				if typeof(item) == TYPE_DICTIONARY and str(item.get("name", "")) != "":
 					_stations[_station_key(item)] = item
 			break
+		print("[map] station cache %s is empty, cut short or not a JSON list; skipped" % path)
 
 
 func _station_key(st: Dictionary) -> String:
@@ -732,7 +742,8 @@ func _on_search_submitted(_text: String) -> void:
 
 
 func _search_key(query: String) -> String:
-	return "search:" + query.strip_edges().to_lower()
+	# A hash keeps user text from becoming a path or an unsafe file name.
+	return "search_" + query.strip_edges().to_lower().sha256_text().substr(0, 24)
 
 
 func _do_search() -> void:
@@ -761,6 +772,7 @@ func _do_search() -> void:
 			if bool(res.get("ok", false)):
 				_apply_search_results(res.get("results", []))
 				return
+			print("[map] cached search reply %s is empty, cut short or not JSON (%s); ignored" % [path, str(res.get("error", "bad JSON"))])
 	_search_loading = true
 	queue_redraw()
 	_http_search.cancel_request()
@@ -1642,8 +1654,11 @@ func _start_corridor_fetch(point: Dictionary, pts: PackedFloat64Array) -> void:
 			ch["query"] = qs[int(i)] if int(i) < qs.size() else ""
 			# A good cached start tile is kept and checked again before the line
 			# is built; only missing or bad tiles go to the network.
-			if RouteTileStream.file_ok(str(ch.get("file", ""))):
+			var prob := RouteTileStream.file_problem(str(ch.get("file", "")))
+			if prob == "":
 				continue
+			if prob != "is missing":
+				print("[map] cached start tile %s %s; it will be fetched again" % [str(ch.get("file", "")).get_file(), prob])
 			_corridor_chunks.append(ch)
 	_corridor_chunk_i = 0
 	_corridor_part_paths.clear()
@@ -1811,6 +1826,7 @@ func _corridor_dem_next() -> void:
 				if _proof_log:
 					print("[OW_MAP_PROOF] download_step stage=dem done=%d total=%d cached=%s" % [_dl_done, _dl_total, name])
 				continue
+			print("[map] DEM cache %s is empty, cut short or not valid; fetching it again" % path)
 		var url := "https://copernicus-dem-30m.s3.amazonaws.com/%s/%s.tif" % [name, name]
 		_status = "Getting elevation data (%d of %d)…" % [_corridor_dem_i + 1, _corridor_dem_list.size()]
 		_dl_update("Downloading elevation data", _dl_done, _dl_total)
