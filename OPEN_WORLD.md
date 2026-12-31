@@ -207,10 +207,18 @@ tracing tile grid; `LINUX_TRAINSIM_OPENWORLD_DIR` moves the cache folder.
   fade 240..320 m). They grow in mapped hedges, scrub and waste ground,
   field boundaries, along fences, on steep embankments beside the line, at
   woodland edges and in the lineside scatter. Grass: two shared prototypes
-  (a small tuft and a wider clump) with one LOD and a short fade into the
-  ground texture between 45 and 66 m. Tufts grow dense just past the
-  ballast shoulder on both sides of the line, sparse out to about 30 m, and
-  in fields and open green ground near the line. Bushes and grass share the
+  (a small tuft and a wider clump), each with three LOD levels in one mesh
+  and a smooth cross-fade instead of a hard switch. The near level is the
+  detailed blades (5 crossed cards for a tuft, 11 for a clump, 10/22
+  triangles). It shrinks into the ground over 26..46 m while a few wider
+  cards (2 or 3 cards, 4/6 triangles) grow in over the same band; those hand
+  over over 86..122 m to one wide card (2 triangles) that turns to face the
+  camera about the vertical axis. The far card fades out over 140..210 m.
+  Tufts grow dense just past the ballast shoulder on both sides of the line
+  in six lateral rows out to about 110 m, with fewer tufts in the outer rows,
+  and in fields and open green ground. Field grass reaches 220 m from the
+  line and steps down in density: dense to 70 m, thinner to 140 m, sparse
+  far cards beyond that. Bushes and grass share the
   tree shader, the leaf/bark shader path, the per-instance tint and the
   quality backlight control. They stay off the track and ballast shoulder,
   platforms, roads, water, buildings, and inside tunnels and bridge spans.
