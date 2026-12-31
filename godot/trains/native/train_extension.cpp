@@ -488,7 +488,7 @@ public:
     void set_throttle(int n) { sim.throttle = n < 0 ? 0 : (n > 8 ? 8 : n); }
     int get_throttle() const { return sim.throttle; }
     void set_brake(int n) { sim.brake = n < 0 ? 0 : (n > 5 ? 5 : n); }
-    int get_brake() const { return sim.brake; }
+    int get_brake() const { return sim.brake > sim.assist_brake ? sim.brake : sim.assist_brake; }
     void set_reverser(int n) { sim.reverser = ((n % 3) + 3) % 3; }
     int get_reverser() const { return sim.reverser; }
     void set_s_front(double s) {

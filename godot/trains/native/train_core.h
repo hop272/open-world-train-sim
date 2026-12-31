@@ -224,7 +224,9 @@ struct Sim {
     bool auto_brake = false;
     float over_s = 0.0f;
     int auto_brake_notch = 0;
-    int assist_base_notch = 0;
+    // Brake notches applied by the overspeed assist, separate from the driver's
+    // brake handle so the assist can never release brakes the driver applied.
+    int assist_brake = 0;
     float limit_grade_pct = 0.0f;
 
     // Per-car state. Index 0 is the front of the train; following cars sit

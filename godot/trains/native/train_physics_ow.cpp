@@ -132,6 +132,7 @@ void Sim::reset(int index) {
     auto_brake = false;
     over_s = 0.0f;
     auto_brake_notch = 0;
+    assist_brake = 0;
     speed_limit_kmh = d.max_speed_kmh;
     limit_grade_pct = 0.0f;
     brake_force_n = 0.0f;
@@ -204,27 +205,25 @@ void Sim::step_cars(float dt, const float* grades_pct, int grade_count, float li
     float excess = speed_kmh() - speed_limit_kmh;
     speeding = excess > 0.5f;
     if (auto_brake && excess <= 0.2f) {
-        if (brake > assist_base_notch) brake -= 1;
-        if (brake <= assist_base_notch) {
+        if (assist_brake > 0) assist_brake--;
+        if (assist_brake == 0) {
             auto_brake = false;
             over_s = 0.0f;
         }
         release_assist = true;
     }
     // Speed limit assist: a penalty that holds the train at the line limit.
-    // After 0.5 s half a km/h over the limit the service brake steps on (up to
-    // full brake) and stays on until the speed is back at the limit. With the
-    // assist off the HUD still shows the overspeed warning, but no brake is
-    // applied.
+    // After 0.5 s half a km/h over the limit the assist brake steps on (up to
+    // full brake) and stays on until the speed is back at the limit. It is a
+    // separate brake command, so it never releases a brake the driver applied.
+    // With the assist off the HUD still shows the overspeed warning, but no
+    // brake is applied.
     if (enforce_limit && excess > 0.5f && car_v[0] > 0.5f) {
         over_s += dt;
         if (over_s > 0.5f && !release_assist) {
-            if (!auto_brake) {
-                assist_base_notch = brake;
-                auto_brake = true;
-            }
-            if (brake < 5) brake += 1;
-            auto_brake_notch = brake;
+            if (assist_brake < 5) assist_brake++;
+            auto_brake = true;
+            auto_brake_notch = assist_brake;
         }
     } else if (!enforce_limit || excess <= 0.5f) {
         over_s = 0.0f;
@@ -456,7 +455,7 @@ float Sim::speed_kmh() const { return std::fabs(speed_mps) * kKphPerMps; }
 float Sim::speed_mph() const { return std::fabs(speed_mps) / kMpsPerMph; }
 float Sim::max_speed_kmh() const { return train_def(train_index).max_speed_kmh; }
 float Sim::throttle_frac() const { return std::clamp(throttle, 0, 8) / 8.0f; }
-float Sim::brake_frac() const { return std::clamp(brake, 0, 5) / 5.0f; }
+float Sim::brake_frac() const { return std::clamp(std::max(brake, assist_brake), 0, 5) / 5.0f; }
 float Sim::reverser_sign() const { return reverser == 0 ? 1.0f : (reverser == 2 ? -1.0f : 0.0f); }
 float Sim::distance_to_stop_m() const {
     float b = brake_frac() * train_def(train_index).max_brake_kn * 1000.0f;
@@ -578,6 +577,7 @@ void Sim::emergency_brake() {
     brake = 5;
     throttle = 0;
     auto_brake = false;
+    assist_brake = 0;
 }
 
 }  // namespace tcore
