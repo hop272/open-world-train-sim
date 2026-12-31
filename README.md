@@ -76,7 +76,7 @@ The pause menu has Continue, Save your game, Load saved session, Key Commands, C
 
 ## Build and run on Linux
 
-Needs Linux x86-64, a C++17 compiler, CMake, make, git, Python 3 and a Vulkan driver. `run.sh` checks the build tools first and prints the install command for Arch/CachyOS (`sudo pacman -S`) or Debian/Mint (`sudo apt install`). The train core uses `template_debug` by default.
+Needs Linux x86-64, a C and C++17 compiler, CMake, make, git, Python 3, pkg-config, the libudev development files and a Vulkan driver. `run.sh` checks all build tools in one pass and prints one install command for Debian/Ubuntu/Mint (`sudo apt install`), Arch/CachyOS (`sudo pacman -S`), Fedora/RHEL (`sudo dnf install`) or openSUSE (`sudo zypper install`). Run `./tools/run.sh --install-deps` to let the script install missing build tools with that command. The train core uses `template_debug` by default.
 
 One command builds the world core and the train core when they are out of date, imports the project when needed, and starts the game:
 
