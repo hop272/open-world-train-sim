@@ -643,8 +643,32 @@ func _apply_result(r: Dictionary) -> void:
 			print("[stations] preview failed for %s: %s" % [str(r.get("url", "")), str(r.get("error", ""))])
 
 
-# Blocking HTTPS GET. Only runs on the worker thread. Stops promptly on shutdown.
+# Blocking HTTPS GET with redirects (GitHub release assets answer 302 to a
+# content host). Only runs on the worker thread. Stops promptly on shutdown.
 func _http_get(url: String, max_bytes: int, timeout_s: float) -> Dictionary:
+	var cur := url
+	for _hop in range(6):
+		var r := _http_get_once(cur, max_bytes, timeout_s)
+		if bool(r.get("ok", false)):
+			return r
+		var code := int(r.get("redirect", 0))
+		if code == 0:
+			return r
+		var loc := str(r.get("location", ""))
+		if loc == "":
+			return {"ok": false, "bytes": PackedByteArray(), "text": "", "error": "HTTP %d without Location" % code}
+		if loc.begins_with("http://") or loc.begins_with("https://"):
+			cur = loc
+		elif loc.begins_with("/"):
+			var s := cur.find("://")
+			var s2 := cur.find("/", s + 3) if s >= 0 else -1
+			cur = (cur if s2 < 0 else cur.substr(0, s2)) + loc
+		else:
+			cur = cur.substr(0, cur.rfind("/") + 1) + loc
+	return {"ok": false, "bytes": PackedByteArray(), "text": "", "error": "too many redirects"}
+
+
+func _http_get_once(url: String, max_bytes: int, timeout_s: float) -> Dictionary:
 	var rest := url
 	var tls: TLSOptions = TLSOptions.client()
 	var port := 443
@@ -721,9 +745,17 @@ func _http_get(url: String, max_bytes: int, timeout_s: float) -> Dictionary:
 				http.close()
 				return {"ok": false, "bytes": PackedByteArray(), "text": "", "error": "reply too large"}
 	var code := http.get_response_code()
+	var loc := ""
+	if code == 301 or code == 302 or code == 303 or code == 307 or code == 308:
+		var hdr: Dictionary = http.get_response_headers_as_dictionary()
+		loc = str(hdr.get("location", hdr.get("Location", ""))).strip_edges()
 	http.close()
 	if code != 200:
-		return {"ok": false, "bytes": PackedByteArray(), "text": "", "error": "HTTP %d" % code}
+		var out := {"ok": false, "bytes": PackedByteArray(), "text": "", "error": "HTTP %d" % code}
+		if code == 301 or code == 302 or code == 303 or code == 307 or code == 308:
+			out["redirect"] = code
+			out["location"] = loc
+		return out
 	return {"ok": true, "bytes": bytes, "text": bytes.get_string_from_utf8(), "error": ""}
 
 
@@ -985,8 +1017,16 @@ func preview_texture(item: Dictionary) -> Texture2D:
 			_ensure_worker()
 	if lp == "" or not FileAccess.file_exists(lp):
 		return null
-	var img := Image.load_from_file(lp)
-	if img == null or img.is_empty():
+	var bytes := FileAccess.get_file_as_bytes(lp)
+	if bytes.is_empty():
+		return null
+	# Preview pictures are PNG; the cache file has a neutral .img suffix, so
+	# decode by signature instead of file extension.
+	var img := Image.new()
+	if img.load_png_from_buffer(bytes) != OK:
+		if img.load(lp) != OK:
+			return null
+	if img.is_empty():
 		return null
 	var tex := ImageTexture.create_from_image(img)
 	_preview_textures[key] = tex

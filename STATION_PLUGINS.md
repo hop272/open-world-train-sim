@@ -175,12 +175,15 @@ of the screen after loading, naming the plugins.
 
 ## Stations repository content
 
-[`stations-repo/`](stations-repo/) is ready to become `hop272/owts-stations`:
-`index.json`, the example station `stations/stirling-test/` (made with
-`godot/tools/make_test_station.py --repo-out`, 534 triangles), `previews/`,
-copies of the schemas, `tools/validate_station.py`,
-`tools/package_station.py`, `.github/workflows/validate.yml`, `README.md` and
-`PUBLISHING.md`. No GitHub repository or release was created by this work.
+[`stations-repo/`](stations-repo/) holds the content published to
+`https://github.com/hop272/owts-stations`: `index.json`, the example station
+`stations/stirling-test/` (made with `godot/tools/make_test_station.py
+--repo-out`, 534 triangles), copies of the schemas in `schema/`,
+`tools/validate_station.py`, `tools/package_station.py`,
+`.github/workflows/validate.yml`, `README.md` and `PUBLISHING.md`. The GitHub
+repository and release `v1.0.0` (`stirling-test-1.0.0.zip`, 8532 bytes, sha256
+`cf15b7d79edc169abce7505797184fed97c7833b25ccc135bad73f966f70e4cc`) are live;
+the game's default index URL reads `index.json` from there.
 
 ## Proof and tests
 
@@ -199,3 +202,12 @@ building at Stirling falls back to the normal skip rules, because its outline
 touches the station tracks in the normal game too).
 Output frames go to a gitignored folder; the test data, user folder and caches
 are deleted when the run ends.
+
+`godot/tools/station_online_proof.sh <godot> <out_dir> <NWR_TrackModel.zip>`
+is the real network proof. It uses the default GitHub index URL with no
+override and a fresh empty user folder, downloads the index, preview and the
+`v1.0.0` release zip over the network, installs and switches on by Stations
+tab clicks, builds the Stirling - Dunblane route and checks the model at
+Stirling platform 7, then switches off, rebuilds and checks the normal
+station is back. HTTPS GET follows redirects (GitHub release assets answer 302
+to a content host), and cached previews decode as PNG by signature.

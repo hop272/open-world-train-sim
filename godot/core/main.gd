@@ -91,6 +91,10 @@ func _ready() -> void:
 	if station_dir != "":
 		await load("res://core/station_proof.gd").new().run(self, station_dir)
 		return
+	var station_online_dir := OS.get_environment("OW_STATION_ONLINE_PROOF").strip_edges()
+	if station_online_dir != "":
+		await load("res://core/station_online_proof.gd").new().run(self, station_online_dir)
+		return
 	var stream_dir := OS.get_environment("OW_STREAM_PROOF")
 	if stream_dir != "":
 		var proof = load("res://stream/stream_proof.gd").new()
