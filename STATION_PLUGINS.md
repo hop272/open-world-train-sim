@@ -195,7 +195,7 @@ model at Stirling (`StationPlugin_stirling-test`, triangles, placement,
 `buildings_skipped_station >= 1`), saves frames, repeats with the plugin off
 and checks the normal drawing is back (`buildings_skipped_station == 0`, no
 plugin node, the same normal buildings and station boards; the OSM station
-building at Stirling falls back to the normal track-clearance rule, because
-its outline touches the station tracks in the normal game too).
+building at Stirling falls back to the normal skip rules, because its outline
+touches the station tracks in the normal game too).
 Output frames go to a gitignored folder; the test data, user folder and caches
 are deleted when the run ends.

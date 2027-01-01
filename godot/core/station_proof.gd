@@ -81,7 +81,7 @@ static func _rss_text() -> String:
 
 
 static func _print_building_counters(tag: String, si: Dictionary, station_pos: Vector3) -> void:
-	var keys := ["buildings_osm", "buildings_placed", "buildings_flat", "buildings_pitched", "buildings_skipped_bounds", "buildings_skipped_track", "buildings_skipped_road", "buildings_skipped_station", "building_tris"]
+	var keys := ["buildings_osm", "buildings_placed", "buildings_flat", "buildings_pitched", "buildings_skipped_bounds", "buildings_skipped_track", "buildings_skipped_road", "buildings_skipped_platform", "buildings_skipped_water", "buildings_skipped_broken", "buildings_skipped_station", "building_tris"]
 	var parts: Array = []
 	for k in keys:
 		parts.append("%s=%s" % [str(k), str(si.get(k, "?"))])
@@ -593,9 +593,12 @@ func run(host, out_dir: String) -> void:
 	var placed_on := int(si.get("buildings_placed", 0))
 	var placed_off := int(si2.get("buildings_placed", 0))
 	_check(placed_off == placed_on, "normal OSM building count is unchanged when the plugin is off", "placed on=%d off=%d" % [placed_on, placed_off])
-	var track_on := int(si.get("buildings_skipped_track", 0))
-	var track_off := int(si2.get("buildings_skipped_track", 0))
-	_check(track_off > track_on, "normal station building falls back to the normal track-clearance rule when the plugin is off", "skipped_track on=%d off=%d" % [track_on, track_off])
+	var base_skips_on := 0
+	var base_skips_off := 0
+	for k in ["buildings_skipped_bounds", "buildings_skipped_track", "buildings_skipped_road", "buildings_skipped_platform", "buildings_skipped_water", "buildings_skipped_broken"]:
+		base_skips_on += int(si.get(k, 0))
+		base_skips_off += int(si2.get(k, 0))
+	_check(base_skips_off == base_skips_on + 1, "normal station building is handled by the normal skip rules when the plugin is off", "normal_skips on=%d off=%d" % [base_skips_on, base_skips_off])
 	_check(int(si2.get("building_tris", 0)) > 0, "normal scenery buildings are drawn", "building_tris=%d" % int(si2.get("building_tris", 0)))
 	var boards2: Array = world.lineside_info().get("boards", [])
 	var has_board2 := false
