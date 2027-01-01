@@ -424,7 +424,14 @@ struct World::Impl {
             V2 a = route_pts[k], b = route_pts[k + 1];
             V2 ab = b - a;
             double L2 = dot2(ab, ab);
-            double u = L2 > 1e-12 ? clampd(dot2(p - a, ab) / L2, 0.0, 1.0) : 0.0;
+            double u = L2 > 1e-12 ? dot2(p - a, ab) / L2 : 0.0;
+            // On the first and last segment let the projection run past the
+            // route end, so a point behind the start (or past the end) gets
+            // its true s and t. route_frame() extrapolates the same way, and
+            // the ground grid bounds check can then reject it instead of
+            // mapping it onto the wrong cell at s = 0 or s = end.
+            if (k > 0) u = std::max(0.0, u);
+            if (k < (int)route_pts.size() - 2) u = std::min(1.0, u);
             V2 q = a + ab * u;
             double d = dist2(p, q);
             if (d < bdist) {
@@ -949,7 +956,7 @@ static double carve_road_at(const World::Impl &I, double x, double z, double g, 
         double road_y = sg.ya + (sg.yb - sg.ya) * t;
         double target = road_y - 0.10;
         double delta = std::fabs(g - target);
-        double shelf = sg.hw + (g > target + 0.01 ? 4.6 : 0.45);
+        double shelf = sg.hw + (g > target + 0.01 ? 4.6 : 2.5);
         double w = 1.0;
         if (d > shelf) {
             double shoulder = clampd(3.0 + delta * 2.0, 3.0, 70.0);
@@ -5073,7 +5080,6 @@ double World::ground_rule(double x, double z) const {
     if (pw > 0.0) { g = g + (pad_y - g) * pw; feature = true; }
     if (pw < 1.0) {
         double gw = carve_water_at(I, x, z, g, nat);
-        gw = carve_road_at(I, x, z, gw, nat);
         g = g + (gw - g) * (1.0 - pw);
     }
     if (!I.tracks.empty()) {
@@ -5085,6 +5091,10 @@ double World::ground_rule(double x, double z) const {
             g = clampd(g, f - rise, f + rise);
         }
     }
+    // The road bed has the last word over pad aprons and the track shoulder:
+    // a street beside a pad or an embankment keeps one graded road surface,
+    // so the road ribbon and the terrain mesh under it agree.
+    g = carve_road_at(I, x, z, g, nat);
     return g;
 }
 
@@ -5213,6 +5223,10 @@ static void compute_ground_row(World::Impl &I, const WorldConfig &cfg, int i, do
                         double sm = u * u * (3.0 - 2.0 * u);
                         row[j] = capc + (nat - capc) * sm;
                     }
+                    // A road on the hillside beside the tunnel keeps its graded
+                    // bed, so its ribbon sits on the rendered mesh with a steady
+                    // grade instead of climbing raw hillside cells.
+                    row[j] = carve_road_at(I, x, z, row[j], nat);
                 } else {
                     // Bridge valley stays raw, but water beds are still carved
                     // under the deck so a river or lake does not bury under
@@ -5227,6 +5241,10 @@ static void compute_ground_row(World::Impl &I, const WorldConfig &cfg, int i, do
                     } else {
                         row[j] = carve_water_at(I, x, z, nat, natf);
                     }
+                    // A road on the valley side or under the bridge keeps its
+                    // graded bed, so its ribbon sits on the rendered mesh with
+                    // a steady grade instead of climbing raw hillside cells.
+                    row[j] = carve_road_at(I, x, z, row[j], natf);
                 }
             }
             for (int j = 0; j < I.nt; ++j) {
@@ -5299,11 +5317,9 @@ static void compute_ground_row(World::Impl &I, const WorldConfig &cfg, int i, do
                 double pw = pad_weight_at(I, x, z, nat, pad_y);
                 if (pw > 0.0) { g = g + (pad_y - g) * pw; feature = true; }
                 if (pw < 1.0) {
-                    // Fade water and road carving out under the pad rim, so a
-                    // road or shore that meets a raised pad blends over its
-                    // apron instead of stopping in a cliff at the rim.
+                    // Fade water carving out under the pad rim, so a shore
+                    // that meets a raised pad blends over its apron.
                     double gw = carve_water_at(I, x, z, g, nat);
-                    gw = carve_road_at(I, x, z, gw, nat);
                     g = g + (gw - g) * (1.0 - pw);
                 }
                 // A building pad keeps its own level; other ground near the
@@ -5312,6 +5328,11 @@ static void compute_ground_row(World::Impl &I, const WorldConfig &cfg, int i, do
                     double rise = (drow[j] - cfg.flat_half) / cfg.side_slope;
                     g = clampd(g, frow[j] - rise, frow[j] + rise);
                 }
+                // The road bed has the last word over pad aprons and the
+                // track shoulder: a street beside a pad or an embankment
+                // keeps one graded road surface, so the road ribbon and the
+                // terrain mesh under it agree.
+                g = carve_road_at(I, x, z, g, nat);
             } else {
                 g = frow[j]; // flat formation under the track is always kept
             }
@@ -6057,6 +6078,23 @@ void World::build_lineside() {
     s_mesh_tris[3] = (int)std::llround(out.bush_tris);  // bushes are instanced too
     grass_tris = out.grass_tris;
     scenery_stats = std::move(out.scenery_stats);
+    road_surface_verts = out.road_surface_verts;
+    road_off_ground = out.road_off_ground;
+    road_ground_tol = out.road_ground_tol;
+    road_worst_height_err = out.road_worst_height_err;
+    road_worst_gap = out.road_worst_gap;
+    road_worst_height_x = out.road_worst_height_x;
+    road_worst_height_z = out.road_worst_height_z;
+    road_worst_height_s = out.road_worst_height_s;
+    road_worst_grade = out.road_worst_grade;
+    road_worst_grade_change = out.road_worst_grade_change;
+    road_worst_grade_x = out.road_worst_grade_x;
+    road_worst_grade_z = out.road_worst_grade_z;
+    road_worst_grade_s = out.road_worst_grade_s;
+    road_worst_step = out.road_worst_step;
+    road_worst_step_x = out.road_worst_step_x;
+    road_worst_step_z = out.road_worst_step_z;
+    road_worst_step_s = out.road_worst_step_s;
     s_signal_marks = std::move(out.signal_marks);
     s_building_marks = std::move(out.building_marks);
     scenery_tris = out.scenery_tris;
@@ -6984,6 +7022,11 @@ bool World::prepare_stream(const WorldConfig &c) {
         // and the other tiles add theirs while driving.
         s_mesh_tris = {};
         scenery_tris = 0.0; grass_tris = 0.0;
+        road_surface_verts = road_off_ground = 0;
+        road_worst_height_err = road_worst_gap = road_worst_grade = road_worst_grade_change = road_worst_step = 0.0;
+        road_worst_height_x = road_worst_height_z = road_worst_height_s = 0.0;
+        road_worst_grade_x = road_worst_grade_z = road_worst_grade_s = 0.0;
+        road_worst_step_x = road_worst_step_z = road_worst_step_s = 0.0;
         rail_bridges = rail_tunnels = tunnel_portals = 0;
         s_signal_marks.clear(); s_building_marks.clear(); s_lamp_marks.clear();
         boards.clear(); cross_list.clear(); station_list.clear();
@@ -7194,6 +7237,23 @@ void World::build_tile_geom(int k, TileGeom &out) const {
             out.s_structure = std::move(so.s_structure);
             out.s_tunnel = std::move(so.s_tunnel);
             out.scenery_stats = std::move(so.scenery_stats);
+            out.road_surface_verts = so.road_surface_verts;
+            out.road_off_ground = so.road_off_ground;
+            out.road_ground_tol = so.road_ground_tol;
+            out.road_worst_height_err = so.road_worst_height_err;
+            out.road_worst_gap = so.road_worst_gap;
+            out.road_worst_height_x = so.road_worst_height_x;
+            out.road_worst_height_z = so.road_worst_height_z;
+            out.road_worst_height_s = so.road_worst_height_s;
+            out.road_worst_grade = so.road_worst_grade;
+            out.road_worst_grade_change = so.road_worst_grade_change;
+            out.road_worst_grade_x = so.road_worst_grade_x;
+            out.road_worst_grade_z = so.road_worst_grade_z;
+            out.road_worst_grade_s = so.road_worst_grade_s;
+            out.road_worst_step = so.road_worst_step;
+            out.road_worst_step_x = so.road_worst_step_x;
+            out.road_worst_step_z = so.road_worst_step_z;
+            out.road_worst_step_s = so.road_worst_step_s;
             out.s_signal_marks = std::move(so.signal_marks);
             out.s_building_marks = std::move(so.building_marks);
             out.scenery_tris = so.scenery_tris;
@@ -7244,6 +7304,29 @@ void World::build_tile_geom(int k, TileGeom &out) const {
                 for (auto &e : self->scenery_stats)
                     if (e.first == kv.first) { e.second += kv.second; found = true; break; }
                 if (!found) self->scenery_stats.emplace_back(kv.first, kv.second);
+            }
+            self->road_surface_verts += out.road_surface_verts;
+            self->road_off_ground += out.road_off_ground;
+            self->road_ground_tol = out.road_ground_tol;
+            if (out.road_worst_height_err > self->road_worst_height_err) {
+                self->road_worst_height_err = out.road_worst_height_err;
+                self->road_worst_gap = out.road_worst_gap;
+                self->road_worst_height_x = out.road_worst_height_x;
+                self->road_worst_height_z = out.road_worst_height_z;
+                self->road_worst_height_s = out.road_worst_height_s;
+            }
+            if (out.road_worst_grade > self->road_worst_grade) self->road_worst_grade = out.road_worst_grade;
+            if (out.road_worst_grade_change > self->road_worst_grade_change) {
+                self->road_worst_grade_change = out.road_worst_grade_change;
+                self->road_worst_grade_x = out.road_worst_grade_x;
+                self->road_worst_grade_z = out.road_worst_grade_z;
+                self->road_worst_grade_s = out.road_worst_grade_s;
+            }
+            if (out.road_worst_step > self->road_worst_step) {
+                self->road_worst_step = out.road_worst_step;
+                self->road_worst_step_x = out.road_worst_step_x;
+                self->road_worst_step_z = out.road_worst_step_z;
+                self->road_worst_step_s = out.road_worst_step_s;
             }
             self->s_signal_marks.insert(self->s_signal_marks.end(), out.s_signal_marks.begin(), out.s_signal_marks.end());
             self->s_building_marks.insert(self->s_building_marks.end(), out.s_building_marks.begin(), out.s_building_marks.end());

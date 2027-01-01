@@ -163,6 +163,15 @@ struct TileGeom {
     std::vector<owx::TreeInstance> s_grass;   // instanced grass tufts of this tile
     double bush_tris = 0.0, grass_tris = 0.0; // full-detail triangle budgets
     std::vector<std::pair<std::string, int>> scenery_stats;  // this tile's scenery counts
+    // Scenery road surface self-check of this tile (worst values and location).
+    int road_surface_verts = 0, road_off_ground = 0;
+    double road_ground_tol = 0.35;
+    double road_worst_height_err = 0.0, road_worst_gap = 0.0;
+    double road_worst_height_x = 0.0, road_worst_height_z = 0.0, road_worst_height_s = 0.0;
+    double road_worst_grade = 0.0, road_worst_grade_change = 0.0;
+    double road_worst_grade_x = 0.0, road_worst_grade_z = 0.0, road_worst_grade_s = 0.0;
+    double road_worst_step = 0.0;
+    double road_worst_step_x = 0.0, road_worst_step_z = 0.0, road_worst_step_s = 0.0;
     std::vector<std::array<double, 3>> s_signal_marks, s_building_marks;
     double scenery_tris = 0.0;
     int rail_bridges = 0, rail_tunnels = 0, tunnel_portals = 0;
@@ -195,6 +204,16 @@ public:
     std::array<int, 9> s_mesh_tris{};  // whole-corridor triangle counts of the 9 scenery meshes
     double grass_tris = 0.0;           // instanced grass triangle budget (trees, bushes in s_mesh_tris)
     std::vector<std::pair<std::string, int>> scenery_stats;  // counts per source dataset
+    // Whole-corridor scenery road surface self-check (sums of vertex counts and
+    // off-ground counts, worst error / grade / step with the place they occur).
+    int road_surface_verts = 0, road_off_ground = 0;
+    double road_ground_tol = 0.35;
+    double road_worst_height_err = 0.0, road_worst_gap = 0.0;
+    double road_worst_height_x = 0.0, road_worst_height_z = 0.0, road_worst_height_s = 0.0;
+    double road_worst_grade = 0.0, road_worst_grade_change = 0.0;
+    double road_worst_grade_x = 0.0, road_worst_grade_z = 0.0, road_worst_grade_s = 0.0;
+    double road_worst_step = 0.0;
+    double road_worst_step_x = 0.0, road_worst_step_z = 0.0, road_worst_step_s = 0.0;
     std::vector<std::array<double, 3>> s_signal_marks, s_building_marks, s_lamp_marks;  // world (x, y, z)
     std::vector<owx::RailSpanInfo> spans;                    // rail bridges and tunnels on the route
     std::string scenery_note;
