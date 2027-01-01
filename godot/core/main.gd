@@ -140,6 +140,10 @@ func _ready() -> void:
 	if building_dir != "":
 		await load("res://core/building_proof.gd").new().run(self, building_dir)
 		return
+	var terrain_dir := OS.get_environment("OW_TERRAIN_PROOF").strip_edges()
+	if terrain_dir != "":
+		await load("res://core/terrain_proof.gd").new().run(self, terrain_dir)
+		return
 	var scenery_dir := OS.get_environment("OW_SCENERY_PROOF").strip_edges()
 	if scenery_dir != "":
 		await load("res://core/scenery_proof.gd").new().run(self, scenery_dir)

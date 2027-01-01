@@ -1419,6 +1419,39 @@ double polyline_len_n(const std::vector<LatLon>& pts, int n) {
     return L;
 }
 
+// True when the route doubles back on itself: somewhere along it the
+// direction of travel over the next few metres is opposite to the direction
+// over the previous few metres.
+bool route_has_reversal(const std::vector<LatLon>& pts) {
+    const int n = (int)pts.size();
+    for (int i = 2; i + 2 < n; ++i) {
+        int j = i - 1;
+        double back = Store::haversine_m(pts[(size_t)i], pts[(size_t)j]);
+        while (j > 0 && back < 4.0) {
+            double d = Store::haversine_m(pts[(size_t)j], pts[(size_t)(j - 1)]);
+            if (back + d > 4.0) break;
+            back += d; --j;
+        }
+        int k = i + 1;
+        double fwd = Store::haversine_m(pts[(size_t)i], pts[(size_t)k]);
+        while (k + 1 < n && fwd < 4.0) {
+            double d = Store::haversine_m(pts[(size_t)k], pts[(size_t)(k + 1)]);
+            if (fwd + d > 4.0) break;
+            fwd += d; ++k;
+        }
+        if (back < 3.0 || fwd < 3.0) continue;
+        double latm = 111132.92, lonm = 111412.84 * std::cos(rad(pts[(size_t)i].lat));
+        double ax = (pts[(size_t)i].lon - pts[(size_t)j].lon) * lonm;
+        double ay = (pts[(size_t)i].lat - pts[(size_t)j].lat) * latm;
+        double bx = (pts[(size_t)k].lon - pts[(size_t)i].lon) * lonm;
+        double by = (pts[(size_t)k].lat - pts[(size_t)i].lat) * latm;
+        double la = std::sqrt(ax * ax + ay * ay), lb = std::sqrt(bx * bx + by * by);
+        if (la < 1e-6 || lb < 1e-6) continue;
+        if ((ax * bx + ay * by) / (la * lb) < -0.5) return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 RoutePlan Store::plan(LatLon start, LatLon end) {
@@ -1440,38 +1473,79 @@ RoutePlan Store::plan(LatLon start, LatLon end) {
         links = links_in(b);
         if (links.size() < 2) continue;
         Snap sa = nearest_snap(links, start, 4000.0);
-        Snap sb = nearest_snap(links, end, 4000.0);
+        Snap sb0 = nearest_snap(links, end, 4000.0);
         // Keep only links connected to a corridor between the two snapped links
         // (simple BFS on endpoints) to keep Dijkstra small on dense data.
-        if (sa.link >= 0 && sb.link >= 0) {
+        if (sa.link >= 0 && sb0.link >= 0) {
             res.start_snap_m = sa.dist;
-            res.end_snap_m = sb.dist;
-            res.can_drive = sa.dist <= 250.0 && sb.dist <= 250.0;
+            res.end_snap_m = sb0.dist;
+            res.can_drive = sa.dist <= 250.0 && sb0.dist <= 250.0;
             res.from_index = impl_->info.index_hit;
-            // Same link: direct sub-polyline.
-            if (sa.link == sb.link) {
-                const Link& L = links[(size_t)sa.link];
-                bool fwd = (sa.seg < sb.seg) || (sa.seg == sb.seg && sa.segt <= sb.segt);
-                std::vector<LatLon> trip;
-                if (fwd) trip = link_sub(L, sa.seg, sa.segt, sb.seg, sb.segt);
-                else {
-                    trip = link_sub(L, sb.seg, sb.segt, sa.seg, sa.segt);
-                    std::reverse(trip.begin(), trip.end());
+            // A destination point between parallel tracks is nearest to one of
+            // them. If that track can only be reached with a short wrong-way
+            // move over a connection, the track after it leads on without a
+            // reversal. Try every link that passes about as close to the
+            // destination and keep the shortest route that has no reversal, so
+            // a planned route never sends the train backwards along the line.
+            std::vector<Snap> cands;
+            cands.push_back(sb0);
+            for (size_t li = 0; li < links.size(); ++li) {
+                if ((int)li == sb0.link) continue;
+                const Link& L = links[li];
+                if (L.pts.size() < 2) continue;
+                Snap c;
+                c.link = (int)li;
+                double dmin = 1e30;
+                int bs = 0; double bt = 0; LatLon bp{0, 0};
+                for (size_t s2 = 0; s2 + 1 < L.pts.size(); ++s2) {
+                    LatLon q; double t;
+                    double d = point_seg_m(end, L.pts[s2], L.pts[s2 + 1], &q, &t);
+                    if (d < dmin) { dmin = d; bs = (int)s2; bt = t; bp = q; }
                 }
-                res.trip_point_count = (int)trip.size();
-                res.length_m = polyline_len(trip);
-                std::vector<LatLon> pts = std::move(trip);
-                extend_route_tail(pts, links, sa.link, sb.seg, sb.segt, fwd ? 1 : -1, ROUTE_OVERRUN_M);
-                res.route_length_m = polyline_len(pts);
-                res.overrun_m = std::max(0.0, res.route_length_m - res.length_m);
-                res.points = std::move(pts);
-                res.links_used = 1;
-                res.ok = res.points.size() >= 2;
-                if (!res.ok) res.error = "No NWR link near the start and end";
-                return res;
+                if (dmin > sb0.dist + 12.0) continue;
+                c.dist = dmin; c.seg = bs; c.segt = bt; c.pos = bp;
+                cands.push_back(c);
             }
-            // Graph: vertices are link ends. Snap link ends to NWR nodes within 5 m,
-            // else cluster link ends within 6 m. Vertex ids: node index or cluster.
+            std::sort(cands.begin(), cands.end(), [](const Snap& a, const Snap& b) { return a.dist < b.dist; });
+            if (cands.size() > 6) cands.resize(6);
+            struct CandResult {
+                bool ok = false;
+                bool reversal = false;
+                double score = 1e30;
+                double snap_dist = 0.0;
+                RoutePlan rp;
+            };
+            auto plan_to = [&](const Snap& sb) -> CandResult {
+                CandResult cr;
+                RoutePlan& rp = cr.rp;
+                cr.snap_dist = sb.dist;
+                // Same link: direct sub-polyline.
+                if (sa.link == sb.link) {
+                    const Link& L = links[(size_t)sa.link];
+                    bool fwd = (sa.seg < sb.seg) || (sa.seg == sb.seg && sa.segt <= sb.segt);
+                    std::vector<LatLon> trip;
+                    if (fwd) trip = link_sub(L, sa.seg, sa.segt, sb.seg, sb.segt);
+                    else {
+                        trip = link_sub(L, sb.seg, sb.segt, sa.seg, sa.segt);
+                        std::reverse(trip.begin(), trip.end());
+                    }
+                    rp.trip_point_count = (int)trip.size();
+                    rp.length_m = polyline_len(trip);
+                    std::vector<LatLon> pts = std::move(trip);
+                    extend_route_tail(pts, links, sa.link, sb.seg, sb.segt, fwd ? 1 : -1, ROUTE_OVERRUN_M);
+                    rp.route_length_m = polyline_len(pts);
+                    rp.overrun_m = std::max(0.0, rp.route_length_m - rp.length_m);
+                    cr.reversal = route_has_reversal(pts);
+                    rp.points = std::move(pts);
+                    rp.links_used = 1;
+                    rp.ok = rp.points.size() >= 2;
+                    if (!rp.ok) rp.error = "No NWR link near the start and end";
+                    cr.ok = rp.ok;
+                    cr.score = rp.length_m + sb.dist;
+                    return cr;
+                }
+                // Graph: vertices are link ends. Snap link ends to NWR nodes within 5 m,
+                // else cluster link ends within 6 m. Vertex ids: node index or cluster.
             Bbox wb = b.expand(0.01);
             std::vector<Node> nodes = nodes_in(wb);
             // Spatial hash for nodes (cell ~ 20 m).
@@ -1573,7 +1647,7 @@ RoutePlan Store::plan(LatLon start, LatLon end) {
                     }
                 }
             }
-            if (dist[(size_t)Vt] >= 1e29) continue;  // try a wider window
+            if (dist[(size_t)Vt] >= 1e29) return cr;  // no path to this snap
             // Reconstruct vertex path Vs -> ... -> Vt.
             std::vector<int> vpath;
             for (int v = Vt; v >= 0; v = prev_v[(size_t)v]) {
@@ -1624,15 +1698,36 @@ RoutePlan Store::plan(LatLon start, LatLon end) {
             append({sb.pos});
             const int trip_n = (int)pts.size();
             const int tail_dir = (arrive == endv[sb.link * 2]) ? 1 : -1;
-            res.trip_point_count = trip_n;
-            res.length_m = polyline_len_n(pts, trip_n);
+            rp.trip_point_count = trip_n;
+            rp.length_m = polyline_len_n(pts, trip_n);
             extend_route_tail(pts, links, sb.link, sb.seg, sb.segt, tail_dir, ROUTE_OVERRUN_M);
-            res.route_length_m = polyline_len(pts);
-            res.overrun_m = std::max(0.0, res.route_length_m - res.length_m);
-            res.points = std::move(pts);
-            res.links_used = used;
-            res.ok = res.points.size() >= 2 && res.length_m > 1.0;
-            if (!res.ok) res.error = "NWR: no drivable NWR link route between these points";
+            rp.route_length_m = polyline_len(pts);
+            rp.overrun_m = std::max(0.0, rp.route_length_m - rp.length_m);
+            cr.reversal = route_has_reversal(pts);
+            rp.points = std::move(pts);
+            rp.links_used = used;
+            rp.ok = rp.points.size() >= 2 && rp.length_m > 1.0;
+            if (!rp.ok) rp.error = "NWR: no drivable NWR link route between these points";
+            cr.ok = rp.ok;
+            cr.score = rp.length_m + sb.dist;
+            return cr;
+            };
+            CandResult best, first;
+            bool have_any = false;
+            for (const Snap& cand : cands) {
+                CandResult cr = plan_to(cand);
+                if (!cr.ok) continue;
+                if (!have_any) { first = cr; have_any = true; }
+                if (cr.reversal) continue;
+                if (!best.ok || cr.score < best.score) best = cr;
+            }
+            if (!have_any) continue;  // try a wider window
+            const CandResult& chosen = best.ok ? best : first;
+            res = chosen.rp;
+            res.start_snap_m = sa.dist;
+            res.end_snap_m = chosen.snap_dist;
+            res.can_drive = sa.dist <= 250.0 && chosen.snap_dist <= 250.0;
+            res.from_index = impl_->info.index_hit;
             return res;
         }
     }

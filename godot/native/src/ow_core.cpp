@@ -5211,10 +5211,17 @@ static void compute_ground_row(World::Impl &I, const WorldConfig &cfg, int i, do
                 } else {
                     // Bridge valley stays raw, but water beds are still carved
                     // under the deck so a river or lake does not bury under
-                    // the uncarved valley floor.
+                    // the uncarved valley floor. The deck underside cap is
+                    // kept to the bridge footprint, so the hillsides beside
+                    // the bridge keep their natural shape.
                     double natf = I.dem_ground_xy(x, z);
-                    double g = carve_water_at(I, x, z, std::min(nat, cap), natf);
-                    row[j] = std::min(g, cap);
+                    double deck_half = (brg->half_w > 0.0 ? brg->half_w : scenery_const::kDeckHalfW) + 2.0;
+                    if (std::fabs(t) <= deck_half) {
+                        double g = carve_water_at(I, x, z, std::min(nat, cap), natf);
+                        row[j] = std::min(g, cap);
+                    } else {
+                        row[j] = carve_water_at(I, x, z, nat, natf);
+                    }
                 }
             }
             for (int j = 0; j < I.nt; ++j) {
