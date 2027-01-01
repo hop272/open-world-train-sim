@@ -4,8 +4,9 @@ Station plugins let players download realistic station buildings for real
 places as separate content. The game repository holds only the game: the
 loader, the Stations menu tab and the downloads. No station models are bundled
 with the game, and the game never depends on a second game repository. The
-station content lives in one separate repository (`hop272/owts-stations`); its
-ready-to-publish layout is in [`stations-repo/`](stations-repo/).
+station content lives in one separate repository (`hop272/owts-stations`). The
+game repository holds no copy of it. The game reads the station index from
+there and downloads a station only when the player installs it.
 
 Full design background: see `station-plugins.md` if it is present in the
 working folder; the rules below are what the code implements.
@@ -27,7 +28,8 @@ runtime (`GLTFDocument`), no editor import of downloaded files is needed.
 ### station.json
 
 The JSON Schema is [`godot/station_plugins/station.schema.json`](godot/station_plugins/station.schema.json)
-(copy in `stations-repo/schema/station.schema.json`). Required fields:
+(the station content repository keeps the same copy in `schema/station.schema.json`).
+Required fields:
 `schema` (1), `id` (lower-case `a-z0-9._-`, 2 to 64 characters, also the
 plugin folder name), `name`, `author`, `version` (X.Y.Z), `licence`,
 `game_version` (needed game version), `stations` (non-empty list of station
@@ -87,8 +89,8 @@ Zips are checked for absolute paths, `..`, drive letters, more than 128 files
 and an unpacked size over 256 MiB before anything is written. `station.json`
 may sit at the zip top level or inside one top-level folder.
 
-`stations-repo/tools/validate_station.py` mirrors the same rules for the
-stations repository pull-request check.
+`tools/validate_station.py` in `hop272/owts-stations` mirrors the same rules
+for the stations repository pull-request check.
 
 ## Loader and user data folder
 
@@ -175,21 +177,26 @@ of the screen after loading, naming the plugins.
 
 ## Stations repository content
 
-[`stations-repo/`](stations-repo/) holds the content published to
-`https://github.com/hop272/owts-stations`: `index.json`, the example station
-`stations/stirling-test/` (made with `godot/tools/make_test_station.py
---repo-out`, 534 triangles), copies of the schemas in `schema/`,
-`tools/validate_station.py`, `tools/package_station.py`,
-`.github/workflows/validate.yml`, `README.md` and `PUBLISHING.md`. The GitHub
-repository and release `v1.0.0` (`stirling-test-1.0.0.zip`, 8532 bytes, sha256
-`cf15b7d79edc169abce7505797184fed97c7833b25ccc135bad73f966f70e4cc`) are live;
-the game's default index URL reads `index.json` from there.
+All station content lives in `https://github.com/hop272/owts-stations`. That
+repository holds `index.json`, the example station `stations/stirling-test/`
+(534 triangles), the detailed `stations/stirling/` plugin, copies of the
+schemas in `schema/`, `tools/validate_station.py`, `tools/package_station.py`,
+`.github/workflows/validate.yml`, `README.md` and `PUBLISHING.md`. The game
+repository holds none of these files.
+
+Release `v1.0.0` holds `stirling-test-1.0.0.zip` (8532 bytes, sha256
+`cf15b7d79edc169abce7505797184fed97c7833b25ccc135bad73f966f70e4cc`). Release
+`v1.1.0` holds `stirling-1.0.0.zip` (2611255 bytes, sha256
+`d91111ac5408a3be6e672892ae3b22494e2c78dae81de5ea7dde13688d6c6800`). The
+game's default index URL reads `index.json` from there, and the Install
+button downloads only the zip of the station the player picked.
 
 ## Proof and tests
 
 `godot/tools/station_proof.sh <godot> <out_dir> <NWR_TrackModel.zip>` makes a
 temporary local test index and test station with
-`godot/tools/make_test_station.py`, runs the game on a temporary display
+`godot/tools/make_test_station.py` in a temp folder (the game repository
+holds no station content), runs the game on a temporary display
 (`tools/proof_display.sh`), and drives Options > Stations by simulated clicks:
 validation errors, bad hash refusal, game version check, extra index URL,
 install, switch on, cache bound, switch off, remove. Then it builds the real
