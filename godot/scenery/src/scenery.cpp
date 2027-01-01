@@ -293,6 +293,7 @@ void prepare_base_grids(Ctx& c) {
   c.water_grid.cell = 48.0;
   c.water_line_grid.cell = 24.0;
   for (const LineFeature& lf : c.data->roads) {
+    if (!road_buildable(lf)) continue;
     if (lf.bridge || lf.tunnel || lf.covered || lf.layer != 0) continue;
     if (lf.points.size() < 2) continue;
     int surf = 0;
@@ -830,6 +831,7 @@ SceneryScene build_scenery(const SceneryData& data, const Projection& proj, cons
   if (opt.build_signals) build_items(c);
   double t3 = tm_on ? nowms() : 0.0;
   build_water_roads(c);
+  build_roads(c);
   double t4 = tm_on ? nowms() : 0.0;
   if (opt.build_structures) build_structures(c);
   double t5 = tm_on ? nowms() : 0.0;

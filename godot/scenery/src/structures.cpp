@@ -3,6 +3,8 @@
 // Rust Open World mode (builder.rs DECK_* / PARAPET_* / BORE_* / PORTAL_*).
 #include "scenery_util.hpp"
 
+#include <cctype>
+#include <chrono>
 #include <cmath>
 #include <initializer_list>
 
@@ -11,6 +13,11 @@ namespace sc {
 namespace {
 
 const Vec3 UP{0, 1, 0};
+
+std::string lower_str(std::string s) {
+  for (char& ch : s) ch = (char)std::tolower((unsigned char)ch);
+  return s;
+}
 
 struct Frame {
   double s = 0;
@@ -559,7 +566,7 @@ void road_bridge(Ctx& c, const LineFeature& lf) {
   int surf = 0;
   bool is_path = false;
   const double w_road = road_width_m_for(lf.tags, lf.sub, &surf, &is_path);
-  if (is_path) return;
+  if (is_path || !road_buildable(lf)) return;
   if (lf.tunnel || lf.covered) return;
   if (!lf.bridge && lf.layer <= 0) return;
   if (lf.points.size() < 2) return;
@@ -600,10 +607,114 @@ void road_bridge(Ctx& c, const LineFeature& lf) {
     for (const V2& p : densify_poly(rp, 3.0)) dm = std::min(dm, seg_dist_to_poly(p, pts));
     if (dm < best_d) { best_d = dm; rail = &rw; }
   }
-  if (!rail || best_d > 5.0) return;
-  if (decide_crossing_above(rail->bridge, rail->layer, rail->tunnel, lf.bridge, lf.layer,
-                            lf.tunnel || lf.covered, lf.sub) != 2)
+  const bool rail_crossing = rail && best_d <= 5.0 &&
+                             decide_crossing_above(rail->bridge, rail->layer, rail->tunnel, lf.bridge, lf.layer,
+                                                   lf.tunnel || lf.covered, lf.sub) == 2;
+  if (!rail_crossing) {
+    // A road bridge that does not cross the railway (a river, a valley or
+    // another road): a deck from bank to bank that runs straight between the
+    // ground heights at its two ends, with fascia beams, parapets and abutments.
+    // Water and roads below pass underneath it.
+    std::vector<V2> gp = densify_poly(pts, 2.0);
+    if (gp.size() < 2) return;
+    std::vector<double> gc(gp.size(), 0.0);
+    for (size_t i = 1; i < gp.size(); ++i) gc[i] = gc[i - 1] + len(gp[i] - gp[i - 1]);
+    const double glen = gc.back();
+    if (glen < 0.5) return;
+    const double y_start = c.ground(gp.front()) + 0.12;
+    const double y_end = c.ground(gp.back()) + 0.12;
+    auto deck_y = [&](double arc) { return y_start + (y_end - y_start) * (glen > 1e-6 ? arc / glen : 0.0); };
+    std::vector<V2> gn(gp.size());
+    for (size_t i = 0; i < gp.size(); ++i) {
+      V2 t{1, 0};
+      if (i > 0) t = norm(gp[i] - gp[i - 1]);
+      else if (gp.size() > 1) t = norm(gp[1] - gp[0]);
+      if (i > 0 && i + 1 < gp.size()) {
+        V2 a = norm(gp[i] - gp[i - 1]), b = norm(gp[i + 1] - gp[i]);
+        if (len(a + b) > 1e-6) t = norm(a + b);
+      }
+      gn[i] = perp_left(t);
+    }
+    Col road_c{0.35f, 0.36f, 0.38f};
+    if (surf == 1) road_c = Col{0.62f, 0.56f, 0.46f};
+    else if (surf == 2) road_c = Col{0.49f, 0.41f, 0.31f};
+    Col slab_c{0.46f, 0.45f, 0.42f};
+    Col par_c{0.64f, 0.63f, 0.60f};
+    Col abut_c{0.58f, 0.57f, 0.54f};
+    Col dash_c{0.90f, 0.90f, 0.86f};
+    const double road_hw = 0.5 * w_road;
+    const double pt = 0.22, ph = 0.85, thick = 0.65;
+    const std::string hb = road_base_class(lower_str(lf.sub));
+    auto owned_xy = [&](V2 q) {
+      DrivenLine::Hit h = c.line->project(LocalPoint{q.x, q.y});
+      return c.owned(h.s);
+    };
+    bool any = false;
+    for (size_t i = 0; i + 1 < gp.size(); ++i) {
+      const V2 pa = gp[i], pb = gp[i + 1], na = gn[i], nb = gn[i + 1];
+      const double ya = deck_y(gc[i]), yb = deck_y(gc[i + 1]);
+      if (!owned_xy((pa + pb) * 0.5)) continue;
+      Vec3 aL = W(pa + na * road_hw, ya), aR = W(pa - na * road_hw, ya);
+      Vec3 bL = W(pb + nb * road_hw, yb), bR = W(pb - nb * road_hw, yb);
+      quad_y(m_road, aR, aL, bL, bR, road_c);
+      // Underside, fascia beams and low parapets.
+      quad2(m_st, W(pa - na * road_hw, ya - thick), W(pa + na * road_hw, ya - thick),
+            W(pb + nb * road_hw, yb - thick), W(pb - nb * road_hw, yb - thick), slab_c);
+      for (int sgn = -1; sgn <= 1; sgn += 2) {
+        const double l0 = sgn * road_hw, l1 = sgn * (road_hw + pt);
+        quad2(m_st, W(pa + na * l0, ya), W(pa + na * l0, ya - thick), W(pb + nb * l0, yb - thick), W(pb + nb * l0, yb), slab_c);
+        quad2(m_st, W(pa + na * l0, ya), W(pa + na * l0, ya + ph), W(pb + nb * l0, yb + ph), W(pb + nb * l0, yb), par_c);
+        quad2(m_st, W(pa + na * l1, ya), W(pa + na * l1, ya + ph), W(pb + nb * l1, yb + ph), W(pb + nb * l1, yb), par_c);
+        quad2(m_st, W(pa + na * l0, ya + ph), W(pa + na * l1, ya + ph), W(pb + nb * l1, yb + ph), W(pb + nb * l0, yb + ph), mul(par_c, 0.92));
+      }
+      if (surf == 0 && road_hw >= 3.0 &&
+          (hb == "motorway" || hb == "trunk" || hb == "primary" || hb == "secondary" || hb == "tertiary")) {
+        const double period = (hb == "motorway" || hb == "trunk") ? 12.0 : 6.0;
+        const double on = (hb == "motorway" || hb == "trunk") ? 3.0 : 1.5;
+        const double seg = std::max(gc[i + 1] - gc[i], 1e-6);
+        double pos = std::ceil(gc[i] / period) * period;
+        while (pos < gc[i + 1]) {
+          double t0 = clampd((pos - gc[i]) / seg, 0.0, 1.0);
+          double t1 = clampd((pos + on - gc[i]) / seg, 0.0, 1.0);
+          if (t1 > t0 + 0.05) {
+            V2 p0 = pa + (pb - pa) * t0, p1 = pa + (pb - pa) * t1;
+            double y0 = ya + (yb - ya) * t0 + 0.02, y1 = ya + (yb - ya) * t1 + 0.02;
+            quad_y(m_road, W(p0 - na * 0.07, y0), W(p0 + na * 0.07, y0), W(p1 + nb * 0.07, y1), W(p1 - nb * 0.07, y1), dash_c);
+          }
+          pos += period;
+        }
+      }
+      any = true;
+    }
+    // End faces and abutments at both banks.
+    for (int e = 0; e < 2; ++e) {
+      const size_t i = e == 0 ? 0 : gp.size() - 1;
+      const V2 tip = gp[i];
+      const V2 inward = e == 0 ? norm(gp[1] - gp[0]) : norm(gp[gp.size() - 2] - gp.back());
+      const V2 n = e == 0 ? gn[0] : gn.back();
+      const double ytop = deck_y(gc[i]);
+      if (!owned_xy(tip + inward * 0.8)) continue;
+      quad2(m_st, W(tip - n * road_hw, ytop), W(tip + n * road_hw, ytop),
+            W(tip + n * road_hw, ytop - thick), W(tip - n * road_hw, ytop - thick), slab_c);
+      V2 ac = tip + inward * 1.0;
+      double gl = 1e30;
+      for (int ia = -1; ia <= 1; ia += 2)
+        for (int ib = -1; ib <= 1; ib += 2) gl = std::min(gl, c.ground(ac + inward * (ia * 1.0) + n * (ib * (road_hw + 0.3))));
+      const double top = ytop - thick + 0.05;
+      const double bot = std::min(gl, top) - 1.2;
+      if (top > bot + 0.4)
+        box(m_st, W(ac, 0.5 * (top + bot)), Wdir(n), UP, Wdir(inward), road_hw + 0.3, 0.5 * (top - bot), 1.2, abut_c);
+    }
+    if (any) {
+      const V2 mid = gp[gp.size() / 2];
+      if (owned_xy(mid)) {
+        cnt.road_bridges++;
+        cnt.roads_osm++;
+        count_road_class(cnt, lf.sub);
+      }
+    }
     return;
+  }
 
   // Highest rail top under the deck; the deck must clear the contact wire.
   const double thick = 0.85;
@@ -621,7 +732,7 @@ void road_bridge(Ctx& c, const LineFeature& lf) {
   const double pt = 0.34, ph = 1.05, cope = 0.12, cope_ov = 0.045;
   const double road_hw = 0.5 * w_road;
   const double dh = road_hw + 1.0;  // carriageway + kerb / walkway strip
-  Col road_c{0.84f, 0.84f, 0.87f};
+  Col road_c{0.35f, 0.36f, 0.38f};
   Col par_c{0.78f, 0.76f, 0.72f};
   Col cope_c{0.84f, 0.82f, 0.78f};
   Col slab_c{0.60f, 0.59f, 0.56f};
@@ -917,7 +1028,10 @@ void road_bridge(Ctx& c, const LineFeature& lf) {
 
 void build_structures(Ctx& c) {
   for (const RailSpan& sp : c.bridges) rail_bridge(c, sp);
+  const auto t_rb0 = std::chrono::steady_clock::now();
   for (const LineFeature& lf : c.data->roads) road_bridge(c, lf);
+  const double rb_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_rb0).count();
+  c.sc->counts.roads_build_ms += (int)std::llround(rb_ms);
   for (const RailSpan& sp : c.tunnels) {
     tunnel_bore(c, sp);
     tunnel_portal(c, sp, true);
