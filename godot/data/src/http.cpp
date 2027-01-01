@@ -96,6 +96,8 @@ bool zstd_decompress(const void* data, std::size_t size, std::vector<std::uint8_
   if (size < 4) return false;
   unsigned long long want = ZSTD_getFrameContentSize(data, size);
   if (want == ZSTD_CONTENTSIZE_ERROR || want == ZSTD_CONTENTSIZE_UNKNOWN) return false;
+  // A corrupt cache file must not make us try to allocate gigabytes.
+  if (want > 512ULL * 1024 * 1024) return false;
   out.resize(static_cast<std::size_t>(want));
   std::size_t n = ZSTD_decompress(out.data(), out.size(), data, size);
   if (ZSTD_isError(n)) {

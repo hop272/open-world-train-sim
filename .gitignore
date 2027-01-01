@@ -8,6 +8,10 @@ __pycache__/
 
 # Proof frames
 proof/
+shots/
+
+# Interrupted downloads and cache writes
+*.part
 
 # Exported game packages
 /dist/
@@ -33,3 +37,6 @@ godot/trains/native/bin/
 godot/trains/native/build/
 godot/data/build/
 godot/lineside/build/
+
+# Local caches and temporary files
+*.tmp

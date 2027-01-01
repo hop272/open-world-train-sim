@@ -33,6 +33,16 @@ GAME="$OUT/game"
 say() { printf '[build_windows] %s\n' "$*"; }
 say "WINDOWS BUILD IS UNTESTED. No Windows machine or Windows binary was used."
 
+if [[ -z "$OUT" || "$OUT" == "/" || "$OUT" == "$ROOT" || "$OUT" == "$HOME" ]]; then
+    echo "build_windows: refusing unsafe OW_OUT='$OUT'" >&2
+    exit 1
+fi
+for tool in rsync zip; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        echo "build_windows: $tool not found on PATH" >&2
+        exit 1
+    fi
+done
 if [[ ! -f "$ROOT/godot/project.godot" ]]; then
     echo "build_windows: godot/project.godot not found" >&2
     exit 1

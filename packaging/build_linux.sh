@@ -28,6 +28,17 @@ GAME="$OUT/game"
 
 say() { printf '[build_linux] %s\n' "$*"; }
 
+if [[ -z "$OUT" || "$OUT" == "/" || "$OUT" == "$ROOT" || "$OUT" == "$HOME" ]]; then
+    echo "build_linux: refusing unsafe OW_OUT='$OUT'" >&2
+    exit 1
+fi
+for tool in rsync; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        echo "build_linux: $tool not found on PATH" >&2
+        exit 1
+    fi
+done
+
 GODOT_BIN="${GODOT_BIN:-$(command -v godot4 || command -v godot || true)}"
 CORE_SO="$ROOT/godot/bin/libow_native.so"
 TRAIN_BIN="$ROOT/godot/trains/native/bin"
@@ -50,12 +61,14 @@ if [[ ! -f "$TRAIN_REL" || "${OW_REBUILD_NATIVE:-0}" == "1" ]]; then
         bash "$ROOT/godot/tools/build_native.sh"
     fi
     LINK="$(mktemp -d /tmp/ow-gcpp-XXXXXX)"
+    trap 'rm -rf "$LINK"' EXIT
     ln -s "$GCPP_SRC/include" "$LINK/include"
     ln -s "$GCPP_SRC/gdextension" "$LINK/gdextension"
     ln -s "$GCPP_BUILD/third_party/godot-cpp/gen" "$LINK/gen"
     ln -s "$GCPP_BUILD/bin" "$LINK/bin"
     TARGET=template_release GODOT_CPP="$LINK" bash "$ROOT/godot/trains/native/build.sh"
     rm -rf "$LINK"
+    trap - EXIT
 fi
 # The editor build (used only for the import step) loads the debug name.
 if [[ ! -f "$TRAIN_DBG" ]]; then

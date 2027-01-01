@@ -161,6 +161,7 @@ var _dl_done := 0
 var _dl_total := 0
 var _cache_source := "none"
 var _cache_load_ms := 0
+var _bad_cache_warned: Dictionary = {}
 var _map_open_ms := 0
 var _created_ms := 0
 var _first_rail_ms := -1
@@ -536,7 +537,10 @@ func _load_tile_from_cache(t: Dictionary) -> bool:
 			if not FileAccess.file_exists(path):
 				continue
 			var txt := FileAccess.get_file_as_string(path)
-			if txt.length() < 2:
+			if txt.strip_edges() == "":
+				if not _bad_cache_warned.has(path):
+					print("[map] cached rail tile %s is empty or unreadable; skipped" % path)
+					_bad_cache_warned[path] = true
 				continue
 			var n: int = _ow.add_rail_json(txt, float(t["south"]), float(t["west"]), float(t["north"]), float(t["east"]))
 			if n >= 0:
@@ -546,6 +550,9 @@ func _load_tile_from_cache(t: Dictionary) -> bool:
 				_save_rail_cache()
 				_request_paint()
 				return true
+			if not _bad_cache_warned.has(path):
+				print("[map] cached rail tile %s is cut short or not map JSON (%s); skipped" % [path, str(_ow.last_error())])
+				_bad_cache_warned[path] = true
 	return false
 
 
@@ -604,9 +611,11 @@ func _load_rail_cache() -> bool:
 			continue
 		var bytes := FileAccess.get_file_as_bytes(path)
 		if bytes.size() < 9:
+			print("[map] rail cache %s is empty or cut short; skipped" % path)
 			continue
 		var n: int = _ow.import_rail_cache(bytes)
 		if n < 0:
+			print("[map] rail cache %s is corrupt or not a map cache (%s); skipped" % [path, str(_ow.last_error())])
 			continue
 		for bx in _ow.rail_boxes():
 			_loaded_tiles[_tile_key(bx)] = true
@@ -645,6 +654,7 @@ func _load_station_index() -> void:
 				if typeof(item) == TYPE_DICTIONARY and str(item.get("name", "")) != "":
 					_stations[_station_key(item)] = item
 			break
+		print("[map] station cache %s is empty, cut short or not a JSON list; skipped" % path)
 
 
 func _station_key(st: Dictionary) -> String:
@@ -732,7 +742,8 @@ func _on_search_submitted(_text: String) -> void:
 
 
 func _search_key(query: String) -> String:
-	return "search:" + query.strip_edges().to_lower()
+	# A hash keeps user text from becoming a path or an unsafe file name.
+	return "search_" + query.strip_edges().to_lower().sha256_text().substr(0, 24)
 
 
 func _do_search() -> void:
@@ -761,6 +772,7 @@ func _do_search() -> void:
 			if bool(res.get("ok", false)):
 				_apply_search_results(res.get("results", []))
 				return
+			print("[map] cached search reply %s is empty, cut short or not JSON (%s); ignored" % [path, str(res.get("error", "bad JSON"))])
 	_search_loading = true
 	queue_redraw()
 	_http_search.cancel_request()
@@ -1418,6 +1430,7 @@ func cached_area_for_point(point: Dictionary) -> Dictionary:
 				print("[map] start-area tile %s %s; removed from the cache, it will be fetched again" % [f.get_file(), pr])
 				DirAccess.remove_absolute(f)
 			return {}
+		RouteTileStream.cache_touch(cache, f)
 	return {"area": str(plan.get("area", "")), "_tile_plan": plan, "_rail_osm_file": rail_file}
 
 
@@ -1642,8 +1655,11 @@ func _start_corridor_fetch(point: Dictionary, pts: PackedFloat64Array) -> void:
 			ch["query"] = qs[int(i)] if int(i) < qs.size() else ""
 			# A good cached start tile is kept and checked again before the line
 			# is built; only missing or bad tiles go to the network.
-			if RouteTileStream.file_ok(str(ch.get("file", ""))):
+			var prob := RouteTileStream.file_problem(str(ch.get("file", "")))
+			if prob == "":
 				continue
+			if prob != "is missing":
+				print("[map] cached start tile %s %s; it will be fetched again" % [str(ch.get("file", "")).get_file(), prob])
 			_corridor_chunks.append(ch)
 	_corridor_chunk_i = 0
 	_corridor_part_paths.clear()
@@ -1655,11 +1671,15 @@ func _start_corridor_fetch(point: Dictionary, pts: PackedFloat64Array) -> void:
 	for la in range(int(floor(float(_corridor_bbox["south"]))), int(floor(float(_corridor_bbox["north"]))) + 1):
 		for lo in range(int(floor(float(_corridor_bbox["west"]))), int(floor(float(_corridor_bbox["east"]))) + 1):
 			dem_n += 1
-	_dl_total = _corridor_chunks.size() + dem_n
+	# Honest progress: this stage counts only the start-area map tiles that
+	# must be ready before the drive can begin. Later route tiles stream while
+	# driving and the elevation stage has its own count.
+	_dl_total = _corridor_chunks.size()
 	_dl_done = 0
-	_dl_update("Downloading map data", 0, _dl_total)
+	if _dl_total > 0:
+		_dl_update("Downloading map data", 0, _dl_total)
 	if _proof_log:
-		print("[OW_MAP_PROOF] download_start area=%s chunks=%d route_tiles=%d dem_tiles=%d total=%d" % [_corridor_area, _corridor_chunks.size(), all_chunks.size(), dem_n, _dl_total])
+		print("[OW_MAP_PROOF] download_start area=%s start_tiles=%d route_tiles=%d dem_tiles=%d" % [_corridor_area, _corridor_chunks.size(), all_chunks.size(), dem_n])
 	queue_redraw()
 	if _corridor_chunks.is_empty():
 		if _proof_log:
@@ -1732,6 +1752,7 @@ func _on_corridor_done(result: int, code: int, _headers: PackedStringArray, body
 			_corridor_cleanup_parts()
 			_corridor_abort("Could not save the start-area OpenStreetMap map data for %s: cannot write %s. Check free disk space, then press START DRIVING to try again." % [_corridor_area, path])
 			return
+		RouteTileStream.cache_touch(_corridor_cache_dir(), path)
 		var pcheck := RouteTileStream.file_problem(path)
 		if pcheck != "":
 			DirAccess.remove_absolute(path)
@@ -1792,6 +1813,10 @@ func _corridor_start_dem() -> void:
 		for lo in range(w, e + 1):
 			_corridor_dem_list.append([la, lo])
 	_corridor_dem_i = 0
+	_dl_done = 0
+	_dl_total = _corridor_dem_list.size()
+	_dl_update("Downloading elevation data", 0, _dl_total)
+	queue_redraw()
 	_corridor_dem_next()
 
 
@@ -1811,6 +1836,7 @@ func _corridor_dem_next() -> void:
 				if _proof_log:
 					print("[OW_MAP_PROOF] download_step stage=dem done=%d total=%d cached=%s" % [_dl_done, _dl_total, name])
 				continue
+			print("[map] DEM cache %s is empty, cut short or not valid; fetching it again" % path)
 		var url := "https://copernicus-dem-30m.s3.amazonaws.com/%s/%s.tif" % [name, name]
 		_status = "Getting elevation data (%d of %d)…" % [_corridor_dem_i + 1, _corridor_dem_list.size()]
 		_dl_update("Downloading elevation data", _dl_done, _dl_total)
@@ -1849,7 +1875,7 @@ func _corridor_finish() -> void:
 	_corridor_busy = false
 	_corridor_step = ""
 	_status = "Building the world around the start…"
-	_dl_update("Download complete", _dl_done, maxi(_dl_total, _dl_done))
+	_dl_update("Download complete", _dl_total, maxi(_dl_total, 1))
 	_dl["active"] = false
 	_dl["done"] = true
 	_dl["ok"] = true

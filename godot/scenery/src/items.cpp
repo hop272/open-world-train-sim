@@ -110,9 +110,25 @@ void build_items(Ctx& c) {
     int side = driver_side;
     bool placed = false;
     double used_lat = 0;
-    for (double l = clearance + 0.55; l <= 13.7 && !placed; l += 0.25) {
+    // Widest part of the signal that faces the line (lamp housing 0.235 m, footing
+    // and cabinet 0.20 m). The whole model, not just the post, must stay outside
+    // the clearance zone of every track.
+    const double model_half = 0.24;
+    // Do not walk across another track on the driver's side: stop at the keep-out
+    // band of the first other track met along the lateral ray, so a signal can
+    // never end up in the six-foot, between rails or beyond a loop line.
+    double max_lat = 13.7;
+    for (double t = clearance; t <= 13.7; t += 0.1) {
+      V2 q = c.pos_right(h.s, driver_side * t);
+      double dq = c.track_dist(q);
+      if (dq < t - 0.1 && dq < clearance + model_half + 0.5) {
+        max_lat = std::max(clearance + 0.55, t - 0.1);
+        break;
+      }
+    }
+    for (double l = clearance + 0.55; l <= max_lat && !placed; l += 0.25) {
       V2 cand = c.pos_right(h.s, driver_side * l);
-      if (c.track_dist(cand) < clearance + 0.15) continue;
+      if (c.track_dist(cand) < clearance + model_half) continue;
       if (c.building_grid.inside(cand)) continue;
       if (c.water_grid.inside(cand)) continue;
       if (c.road_grid.nearest(cand) < 0.25) continue;
@@ -172,7 +188,7 @@ void build_items(Ctx& c) {
     // Small white number plate under the head, visible from the track.
     box(sm, W(base, gy + 3.43), u, UP, w, 0.13, 0.10, 0.03, Col{0.86f, 0.86f, 0.84f});
     box(sm, W(base, gy + 3.43) + w * 0.022, u, UP, w, 0.10, 0.075, 0.012, Col{0.06f, 0.07f, 0.08f});
-    c.check_clearance(base, 0.12, "signal");
+    c.check_clearance(base, model_half, "signal");
     c.sc->signal_marks.push_back({base.x, gy, -base.y});
     c.placed_signals.push_back(base);
     cnt.signals_placed++;

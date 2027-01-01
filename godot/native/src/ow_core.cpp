@@ -134,6 +134,7 @@ struct BuildPad {
     double x0 = 0, z0 = 0, x1 = 0, z1 = 0;
     double y = 0;
     int group = -1;  // pads of one OSM multipolygon building share a level
+    bool graded = false; // pad level already chosen (lazy streaming keeps old pads)
 };
 struct RoadSeg {
     V2 a, b;
@@ -700,6 +701,22 @@ static bool read_text_file(const std::string &path, std::string &out) {
     return ok;
 }
 
+static bool file_exists(const std::string &path) {
+    FILE *fp = std::fopen(path.c_str(), "rb");
+    if (!fp) return false;
+    std::fclose(fp);
+    return true;
+}
+
+// An area name is used in cache file names. It must not be a path.
+static bool safe_area_name(const std::string &area) {
+    if (area.empty() || area == "." || area == "..") return false;
+    for (unsigned char c : area) {
+        if (c == '/' || c == '\\' || c < 0x20) return false;
+    }
+    return true;
+}
+
 static bool load_dems(World::Impl &I, const WorldConfig &cfg) {
     DIR *dir = opendir(cfg.cache_dir.c_str());
     if (!dir) return false;
@@ -712,7 +729,12 @@ static bool load_dems(World::Impl &I, const WorldConfig &cfg) {
     std::sort(names.begin(), names.end());
     for (const std::string &name : names) {
         Dem d;
-        if (d.load(cfg.cache_dir + "/" + name)) I.dems.push_back(std::move(d));
+        const std::string path = cfg.cache_dir + "/" + name;
+        if (d.load(path)) {
+            I.dems.push_back(std::move(d));
+        } else {
+            std::fprintf(stderr, "[ow] DEM cache %s is empty, cut short or not a valid OWDEM001 file; skipped\n", path.c_str());
+        }
     }
     if (I.dems.empty()) return false;
     bool covers = false;
@@ -969,18 +991,21 @@ static void grade_building_pads(World::Impl &I, const WorldConfig &cfg) {
     for (size_t pi = 0; pi < I.pads.size(); ++pi) {
         BuildPad &pad = I.pads[pi];
         if (pad.outer.size() < 3) continue;
-        double lo = 1e30, hi = -1e30;
-        auto sample = [&](V2 p) {
-            double g = pre_pad_ground(I, cfg, p.x, p.z);
-            lo = std::min(lo, g);
-            hi = std::max(hi, g);
-        };
-        for (V2 p : pad.outer) sample(p);
-        for (size_t i = 0; i < pad.outer.size(); ++i) sample((pad.outer[i] + pad.outer[(i + 1) % pad.outer.size()]) * 0.5);
-        sample(ring_centroid(pad.outer));
-        if (lo > hi) continue;
-        pad.y = 0.5 * (lo + hi);
-        plo[pi] = lo; phi[pi] = hi; pgroup[pi] = pad.group;
+        if (!pad.graded) {
+            double lo = 1e30, hi = -1e30;
+            auto sample = [&](V2 p) {
+                double g = pre_pad_ground(I, cfg, p.x, p.z);
+                lo = std::min(lo, g);
+                hi = std::max(hi, g);
+            };
+            for (V2 p : pad.outer) sample(p);
+            for (size_t i = 0; i < pad.outer.size(); ++i) sample((pad.outer[i] + pad.outer[(i + 1) % pad.outer.size()]) * 0.5);
+            sample(ring_centroid(pad.outer));
+            if (lo <= hi) {
+                pad.y = 0.5 * (lo + hi);
+                plo[pi] = lo; phi[pi] = hi; pgroup[pi] = pad.group;
+            }
+        }
         int ax = (int)std::floor((pad.x0 - 70.0) / 24.0), bx = (int)std::floor((pad.x1 + 70.0) / 24.0);
         int az = (int)std::floor((pad.z0 - 70.0) / 24.0), bz = (int)std::floor((pad.z1 + 70.0) / 24.0);
         for (int ix = ax; ix <= bx; ++ix)
@@ -1037,6 +1062,8 @@ static void grade_building_pads(World::Impl &I, const WorldConfig &cfg) {
     };
     for (size_t pi = 0; pi < I.pads.size(); ++pi) {
         BuildPad &pad = I.pads[pi];
+        if (pad.outer.size() < 3) continue;
+        if (pad.graded) continue;
         int best_j = -1;
         int ax = (int)std::floor((pad.x0 - 2.0) / 24.0), bx = (int)std::floor((pad.x1 + 2.0) / 24.0);
         int az = (int)std::floor((pad.z0 - 2.0) / 24.0), bz = (int)std::floor((pad.z1 + 2.0) / 24.0);
@@ -1052,6 +1079,7 @@ static void grade_building_pads(World::Impl &I, const WorldConfig &cfg) {
                 }
             }
         if (best_j >= 0) pad.y = I.pads[(size_t)best_j].y;
+        pad.graded = true;
     }
     I.pads_graded = true;
 }
@@ -2113,6 +2141,11 @@ static void build_route_profile(World::Impl &I, const WorldConfig &cfg) {
 bool World::load_data() {
     Impl &I = *impl_;
     const WorldConfig &cfg = this->cfg;
+    if (!safe_area_name(cfg.area)) {
+        error = "bad area name for cache files: " + cfg.area;
+        std::fprintf(stderr, "[ow] cannot build world: bad area name '%s' (it must not be a path)\n", cfg.area.c_str());
+        return false;
+    }
     // metres per degree (WGS84 series at the start latitude)
     double phi = rad(cfg.start_lat);
     I.mlat = 111132.92 - 559.82 * std::cos(2 * phi) + 1.175 * std::cos(4 * phi);
@@ -2145,14 +2178,37 @@ bool World::load_data() {
     if (cfg.lazy_data) {
         // Route data tiles: only the start-area tiles are ready at START.
         bool ok = true;
+        std::string bad_path, bad_why;
         for (size_t fi = 0; fi < cfg.start_osm_files.size(); ++fi) {
+            const std::string &path = cfg.start_osm_files[fi];
             std::string text;
-            if (!read_text_file(cfg.start_osm_files[fi], text)) { ok = false; break; }
+            if (!read_text_file(path, text)) {
+                ok = false;
+                bad_path = path;
+                bad_why = file_exists(path) ? "cannot be read" : "is missing";
+                break;
+            }
+            if (text.empty()) {
+                ok = false;
+                bad_path = path;
+                bad_why = "is empty";
+                break;
+            }
             JValue one;
             JParser parser(text);
-            if (!parser.parse(one)) { ok = false; break; }
+            if (!parser.parse(one)) {
+                ok = false;
+                bad_path = path;
+                bad_why = "is cut short or not valid JSON";
+                break;
+            }
             const JValue *oe = one.get("elements");
-            if (!oe || oe->type != JValue::Arr) { ok = false; break; }
+            if (!oe || oe->type != JValue::Arr) {
+                ok = false;
+                bad_path = path;
+                bad_why = "has no elements array";
+                break;
+            }
             if (fi == 0) lazy_root = std::move(one);
             else {
                 for (auto &kv : lazy_root.obj) {
@@ -2165,40 +2221,67 @@ bool World::load_data() {
         }
         if (ok) {
             els = lazy_root.get("elements");
-            if (!els || els->type != JValue::Arr) { els = nullptr; ok = false; }
+            if (!els || els->type != JValue::Arr) { els = nullptr; ok = false; bad_why = "has no elements array"; }
         }
         if (!ok) {
+            if (bad_path.empty()) bad_path = "start-area tile for " + cfg.area;
+            std::fprintf(stderr, "[ow] start-area OSM tile %s %s; %s\n", bad_path.c_str(), bad_why.c_str(),
+                         map_nwr_only ? "lineside data skipped, route continues" : "cannot build the route");
             if (map_nwr_only) I.nwr_note += "Start-area OpenStreetMap tiles missing or bad for lineside. ";
             else { error = "start-area OSM tile missing or bad for " + cfg.area; return false; }
         }
         if (!cfg.rail_osm_file.empty()) {
             std::string text;
-            if (read_text_file(cfg.rail_osm_file, text)) {
+            const bool exists = file_exists(cfg.rail_osm_file);
+            if (!read_text_file(cfg.rail_osm_file, text)) {
+                std::fprintf(stderr, "[ow] route rail file %s %s; using start-area rail data only\n",
+                             cfg.rail_osm_file.c_str(), exists ? "cannot be read" : "is missing");
+            } else if (text.empty()) {
+                std::fprintf(stderr, "[ow] route rail file %s is empty; using start-area rail data only\n",
+                             cfg.rail_osm_file.c_str());
+            } else {
                 JParser parser(text);
-                if (parser.parse(rail_root)) {
+                if (!parser.parse(rail_root)) {
+                    std::fprintf(stderr, "[ow] route rail file %s is cut short or not valid JSON; using start-area rail data only\n",
+                                 cfg.rail_osm_file.c_str());
+                } else {
                     const JValue *re = rail_root.get("elements");
                     if (re && re->type == JValue::Arr) rail_els = re;
+                    else std::fprintf(stderr, "[ow] route rail file %s has no elements array; using start-area rail data only\n",
+                                      cfg.rail_osm_file.c_str());
                 }
             }
         }
         if (!rail_els) rail_els = els;
         if (!rail_els && !map_nwr_only) { error = "missing rail OSM data for " + cfg.area; return false; }
     } else {
+        std::string why;
+        const bool exists = file_exists(osm_path);
         bool osm_ok = read_text_file(osm_path, text);
-        if (osm_ok) {
+        if (!osm_ok) {
+            why = exists ? "cannot be read" : "is missing";
+        } else if (text.empty()) {
+            osm_ok = false;
+            why = "is empty";
+        } else {
             JParser parser(text);
-            if (!parser.parse(root)) osm_ok = false;
-            else {
+            if (!parser.parse(root)) {
+                osm_ok = false;
+                why = "is cut short or not valid JSON";
+            } else {
                 els = root.get("elements");
-                if (!els || els->type != JValue::Arr) { els = nullptr; osm_ok = false; }
+                if (!els || els->type != JValue::Arr) { els = nullptr; osm_ok = false; why = "has no elements array"; }
             }
         }
         if (!osm_ok) {
             els = nullptr;
+            std::fprintf(stderr, "[ow] OSM cache file %s %s; %s\n", osm_path.c_str(), why.c_str(),
+                         map_nwr_only ? "lineside data skipped, route continues" : "cannot build the route");
             if (map_nwr_only) {
                 I.nwr_note += "OpenStreetMap file missing or bad for lineside: " + osm_path + ". ";
             } else {
-                error = text.empty() ? ("missing OSM cache file " + osm_path) : ("bad OSM JSON in " + osm_path);
+                error = why == "is missing" ? ("missing OSM cache file " + osm_path)
+                                             : ("bad OSM JSON in " + osm_path);
                 return false;
             }
         }
@@ -2315,6 +2398,10 @@ bool World::load_data() {
     if (nwr_ok) {
         I.nwr_speeds = ownwr::load_nwr_speeds(cfg.nwr_zip);
         I.nwr_gradients = ownwr::load_gradients(cfg.nwr_zip);
+        if (I.nwr_speeds.rows.empty())
+            std::fprintf(stderr, "[ow] NWR speed table not found in %s; speed limits fall back to OSM maxspeed tags or the default limit\n", cfg.nwr_zip.c_str());
+        if (I.nwr_gradients.rows.empty())
+            std::fprintf(stderr, "[ow] NWR gradient table not found in %s; gradients fall back to OSM tags or the terrain fit\n", cfg.nwr_zip.c_str());
         load_nwr_window(I, cfg, stats);
     }
     if (!I.raw.empty() && els && !cfg.lazy_data) load_ground_features(I, cfg, *els, stats);
@@ -4367,6 +4454,13 @@ static void build_junctions(World &W, World::Impl &I, const WorldConfig &cfg) {
             continue;
         }
 
+        // NWR link curves are the real turnout geometry from the track model.
+        // Their loose ends at a switch must not get a second, invented Hermite
+        // curve laid alongside or over the real rails: one rail pair per line.
+        const bool src_nwr = src.raw_edge >= 0 && src.raw_edge < (int)I.raw.size() &&
+                             I.raw[src.raw_edge].way_id <= -2000000LL;
+        if (src_nwr) continue;
+
         // near end beside another drivable track: join it with a turnout
         const Track &tg = I.tracks[bt];
         V2 P = I.track_point(tg, tg.arc[bseg]) + (tg.pts[bseg + 1] - tg.pts[bseg]) * bu;
@@ -5262,7 +5356,7 @@ static void compute_land_row(World::Impl &I, int i) {
             // Lineside shoulder: trackbed soil and gravel near the ballast.
             if (!I.tracks.empty()) {
                 double d = 0, f = 0;
-                I.nearest_track(x, z, &d, &f);
+                I.nearest_track_hint(x, z, hint_t, hint_s, &d, &f, &hint_t, &hint_s);
                 double sh = clampd(1.0 - ((d - 2.2) / 3.2), 0.0, 1.0);
                 if (sh > 0.001) {
                     float k = (float)(sh * 0.85);
@@ -5342,10 +5436,31 @@ static void ensure_ground_rows(World::Impl &I, const WorldConfig &cfg, int i0, i
         }
         if (stats) { stats->cut_max = std::max(stats->cut_max, cut); stats->fill_max = std::max(stats->fill_max, fill); }
     }
-    for (int i = a; i <= b; ++i) {
-        if (I.g_land_done[(size_t)i]) continue;
-        compute_land_row(I, i);
-        I.g_land_done[(size_t)i] = 1;
+    {
+        int n = b - a + 1;
+        unsigned hw = std::thread::hardware_concurrency();
+        int nth = (int)std::min(4u, std::max(1u, hw));
+        if (n < 160) nth = 1;
+        if (nth <= 1) {
+            for (int i = a; i <= b; ++i) {
+                if (I.g_land_done[(size_t)i]) continue;
+                compute_land_row(I, i);
+                I.g_land_done[(size_t)i] = 1;
+            }
+        } else {
+            std::vector<std::thread> threads;
+            for (int t = 0; t < nth; ++t) {
+                int r0 = a + (int)((long long)n * t / nth), r1 = a + (int)((long long)n * (t + 1) / nth);
+                threads.emplace_back([&, r0, r1]() {
+                    for (int i = r0; i < r1; ++i) {
+                        if (I.g_land_done[(size_t)i]) continue;
+                        compute_land_row(I, i);
+                        I.g_land_done[(size_t)i] = 1;
+                    }
+                });
+            }
+            for (std::thread &th : threads) th.join();
+        }
     }
 }
 
@@ -5868,8 +5983,16 @@ void World::build_lineside() {
     const WorldConfig &c = this->cfg;
     std::string path = c.cache_dir + "/osm_" + c.area + ".json";
     std::string text;
-    if (!read_text_file(path, text)) { lineside_note = "no OSM cache file at " + path; return; }
-    if (text.size() < 64) { lineside_note = "OSM cache file is empty"; return; }
+    if (!read_text_file(path, text)) {
+        lineside_note = "no OSM cache file at " + path;
+        std::fprintf(stderr, "[ow] lineside: OSM cache file %s is missing or cannot be read; lineside scenery skipped\n", path.c_str());
+        return;
+    }
+    if (text.size() < 64) {
+        lineside_note = "OSM cache file is empty";
+        std::fprintf(stderr, "[ow] lineside: OSM cache file %s is empty or cut short; lineside scenery skipped\n", path.c_str());
+        return;
+    }
     owx::Input in;
     make_lineside_input(*this, I, c, text, in);
     // Streamed world: the scenery is built per tile from the scenery state (see
@@ -5956,8 +6079,14 @@ static void load_rail_spans(World &W, World::Impl &I, const WorldConfig &c) {
     std::string path = c.cache_dir + "/osm_" + c.area + ".json";
     if (c.lazy_data && !c.rail_osm_file.empty()) path = c.rail_osm_file;
     std::string text;
-    if (!read_text_file(path, text)) return;
-    if (text.size() < 64) return;
+    if (!read_text_file(path, text)) {
+        std::fprintf(stderr, "[ow] rail structures: OSM file %s is missing or cannot be read; bridge/tunnel spans skipped\n", path.c_str());
+        return;
+    }
+    if (text.size() < 64) {
+        std::fprintf(stderr, "[ow] rail structures: OSM file %s is empty or cut short; bridge/tunnel spans skipped\n", path.c_str());
+        return;
+    }
     owx::Input in;
     in.osm_json = std::move(text);
     in.origin_lat = c.start_lat;
@@ -6595,9 +6724,13 @@ void World::apply_osm_tile_file(int index, const std::string &path, double lat0,
     const double coreA = I.g_s0 + (double)k0 * I.tile_len_m;
     const double coreB = (k1 + 1 >= I.tile_n) ? 1e12 : I.g_s0 + (double)(k1 + 1) * I.tile_len_m;
 
+    const bool tm_on = std::getenv("OW_TIMING") != nullptr;
+    const double tm0 = tm_on ? ow_now_ms() : 0.0;
     // 1. Ground features (OSM land cover, water, road beds, building pads).
     apply_ground_features(I, c, *els, stats, false);
+    const double tg1 = tm_on ? ow_now_ms() : 0.0;
     grade_building_pads(I, c);
+    const double tm1 = tm_on ? ow_now_ms() : 0.0;
 
     // 2. Ground rows and land cover of this stretch (and a margin so tiles on
     //    the boundary pick up features near the seam).
@@ -6618,9 +6751,32 @@ void World::apply_osm_tile_file(int index, const std::string &path, double lat0,
         ensure_ground_rows(I, c, std::max(0, ia - 1), std::min(I.ns - 1, ib + 1), &stats);
     }
 
-    // 3. Lineside and scenery for this tile's OSM.
+    const double tm2 = tm_on ? ow_now_ms() : 0.0;
+    // 3. Lineside and scenery for this tile's OSM. Keep only corridor tracks
+    // near this tile: the whole route has hundreds of tracks and building a
+    // carrier line for each one on every tile is slow and wasteful.
     owx::Input in;
     make_lineside_input(*this, I, c, text, in);
+    {
+        const double pad = 0.03;
+        const double midlat = 0.5 * (lat0 + lat1);
+        const double pad_lon = pad / std::max(0.25, std::cos(midlat * 3.141592653589793 / 180.0));
+        const double s_lo = std::min(lat0, lat1) - pad, s_hi = std::max(lat0, lat1) + pad;
+        const double w_lo = std::min(lon0, lon1) - pad_lon, w_hi = std::max(lon0, lon1) + pad_lon;
+        std::vector<owx::CorridorRail> near;
+        near.reserve(8);
+        for (owx::CorridorRail &r : in.rails) {
+            bool hit = false;
+            for (size_t ri = 0; ri < r.lat.size() && ri < r.lon.size(); ++ri) {
+                if (r.lat[ri] >= s_lo && r.lat[ri] <= s_hi && r.lon[ri] >= w_lo && r.lon[ri] <= w_hi) {
+                    hit = true;
+                    break;
+                }
+            }
+            if (hit) near.push_back(std::move(r));
+        }
+        in.rails = std::move(near);
+    }
     owx::Output out;
     bool lok = owx::build(in, out);
     if (lok) {
@@ -6628,9 +6784,9 @@ void World::apply_osm_tile_file(int index, const std::string &path, double lat0,
         in.platform_quads = out.scen_plat_quads;
         const double sc0 = ow_now_ms();
         owx::SceneryState *sc = owx::scenery_open(in);
-        if (std::getenv("OW_TIMING"))
-            std::fprintf(stderr, "[ow_timing] tile_data index=%d tile=%d..%d rows=%d..%d scenery_open=%.0f ms\n",
-                         index, k0, k1, ia, ib, ow_now_ms() - sc0);
+        if (tm_on)
+            std::fprintf(stderr, "[ow_timing] tile_data index=%d tile=%d..%d rows=%d..%d ground_feat=%.0f grade=%.0f rows=%.0f lineside=%.0f scenery_open=%.0f ms\n",
+                         index, k0, k1, ia, ib, tg1 - tm0, tm1 - tg1, tm2 - tm1, sc0 - tm2, ow_now_ms() - sc0);
         StreamData::DataChunk cd;
         cd.index = index; cd.k0 = k0; cd.k1 = k1; cd.s0 = coreA; cd.s1 = coreB; cd.scenery = sc;
         stream_->chunks.push_back(cd);
@@ -6717,6 +6873,7 @@ bool World::prepare_stream(const WorldConfig &c) {
     cfg = c;
     shutdown_data_thread();
     data_applied_ = 0;
+    data_busy_ = false;
     dirty_tiles_.clear();
     delete impl_;
     delete stream_;
@@ -6916,8 +7073,16 @@ void World::queue_osm_tile(int index, const std::string &path, double lat0, doub
                         if (data_stop_ && data_jobs_.empty()) return;
                         job = data_jobs_.front();
                         data_jobs_.pop_front();
+                        // Count the job as pending while it is being read and
+                        // applied, so the caller does not think the tile is
+                        // finished as soon as the queue is empty.
+                        data_busy_ = true;
                     }
                     apply_osm_tile_file(job.index, job.path, job.lat0, job.lon0, job.lat1, job.lon1);
+                    {
+                        std::lock_guard<std::mutex> lk(data_job_mu_);
+                        data_busy_ = false;
+                    }
                 }
             });
         }
@@ -6932,7 +7097,7 @@ int World::osm_tiles_applied() const {
 
 int World::osm_tiles_pending() const {
     std::lock_guard<std::mutex> lk(data_job_mu_);
-    return (int)data_jobs_.size();
+    return (int)data_jobs_.size() + (data_busy_ ? 1 : 0);
 }
 
 std::vector<int> World::take_dirty_tiles() {

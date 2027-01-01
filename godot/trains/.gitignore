@@ -4,10 +4,7 @@ native/bin/
 build/
 .sconsign.dblite
 *.o
-# The proof scene is source; the repo root ignores every "proof/" folder, so
-# re-include this one. Screenshots in proof/shots/ stay ignored.
-!proof/
-!proof/**
-proof/shots/
+# Generated from assets/cabs/*.ron by tools/gen_cabs.py (build.sh runs it).
+native/cab_data.h
 *.uid
 *.import

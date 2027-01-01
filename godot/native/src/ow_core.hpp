@@ -311,6 +311,7 @@ public:
     mutable std::mutex data_job_mu_;
     std::deque<DataTileJob> data_jobs_;
     mutable int data_applied_ = 0;
+    bool data_busy_ = false;              // a popped job is being read and applied
     mutable std::vector<int> dirty_tiles_;
     bool data_thread_started_ = false;
     bool data_stop_ = false;

@@ -7,8 +7,7 @@
 # godot/tools/build_native.sh with CMake):
 #   bash godot/tools/build_native.sh
 # The library is written to godot/trains/native/bin/ and loaded through
-# train_core.gdextension (in the game project) or train_core_test.gdextension
-# (in the pre-merge test project whose root is godot/trains/).
+# train_core.gdextension in the game project.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -61,6 +60,21 @@ fi
 
 GODOT_CPP="${GODOT_CPP:-$HERE/../../../godot-cpp}"
 TARGET="${TARGET:-template_debug}"
+case "$TARGET" in
+    template_debug|template_release) ;;
+    *)
+        echo "build.sh: bad TARGET '$TARGET' (use template_debug or template_release)." >&2
+        exit 1 ;;
+esac
+if [ ! -d "$GODOT_CPP/include/godot_cpp" ] || [ ! -d "$GODOT_CPP/gen/include/godot_cpp" ]; then
+    echo "build.sh: godot-cpp not found or incomplete at $GODOT_CPP (set GODOT_CPP to a built godot-cpp with include/ and gen/)." >&2
+    exit 1
+fi
+GCPP_LIB="$GODOT_CPP/bin/libgodot-cpp.linux.$TARGET.x86_64.a"
+if [ ! -f "$GCPP_LIB" ]; then
+    echo "build.sh: godot-cpp library not found: $GCPP_LIB." >&2
+    exit 1
+fi
 
 if [ ! -f "$HERE/cab_data.h" ] || [ "$HERE/tools/gen_cabs.py" -nt "$HERE/cab_data.h" ]; then
     PYTHON_BIN="$(find_tool "" python3 python || true)"
@@ -75,6 +89,6 @@ mkdir -p "$HERE/bin"
 "$CXX_BIN" -std=c++17 -O2 -fPIC -shared -Wall \
     -I"$HERE" -I"$GODOT_CPP/include" -I"$GODOT_CPP/gen/include" -I"$GODOT_CPP/gdextension" \
     "$HERE"/*.cpp \
-    "$GODOT_CPP/bin/libgodot-cpp.linux.$TARGET.x86_64.a" \
+    "$GCPP_LIB" \
     -o "$HERE/bin/libtrain_core.linux.$TARGET.x86_64.so" -lpthread -ldl -lm
 echo "built $HERE/bin/libtrain_core.linux.$TARGET.x86_64.so"

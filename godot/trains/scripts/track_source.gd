@@ -55,8 +55,12 @@ static func _scenario_points(include_debug: bool, only_debug: bool = false) -> A
 		var text := FileAccess.get_file_as_string(path)
 		var data = JSON.parse_string(text)
 		if not (data is Dictionary):
+			print("[scenarios] %s is empty, cut short or not a JSON object; skipped" % path)
 			continue
 		var area := str(data.get("area", fname.get_basename().get_basename()))
+		if area == "" or area == "." or area == ".." or area.find("/") >= 0 or area.find("\\") >= 0:
+			print("[scenarios] %s has an unsafe area name '%s'; skipped" % [path, area])
+			continue
 		var is_debug: bool = bool(data.get("debug", false))
 		if only_debug and not is_debug:
 			continue

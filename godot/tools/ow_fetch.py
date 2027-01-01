@@ -19,6 +19,7 @@ import io
 import json
 import math
 import os
+import re
 import struct
 import sys
 import time
@@ -41,9 +42,19 @@ def http_get(url, data=None, timeout=90):
 
 def fetch_osm(cache, name, south, west, north, east):
     path = os.path.join(cache, "osm_%s.json" % name)
-    if os.path.exists(path) and os.path.getsize(path) > 100:
-        print("osm cache hit:", path, os.path.getsize(path), "bytes")
-        return path
+    if os.path.exists(path):
+        if os.path.getsize(path) <= 100:
+            print("osm cache is empty or too small; fetching again:", path)
+        else:
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    cached = json.load(f)
+                if isinstance(cached, dict) and isinstance(cached.get("elements"), list):
+                    print("osm cache hit:", path, os.path.getsize(path), "bytes")
+                    return path
+                print("osm cache has no elements list; fetching again:", path)
+            except Exception as e:  # noqa: BLE001
+                print("osm cache is cut short or not JSON (%s); fetching again: %s" % (e, path))
     bbox = "%.6f,%.6f,%.6f,%.6f" % (south, west, north, east)
     # Same layers as the corridor query in godot/data/src/osm.cpp:
     # rail, stations, platforms, rail nodes, buildings, roads, water, land
@@ -84,14 +95,14 @@ def fetch_osm(cache, name, south, west, north, east):
             try:
                 raw = http_get(url, body, timeout=120)
                 doc = json.loads(raw)
-                if doc.get("elements"):
+                if isinstance(doc, dict) and isinstance(doc.get("elements"), list) and doc.get("elements"):
                     tmp = path + ".part"
                     with open(tmp, "wb") as f:
                         f.write(raw)
                     os.replace(tmp, path)
                     print("osm fetched:", path, len(raw), "bytes,", len(doc["elements"]), "elements")
                     return path
-                last = "empty reply"
+                last = "empty or bad reply"
             except Exception as e:  # noqa: BLE001
                 last = repr(e)
             time.sleep(2)
@@ -107,13 +118,21 @@ def dem_tile_name(lat, lon):
 def fetch_dem_tile(cache, lat, lon):
     name = dem_tile_name(lat, lon)
     out = os.path.join(cache, name + ".owdem")
-    if os.path.exists(out) and os.path.getsize(out) > 1000:
-        return out
+    if os.path.exists(out):
+        if os.path.getsize(out) > 1000:
+            with open(out, "rb") as f:
+                if f.read(8) == b"OWDEM001":
+                    return out
+            print("dem cache is cut short or not an OWDEM001 file; rebuilding:", out)
+        else:
+            print("dem cache is empty or too small; rebuilding:", out)
     tif = os.path.join(cache, name + ".tif")
     if not (os.path.exists(tif) and os.path.getsize(tif) > 1000):
         url = "%s/%s/%s.tif" % (DEM_ROOT, name, name)
         print("dem download:", url)
         raw = http_get(url, timeout=240)
+        if len(raw) <= 1000 or raw[:4] not in (b"II*\x00", b"MM\x00*"):
+            raise SystemExit("DEM download is empty, cut short or not a TIFF file: %s" % url)
         with open(tif + ".part", "wb") as f:
             f.write(raw)
         os.replace(tif + ".part", tif)
@@ -149,16 +168,33 @@ def main():
     ap.add_argument("--span-km", type=float, default=2.4)
     ap.add_argument("--bbox", help="south,west,north,east")
     a = ap.parse_args()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", a.name) or ".." in a.name:
+        ap.error("--name must be a simple file name (letters, digits, '_', '-', '.')")
+    if not math.isfinite(a.span_km) or a.span_km <= 0:
+        ap.error("--span-km must be a positive number")
     os.makedirs(a.cache, exist_ok=True)
     if a.bbox:
-        south, west, north, east = [float(x) for x in a.bbox.split(",")]
+        parts = a.bbox.split(",")
+        if len(parts) != 4:
+            ap.error("--bbox needs four numbers: south,west,north,east")
+        try:
+            south, west, north, east = [float(x) for x in parts]
+        except ValueError:
+            ap.error("--bbox values must be numbers: south,west,north,east")
     else:
         if a.lat is None or a.lon is None:
             ap.error("need --lat/--lon or --bbox")
+        if not (math.isfinite(a.lat) and math.isfinite(a.lon)):
+            ap.error("--lat and --lon must be finite numbers")
         dlat = (a.span_km / 2.0) / 111.0
         dlon = dlat / max(0.2, math.cos(math.radians(a.lat)))
         south, north = a.lat - dlat, a.lat + dlat
         west, east = a.lon - dlon, a.lon + dlon
+    vals = (south, west, north, east)
+    if not all(math.isfinite(v) for v in vals):
+        ap.error("bounding box values must be finite numbers")
+    if south < -90 or north > 90 or west < -180 or east > 180 or south >= north or west >= east:
+        ap.error("bounding box must be south<north within +-90 and west<east within +-180")
     fetch_osm(a.cache, a.name, south, west, north, east)
     for lat in (math.floor(south), math.floor(north)):
         for lon in (math.floor(west), math.floor(east)):

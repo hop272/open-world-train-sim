@@ -157,7 +157,9 @@ struct SceneryOptions {
 // Counts per source dataset (OSM tags seen in reach) and items placed.
 struct SceneryCounts {
   int buildings_osm = 0, buildings_placed = 0, buildings_flat = 0, buildings_pitched = 0;
+  int buildings_lod_full = 0, buildings_lod_mid = 0, buildings_lod_far = 0, buildings_street_facing = 0;
   int buildings_skipped_track = 0, buildings_skipped_road = 0, buildings_skipped_bounds = 0;
+  int buildings_skipped_platform = 0, buildings_skipped_water = 0, buildings_skipped_broken = 0;
   int signals_osm = 0, signals_placed = 0, signals_skipped = 0;
   int masts_osm = 0, masts_placed = 0, masts_synthetic = 0, mast_wire_spans = 0;
   // Overhead line equipment over every electrified way in the loaded corridor.
@@ -172,6 +174,14 @@ struct SceneryCounts {
   int hedges_osm = 0;
   int water_areas_osm = 0, water_areas_placed = 0, water_lines_osm = 0, water_lines_placed = 0;
   int roads_osm = 0, roads_placed = 0, roads_skipped_structure = 0, roads_clipped_track = 0;
+  int roads_clipped_platform = 0, roads_clipped_building = 0, roads_clipped_water = 0;
+  int roads_build_ms = 0;
+  // Road ways built per highway class (links have their own counter; paths are
+  // footways, cycleways and the like).
+  int road_class_motorway = 0, road_class_trunk = 0, road_class_primary = 0, road_class_secondary = 0,
+      road_class_tertiary = 0, road_class_residential = 0, road_class_unclassified = 0,
+      road_class_service = 0, road_class_track = 0, road_class_living_street = 0, road_class_link = 0,
+      road_class_path = 0;
   int bridges_placed = 0, bridge_piers = 0, bridge_abutments = 0, tunnels_placed = 0, tunnel_portals = 0;
   int bridge_wide = 0, bridge_tracks_max = 0;
   int road_bridges = 0, road_bridge_piers = 0, road_bridge_abutments = 0;

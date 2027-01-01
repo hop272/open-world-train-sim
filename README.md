@@ -6,6 +6,8 @@ Open World Train Sim is a train driving simulation in Godot 4 with a C++ core. I
 
 - **Open World driving from real map data.** The map screen is the start screen. Search for a station or click the map to set a start and end, choose a train and press **START DRIVING**. The map also shows a route preview with length and track count.
 - **Data sources.** Network Rail (NWR) Track Model ZIP, OpenStreetMap and Copernicus DEM GLO-30 terrain. NWR is imported in Options. The Map source option has All, NWR only and OSM only. The Godot C++ core does not read Zoomstack (see Data).
+- **Real speed limits and gradients.** The driven line uses real line speed limits and gradients. The first source is the Network Rail Track Model speed and gradient tables (inside the Track Model ZIP or beside it as `.dbf`, `.csv` or `.txt` files). Where a table has no entry, OpenStreetMap `maxspeed` and `incline`/`gradient` tags on the railway way are used. Where neither has data, the speed limit falls back to the default limit and the gradient falls back to the terrain profile. The Content report (`F10`) lists every source and every gap.
+- **Left-hand running.** In Great Britain the route runs on the left-hand line. Everywhere else, including an unknown country, it runs on the right-hand line. The country comes from the route data: the NWR Track Model means Great Britain, and elsewhere the OpenStreetMap country or operator tags are used. The route moves onto the parallel running line on that side and never moves on single track.
 - **Scenery from OpenStreetMap.** Stations, platforms, signals, bridges, tunnels, roads and buildings are built from OSM data.
 - **Map screen, loading screen and cache.** The map screen picks the start and end. The loading screen downloads missing data for the route and shows progress. Map data, OSM data, DEM data, the NWR index and the world cache live on disk and are reused.
 - **Five built-in trains with cabs.** GBRf Class 66 66752 with eight HOA hoppers; InterCity 125 HST 43159 and 43160; Northern Class 158 two-car DMU; Avanti Class 390 Pendolino nine-car; BR Class 08 shunter 08627.
@@ -80,13 +82,15 @@ Ready-made packages are on the GitHub Releases page: a Linux AppImage and a Wind
 
 ## Build and run on Linux
 
-Needs Linux x86-64, a C and C++17 compiler, CMake, make, git, Python 3, pkg-config, the libudev development files and a Vulkan driver. `run.sh` checks all build tools in one pass and prints one install command for Debian/Ubuntu/Mint (`sudo apt install`), Arch/CachyOS (`sudo pacman -S`), Fedora/RHEL (`sudo dnf install`) or openSUSE (`sudo zypper install`). Run `./tools/run.sh --install-deps` to let the script install missing build tools with that command. The train core uses `template_debug` by default.
+Needs Linux x86-64, a C and C++17 compiler, CMake, make, git, Python 3, pkg-config and a Vulkan driver. `tools/run.sh` checks all build tools in one pass and prints one install command for Debian/Ubuntu/Mint (`sudo apt install`), Arch/CachyOS (`sudo pacman -S`), Fedora/RHEL (`sudo dnf install`) or openSUSE (`sudo zypper install`). Run `./tools/run.sh --install-deps` to let the script install missing build tools with that command. The train core uses `template_debug` by default.
 
-One command builds the world core and the train core when they are out of date, imports the project when needed, and starts the game:
+To build both cores and start the game, run this single command from the repository root:
 
 ```sh
 ./tools/run.sh
 ```
+
+It builds the world core and the train core when they are out of date, imports the project when needed, and starts the game.
 
 No Godot setup is needed. The script finds Godot 4.5, or downloads the official Linux x86_64 build into `.cache/godot/` when it is missing. Set `GODOT_BIN` to choose another Godot binary. Extra arguments go to Godot, for example `./tools/run.sh --resolution 1280x720`.
 

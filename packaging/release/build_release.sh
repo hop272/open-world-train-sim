@@ -33,6 +33,16 @@ cd "$ROOT"
 
 say() { printf '[release] %s\n' "$*"; }
 
+if [[ $# -gt 1 ]]; then
+    echo "release: too many arguments; usage: build_release.sh [linux|windows|all]" >&2
+    exit 1
+fi
+for tool in git sed du; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        echo "release: $tool not found on PATH" >&2
+        exit 1
+    fi
+done
 VERSION="${OW_VERSION:-$(sed -n 's/^config\/version="\(.*\)"/\1/p' godot/project.godot)}"
 COMMIT="${OW_COMMIT:-$(git rev-parse --short HEAD)}"
 BUILD="$ROOT/build"
@@ -77,12 +87,14 @@ build_native_linux() {
     say "building Linux train core (release)"
     local link
     link="$(mktemp -d /tmp/ow-gcpp-XXXXXX)"
+    trap 'rm -rf "$link"' EXIT
     ln -s "$ROOT/godot/native/third_party/godot-cpp/include" "$link/include"
     ln -s "$ROOT/godot/native/third_party/godot-cpp/gdextension" "$link/gdextension"
     ln -s "$ROOT/godot/native/build/third_party/godot-cpp/gen" "$link/gen"
     ln -s "$ROOT/godot/native/build/bin" "$link/bin"
     TARGET=template_release GODOT_CPP="$link" bash godot/trains/native/build.sh
     rm -rf "$link"
+    trap - EXIT
 }
 
 # -------------------------------------------------------------- Windows cores

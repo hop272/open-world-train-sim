@@ -202,6 +202,20 @@ class PolyGrid {
 double road_width_m_for(const Tags& tags, const std::string& highway, int* surface_kind = nullptr,
                         bool* is_path = nullptr);
 
+// Road class rules from the map data. base = class without a _link suffix.
+std::string road_base_class(const std::string& highway);
+bool road_is_path_class(const std::string& highway);
+bool road_is_vehicle_class(const std::string& highway);
+// True when the highway way is a road surface the builder should draw: every
+// vehicle road class and its links, highway=track only when it is open to
+// vehicles (no motor_vehicle=no / motorcar=no / vehicle=no), and the path
+// classes (footway, cycleway, ...). Other highway values are skipped.
+bool road_buildable(const LineFeature& lf);
+// 0 motorway .. 8 path; -1 when the class is not a road.
+int road_priority(const std::string& highway);
+// Count one placed road way in its highway class and in roads_placed.
+void count_road_class(SceneryCounts& cnt, const std::string& highway);
+
 // Which of two crossing ways is above the other, from the map data:
 // bridge / tunnel / covered tags first, then layer tags, then the road class
 // when both are tagged bridge at the same level. 1 = rail over road,
@@ -333,6 +347,7 @@ void build_vegetation(Ctx& c);
 void build_items(Ctx& c);      // signals, barriers, lamps, furniture
 void build_catenary(Ctx& c);   // overhead line equipment on every electrified way
 void build_water_roads(Ctx& c);
+void build_roads(Ctx& c);
 void build_structures(Ctx& c);
 
 }  // namespace sc

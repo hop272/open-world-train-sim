@@ -261,27 +261,48 @@ struct DemCache::Impl {
     ensure_dir(t.cache_dir);
     std::string head_path = join_path(t.cache_dir, "head.bin");
     std::vector<std::uint8_t> head;
-    if (!read_file(head_path, head)) {
+    std::string err;
+    FILE* probe = std::fopen(head_path.c_str(), "rb");
+    const bool head_exists = probe != nullptr;
+    if (probe) std::fclose(probe);
+    bool head_ok = read_file(head_path, head);
+    if (head_ok) {
+      if (head.empty()) {
+        head_ok = false;
+        err = "header file is empty";
+      } else if (!parse_header(head, t.header, err)) {
+        head_ok = false;
+      }
+      if (!head_ok && err.empty()) err = "header is not a usable TIFF";
+    } else if (head_exists) {
+      err = "header file cannot be read";
+    } else {
+      err = "no cached header";
+    }
+    if (!head_ok) {
+      if (head_exists && !head.empty() && !cfg.offline) {
+        std::fprintf(stderr, "[ow] DEM cache %s is bad (%s); downloading the header again\n",
+                     head_path.c_str(), err.c_str());
+      }
       if (cfg.offline) {
-        std::string e = "offline and no DEM header cached for " + t.url;
+        std::string e = head_exists ? ("offline and cached DEM header is bad: " + head_path + " (" + err + ")")
+                                    : ("offline and no DEM header cached for " + t.url);
         failed_tiles[key] = e;
         if (error) *error = e;
         return nullptr;
       }
-      std::string err;
       if (!http_range(t.url, 0, kHeadBytes - 1, kDemUserAgent, head, err)) {
         failed_tiles[key] = err;
         if (error) *error = err;
         return nullptr;
       }
       write_file_atomic(head_path, head.data(), head.size());
-    }
-    std::string err;
-    if (!parse_header(head, t.header, err)) {
-      std::string e = "Copernicus DEM tile " + t.url + " is not usable: " + err;
-      failed_tiles[key] = e;
-      if (error) *error = e;
-      return nullptr;
+      if (!parse_header(head, t.header, err)) {
+        std::string e = "Copernicus DEM tile " + t.url + " is not usable: " + err;
+        failed_tiles[key] = e;
+        if (error) *error = e;
+        return nullptr;
+      }
     }
     int count = t.header.tile_count();
     t.loaded.resize(count);
@@ -305,15 +326,29 @@ struct DemCache::Impl {
     std::string path = join_path(t.cache_dir, "tile_" + std::to_string(index) + ".bin.zst");
     std::vector<std::uint8_t> packed;
     std::vector<std::uint8_t> bytes;
-    if (read_file(path, packed) && zstd_decompress(packed.data(), packed.size(), bytes)) {
-      // cached zstd sub-tile
-    } else {
+    std::string cache_problem;
+    FILE* probe = std::fopen(path.c_str(), "rb");
+    const bool cache_exists = probe != nullptr;
+    if (probe) std::fclose(probe);
+    if (read_file(path, packed)) {
+      if (packed.empty())
+        cache_problem = "is empty";
+      else if (!zstd_decompress(packed.data(), packed.size(), bytes))
+        cache_problem = "is cut short or not valid zstd data";
+    } else if (cache_exists) {
+      cache_problem = "cannot be read";
+    }
+    if (!cache_problem.empty()) {
+      std::fprintf(stderr, "[ow] DEM cache %s %s; %s\n", path.c_str(), cache_problem.c_str(),
+                   cfg.offline ? "running without this elevation sub-tile" : "downloading it again");
       if (cfg.offline) {
         t.failed[index] = true;
         if (error)
-          *error = "offline and no DEM sub-tile cached at " + path + " (" + t.url + ")";
+          *error = "offline and DEM sub-tile " + cache_problem + " at " + path + " (" + t.url + ")";
         return false;
       }
+    }
+    if (bytes.empty()) {
       std::uint64_t off = t.header.offsets[index];
       std::uint64_t cnt = t.header.counts[index];
       if (cnt == 0) {
@@ -332,9 +367,6 @@ struct DemCache::Impl {
         write_file_atomic(path, out.data(), out.size());
       else
         write_file_atomic(path + ".raw", bytes.data(), bytes.size());
-      if (read_file(path, packed) && zstd_decompress(packed.data(), packed.size(), bytes)) {
-        // keep the decompressed bytes; nothing else to do
-      }
     }
     std::vector<float> values;
     std::string err;

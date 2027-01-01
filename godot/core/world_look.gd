@@ -510,8 +510,8 @@ static func dress_world(w) -> Dictionary:
 			"ao_strength": 0.8, "puddle_amount": 0.0}],
 		"sc_signal": ["steel", {"tex_scale": 1.0, "use_vertex_color": true, "metallic": 0.55, "rough_scale": 0.9, "rough_min": 0.25, "normal_strength": 0.5, "ao_strength": 0.5, "specular": 0.5, "emissive_lights": 2.4}],
 		"sc_barrier": ["wall_b", {"tex_scale": 0.5556, "use_vertex_color": true, "normal_strength": 0.9, "emissive_lights": 1.4}],
-		"sc_road": ["asphalt", {"tex_scale": 0.5, "use_vertex_color": true, "puddle_amount": 0.75, "normal_strength": 0.9, "specular": 0.32}],
 		"sc_structure": ["concrete", {"tex_scale": 0.4, "use_vertex_color": true, "normal_strength": 0.9}],
+		"sc_road": ["asphalt", {"tex_scale": 0.5, "use_vertex_color": true, "puddle_amount": 0.0, "normal_strength": 0.0, "ao_strength": 0.25, "rough_scale": 1.0, "rough_min": 0.88, "specular": 0.18}],
 	}
 	for key in surf_defs.keys():
 		var d: Array = surf_defs[key]

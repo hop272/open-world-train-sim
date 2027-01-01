@@ -2465,6 +2465,11 @@ bool decode_dem(const uint8_t *data, size_t len, const std::string &out_path, st
         }
     }
     if (width == 0 || height == 0 || tile_w == 0 || tile_h == 0) { error = "DEM header has no raster size or tile size"; return false; }
+    if (width > 100000u || height > 100000u || tile_w > 4096u || tile_h > 4096u ||
+        (uint64_t)width * (uint64_t)height > 64000000ULL) {
+        error = "DEM header raster or tile size is out of range";
+        return false;
+    }
     if (offsets.empty() || offsets.size() != counts.size()) { error = "DEM header has no tile table"; return false; }
     if (scale_x <= 0 || scale_y <= 0) { error = "DEM header has no pixel scale"; return false; }
     if (compression != 1 && compression != 8 && compression != 32946) { error = "DEM compression is not supported"; return false; }
@@ -2478,14 +2483,16 @@ bool decode_dem(const uint8_t *data, size_t len, const std::string &out_path, st
     std::vector<uint8_t> row(stride);
     for (int ti = 0; ti < nx * ny; ++ti) {
         int tx = ti % nx, ty = ti / nx;
-        const uint8_t *src = data + offsets[(size_t)ti];
-        if (offsets[(size_t)ti] + counts[(size_t)ti] > len) { error = "DEM tile is outside the file"; return false; }
+        const uint64_t off = offsets[(size_t)ti];
+        const uint64_t cnt = counts[(size_t)ti];
+        if (off > len || cnt > ((uint64_t)len - off)) { error = "DEM tile is outside the file"; return false; }
+        const uint8_t *src = data + (size_t)off;
         if (compression == 1) {
-            if (counts[(size_t)ti] < raw_len) { error = "DEM tile is too short"; return false; }
+            if (cnt < raw_len) { error = "DEM tile is too short"; return false; }
             std::memcpy(raw.data(), src, raw_len);
         } else {
             mz_ulong dest_len = (mz_ulong)raw_len;
-            int rc = mz_uncompress(raw.data(), &dest_len, src, (mz_ulong)counts[(size_t)ti]);
+            int rc = mz_uncompress(raw.data(), &dest_len, src, (mz_ulong)cnt);
             if (rc != MZ_OK || dest_len < raw_len) { error = "DEM sub-tile inflate failed"; return false; }
         }
         for (uint32_t r = 0; r < tile_h; ++r) {
@@ -2555,8 +2562,20 @@ bool read_owdem_bounds(const std::string &path, Bbox &out) {
     bool ok = std::fread(magic, 1, 8, fp) == 8 && std::memcmp(magic, "OWDEM001", 8) == 0 &&
               std::fread(&x0, 8, 1, fp) == 1 && std::fread(&y0, 8, 1, fp) == 1 && std::fread(&dx, 8, 1, fp) == 1 &&
               std::fread(&w, 4, 1, fp) == 1 && std::fread(&h, 4, 1, fp) == 1 && std::fread(&dy, 8, 1, fp) == 1;
+    long size = -1;
+    if (ok && std::fseek(fp, 0, SEEK_END) == 0) size = std::ftell(fp);
     std::fclose(fp);
-    if (!ok || w <= 0 || h <= 0 || dx <= 0 || dy <= 0) return false;
+    std::string why;
+    if (!ok) why = "is empty, cut short or not an OWDEM001 file";
+    else if (w < 2 || h < 2 || w > 20000 || h > 20000 || !(dx > 0) || !(dy > 0) ||
+             !std::isfinite(x0) || !std::isfinite(y0) || !std::isfinite(dx) || !std::isfinite(dy))
+        why = "has an invalid header";
+    else if (size < 0 || (double)size < 48.0 + (double)w * (double)h * 4.0)
+        why = "is cut short (height grid is incomplete)";
+    if (!why.empty()) {
+        std::fprintf(stderr, "[map] DEM cache %s %s; skipped\n", path.c_str(), why.c_str());
+        return false;
+    }
     out.west = x0;
     out.north = y0;
     out.east = x0 + dx * (double)w;
@@ -2572,6 +2591,25 @@ bool read_osm_bounds(const std::string &path, Bbox &out) {
     size_t n;
     while ((n = std::fread(buf, 1, sizeof(buf), fp)) > 0) text.append(buf, n);
     std::fclose(fp);
+    std::string why;
+    if (text.empty()) {
+        why = "is empty";
+    } else {
+        ow::JValue root;
+        ow::JParser parser(text);
+        if (!parser.parse(root)) {
+            why = "is cut short or not valid JSON";
+        } else if (root.type != ow::JValue::Obj) {
+            why = "is not an Overpass JSON object";
+        } else {
+            const ow::JValue *els = root.get("elements");
+            if (!els || els->type != ow::JValue::Arr) why = "has no elements array";
+        }
+    }
+    if (!why.empty()) {
+        std::fprintf(stderr, "[map] OSM cache %s %s; skipped\n", path.c_str(), why.c_str());
+        return false;
+    }
     double min_lat = 1e30, max_lat = -1e30, min_lon = 1e30, max_lon = -1e30;
     auto scan = [&](const char *key, double &mn, double &mx) {
         size_t klen = std::strlen(key);
@@ -2673,57 +2711,67 @@ bool merge_osm_parts(const std::vector<std::string> &paths, const std::string &o
         error = "no parts";
         return false;
     }
-    FILE *out = std::fopen(out_path.c_str(), "wb");
+    const std::string tmp_path = out_path + ".part";
+    FILE *out = std::fopen(tmp_path.c_str(), "wb");
     if (!out) {
         error = "cannot write " + out_path;
         return false;
     }
+    auto fail = [&](const std::string &why) {
+        if (out) std::fclose(out);
+        out = nullptr;
+        std::remove(tmp_path.c_str());
+        error = why;
+        return false;
+    };
     std::fputs("{\"version\":0.6,\"generator\":\"open-world-train-sim\",\"elements\":[", out);
     std::unordered_set<std::string> seen;
     size_t kept = 0;
     for (const std::string &path : paths) {
         FILE *fp = std::fopen(path.c_str(), "rb");
-        if (!fp) {
-            std::fclose(out);
-            error = "cannot read " + path;
-            return false;
-        }
+        if (!fp) return fail("cannot read " + path);
         std::string s;
         char buf[65536];
         size_t got;
         while ((got = std::fread(buf, 1, sizeof(buf), fp)) > 0) s.append(buf, got);
+        const bool read_err = std::ferror(fp) != 0;
         std::fclose(fp);
+        if (read_err) return fail("cannot read " + path);
+        size_t first = 0;
+        while (first < s.size() && (s[first] == ' ' || s[first] == '\n' || s[first] == '\r' || s[first] == '\t')) ++first;
+        size_t last = s.size();
+        while (last > first && (s[last - 1] == ' ' || s[last - 1] == '\n' || s[last - 1] == '\r' || s[last - 1] == '\t')) --last;
+        if (first >= last) return fail("map part is empty: " + path);
+        if (s[first] != '{' || s[last - 1] != '}') return fail("map part is cut short or not JSON: " + path);
         // Top-level "elements" key (previous non-space character is '{' or ',').
         size_t pos = std::string::npos;
         for (size_t q = 0; (q = s.find("\"elements\"", q)) != std::string::npos; q += 10) {
             size_t back = q;
-            while (back > 0 && (s[back - 1] == ' ' || s[back - 1] == '\n' || s[back - 1] == '\r' || s[back - 1] == '\t'))
+            while (back > first && (s[back - 1] == ' ' || s[back - 1] == '\n' || s[back - 1] == '\r' || s[back - 1] == '\t'))
                 --back;
-            if (back > 0 && (s[back - 1] == '{' || s[back - 1] == ',')) {
+            if (back > first && (s[back - 1] == '{' || s[back - 1] == ',')) {
                 pos = q;
                 break;
             }
         }
-        if (pos == std::string::npos) {
-            std::fclose(out);
-            error = "no elements in " + path;
-            return false;
-        }
+        if (pos == std::string::npos) return fail("no elements in " + path);
         size_t i = pos + 10;
-        while (i < s.size() && s[i] != '[') ++i;
-        if (i >= s.size()) {
-            std::fclose(out);
-            error = "bad elements in " + path;
-            return false;
-        }
+        while (i < last && s[i] != '[') ++i;
+        if (i >= last) return fail("bad elements in " + path);
         ++i;
+        bool array_closed = false;
         for (;;) {
-            while (i < s.size() && (s[i] == ' ' || s[i] == ',' || s[i] == '\n' || s[i] == '\r' || s[i] == '\t')) ++i;
-            if (i >= s.size() || s[i] == ']') break;
+            while (i < last && (s[i] == ' ' || s[i] == ',' || s[i] == '\n' || s[i] == '\r' || s[i] == '\t')) ++i;
+            if (i >= last) break;
+            if (s[i] == ']') {
+                array_closed = true;
+                break;
+            }
             size_t start = i;
-            size_t end = skip_json_value(s, i, s.size());
-            if (end <= start) break;
+            size_t end = skip_json_value(s, i, last);
+            if (end <= start) return fail("cut-short element in " + path);
             if (s[start] == '{') {
+                if (end > last || s[end - 1] != '}') return fail("cut-short element in " + path);
                 std::string key = json_elem_key(s, start, end);
                 if (seen.insert(key).second) {
                     if (kept) std::fputc(',', out);
@@ -2733,9 +2781,21 @@ bool merge_osm_parts(const std::vector<std::string> &paths, const std::string &o
             }
             i = end;
         }
+        if (!array_closed) return fail("cut-short elements array in " + path);
     }
     std::fputs("]}", out);
-    std::fclose(out);
+    if (std::fclose(out) != 0) {
+        out = nullptr;
+        std::remove(tmp_path.c_str());
+        error = "cannot write " + out_path;
+        return false;
+    }
+    out = nullptr;
+    if (std::rename(tmp_path.c_str(), out_path.c_str()) != 0) {
+        std::remove(tmp_path.c_str());
+        error = "cannot write " + out_path;
+        return false;
+    }
     return true;
 }
 
