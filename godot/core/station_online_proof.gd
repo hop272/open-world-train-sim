@@ -5,7 +5,8 @@ extends RefCounted
 #  1. stirling-test (v1.0.0): checks index fields and that the Install button
 #     still downloads the zip from the GitHub release and installs it, then
 #     removes it again.
-#  2. stirling (v1.0.0): installs the detailed Stirling station model through
+#  2. stirling (1.0.0 old release, or 1.1.0 with the signs fixed): installs
+#     the detailed Stirling station model through
 #     the Stations tab clicks, builds the real Stirling - Dunblane route (NWR
 #     only, plugin on) and checks the model is drawn at Stirling platform 7,
 #     the normal OSM station building is skipped and the name board stays.
@@ -23,11 +24,10 @@ const TEST_STATION := "Stirling"
 const PLUGIN_ID := "stirling"
 const TEST_PLUGIN_ID := "stirling-test"
 const EXPECTED_INDEX_URL := "https://raw.githubusercontent.com/hop272/owts-stations/main/index.json"
-const EXPECTED_ZIP_URL := "https://github.com/hop272/owts-stations/releases/download/v1.1.0/stirling-1.0.0.zip"
-const EXPECTED_SHA256 := "d91111ac5408a3be6e672892ae3b22494e2c78dae81de5ea7dde13688d6c6800"
-const EXPECTED_SIZE := 2611255
-const EXPECTED_GLB_SIZE := 4178700
-const EXPECTED_TRIS := 49956
+const RELEASES := [
+	{"version": "1.0.0", "zip_url": "https://github.com/hop272/owts-stations/releases/download/v1.1.0/stirling-1.0.0.zip", "sha256": "d91111ac5408a3be6e672892ae3b22494e2c78dae81de5ea7dde13688d6c6800", "size": 2611255, "glb_size": 4178700, "tris": 49956},
+	{"version": "1.1.0", "zip_url": "https://github.com/hop272/owts-stations/releases/download/v1.2.0/stirling-1.1.0.zip", "sha256": "20543440719d760321d3bb8332116805fd9a43a2846a5882a9f121ad54a523ee", "size": 2611272, "glb_size": 4178364, "tris": 49838},
+]
 const EXPECTED_PREVIEW_URL := "https://raw.githubusercontent.com/hop272/owts-stations/main/stations/stirling/preview.png"
 const TEST_ZIP_URL := "https://github.com/hop272/owts-stations/releases/download/v1.0.0/stirling-test-1.0.0.zip"
 const TEST_SHA256 := "cf15b7d79edc169abce7505797184fed97c7833b25ccc135bad73f966f70e4cc"
@@ -278,12 +278,26 @@ func run(host, out_dir: String) -> void:
 	_check(str(test_entry.get("zip", "")) == TEST_ZIP_URL, "stirling-test index zip field is the GitHub release asset URL", str(test_entry.get("zip", "")))
 	_check(str(test_entry.get("sha256", "")) == TEST_SHA256, "stirling-test index sha256 matches the release asset", str(test_entry.get("sha256", "")))
 	_check(int(test_entry.get("size", 0)) == TEST_SIZE, "stirling-test index size matches the release asset", str(test_entry.get("size", 0)))
-	# stirling (v1.0.0) index fields
-	_check(str(entry.get("zip", "")) == EXPECTED_ZIP_URL, "stirling index zip field is the GitHub release asset URL", str(entry.get("zip", "")))
-	_check(str(entry.get("sha256", "")) == EXPECTED_SHA256, "stirling index sha256 matches the release asset", str(entry.get("sha256", "")))
-	_check(int(entry.get("size", 0)) == EXPECTED_SIZE, "stirling index size matches the release asset", str(entry.get("size", 0)))
+	# stirling index fields (known release versions: 1.0.0 old, 1.1.0 signs fixed)
+	var rel_info := {}
+	for cand in RELEASES:
+		if str(cand["version"]) == str(entry.get("version", "")):
+			rel_info = cand
+	_check(not rel_info.is_empty(), "stirling index version is a known release", str(entry.get("version", "")))
+	if rel_info.is_empty():
+		host.get_tree().quit(1)
+		return
+	var rel_ver := str(rel_info["version"])
+	var rel_zip := str(rel_info["zip_url"])
+	var rel_sha := str(rel_info["sha256"])
+	var rel_size := int(rel_info["size"])
+	var rel_glb := int(rel_info["glb_size"])
+	var rel_tris := int(rel_info["tris"])
+	_check(str(entry.get("zip", "")) == rel_zip, "stirling index zip field is the GitHub release asset URL", str(entry.get("zip", "")))
+	_check(str(entry.get("sha256", "")) == rel_sha, "stirling index sha256 matches the release asset", str(entry.get("sha256", "")))
+	_check(int(entry.get("size", 0)) == rel_size, "stirling index size matches the release asset", str(entry.get("size", 0)))
 	_check(str(entry.get("preview", "")) == EXPECTED_PREVIEW_URL, "stirling index preview URL is on GitHub", str(entry.get("preview", "")))
-	_check(str(entry.get("version", "")) == "1.0.0" and str(entry.get("licence", "")) == "CC-BY-4.0", "stirling index shows version 1.0.0 and CC-BY-4.0", "%s / %s" % [str(entry.get("version", "")), str(entry.get("licence", ""))])
+	_check(str(entry.get("licence", "")) == "CC-BY-4.0", "stirling index shows CC-BY-4.0", str(entry.get("licence", "")))
 	_check(FileAccess.file_exists(sstore._index_cache_path(EXPECTED_INDEX_URL)), "GitHub index reply cached in the user folder", sstore._index_cache_path(EXPECTED_INDEX_URL))
 	var card_ready: bool = await _wait_until(host, func() -> bool: return tab.card_index_of(TEST_PLUGIN_ID) >= 0 and tab.card_index_of(PLUGIN_ID) >= 0, 15.0)
 	_check(card_ready, "Stirling and Stirling Test cards shown in the Stations tab")
@@ -327,7 +341,7 @@ func run(host, out_dir: String) -> void:
 	var card: Dictionary = tab.current_cards()[i_d] if i_d >= 0 else {}
 	if i_d >= 0:
 		_check(bool(card.get("compatible", false)), "stirling card shows the game version check passed", str(card.get("game_version", "")))
-		_check(str(card.get("author", "")) == "Struan Mountford" and str(card.get("version", "")) == "1.0.0", "stirling card shows name, author and version", "%s / %s" % [str(card.get("author", "")), str(card.get("version", ""))])
+		_check(str(card.get("author", "")) == "Struan Mountford" and str(card.get("version", "")) == rel_ver, "stirling card shows name, author and version", "%s / %s" % [str(card.get("author", "")), str(card.get("version", ""))])
 		_check(str(card.get("preview_url", "")) == EXPECTED_PREVIEW_URL, "stirling card preview URL is on GitHub", str(card.get("preview_url", "")))
 		var pv_ok: bool = await _wait_until(host, func() -> bool: return sstore.preview_texture(card) != null, 30.0)
 		_check(pv_ok, "stirling preview picture downloaded from GitHub for the card")
@@ -346,10 +360,10 @@ func run(host, out_dir: String) -> void:
 		host.get_tree().quit(1)
 		return
 	var plugin: Dictionary = sstore.local_plugins.get(PLUGIN_ID, {})
-	_check(str(plugin.get("id", "")) == PLUGIN_ID and str(plugin.get("version", "")) == "1.0.0", "installed manifest has the release id and version", "%s %s" % [str(plugin.get("id", "")), str(plugin.get("version", ""))])
+	_check(str(plugin.get("id", "")) == PLUGIN_ID and str(plugin.get("version", "")) == rel_ver, "installed manifest has the release id and version", "%s %s" % [str(plugin.get("id", "")), str(plugin.get("version", ""))])
 	var inst_dir: String = sstore.plugins_dir.path_join(PLUGIN_ID)
 	var model_path := inst_dir.path_join("station.glb")
-	_check(FileAccess.file_exists(model_path) and FileAccess.get_file_as_bytes(model_path).size() == EXPECTED_GLB_SIZE, "installed model file has the release size (%d bytes)" % EXPECTED_GLB_SIZE, str(FileAccess.get_file_as_bytes(model_path).size()) if FileAccess.file_exists(model_path) else "missing")
+	_check(FileAccess.file_exists(model_path) and FileAccess.get_file_as_bytes(model_path).size() == rel_glb, "installed model file has the release size (%d bytes)" % rel_glb, str(FileAccess.get_file_as_bytes(model_path).size()) if FileAccess.file_exists(model_path) else "missing")
 	var inst_ready: bool = await _wait_until(host, func() -> bool:
 		var ix: int = int(tab.card_index_of(PLUGIN_ID))
 		if ix < 0:
@@ -419,7 +433,7 @@ func run(host, out_dir: String) -> void:
 		return
 	_check(StationPlugin.normalize_station_name(str(node.get_meta("station_name", ""))) == "stirling", "plugin model is placed by station name at Stirling", str(node.get_meta("station_name", "")))
 	var tris := int(node.get_meta("model_triangles", 0))
-	_check(tris == EXPECTED_TRIS, "plugin GLB model loaded with triangles", "triangles=%d" % tris)
+	_check(tris == rel_tris, "plugin GLB model loaded with triangles", "triangles=%d" % tris)
 	_check(node.transform.origin.distance_to(tr.origin) < 0.05, "model drawn at the placement position", "node=%s expected=%s" % [str(node.transform.origin), str(tr.origin)])
 	_check(node.transform.basis.z.dot(tangent) > 0.99, "model rotation follows the track direction", "dot=%.4f" % node.transform.basis.z.dot(tangent))
 	var pl_index := int(tr_res["platform_index"])

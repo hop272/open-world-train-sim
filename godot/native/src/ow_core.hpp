@@ -255,6 +255,13 @@ public:
     double tile_len() const;
     double tile_start() const;
     int tile_of_s(double s) const;
+    // Editable tile overrides: per stream tile bit mask (1 ground, 2 buildings,
+    // 4 roads, 8 track detail). Generated layers are skipped for set bits.
+    void set_tile_override(int k, int mask);
+    void clear_tile_overrides();
+    int tile_override_mask(int k) const;
+    // Route s of the nearest route point within max_dist, or -1 when farther.
+    double route_s_near(double x, double z, double max_dist) const;
     void build_tile_geom(int k, TileGeom &out) const;
 
     // Lazy route data tiles: queue one OSM tile (Overpass JSON file on disk).
@@ -324,6 +331,7 @@ public:
     // once, under this lock, as the tiles are built while the train drives.
     mutable std::shared_ptr<std::mutex> acc_mu_ = std::make_shared<std::mutex>();
     mutable std::vector<char> tile_counted_;
+    mutable std::vector<int> tile_override_masks;
 
     // Lazy route data tiles state.
     mutable std::shared_mutex data_mu_;   // shared: tile geometry builds; unique: data apply

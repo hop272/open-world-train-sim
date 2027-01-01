@@ -7039,6 +7039,7 @@ bool World::prepare_stream(const WorldConfig &c) {
         stats.ground_verts = 0; stats.ballast_tris = 0; stats.sleeper_tris = 0; stats.rail_tris = 0;
         stats.steel_tris = 0; stats.buffer_tris = 0; stats.ground_tris = 0; stats.track_tris = 0;
         tile_counted_.assign((size_t)std::max(1, I.tile_n), 0);
+        tile_override_masks.assign((size_t)std::max(1, impl_->tile_n), 0);
         report("Building lineside", 0.82);
         for (size_t si = 0; si < c.start_osm_files.size(); ++si) {
             double lat0 = 0, lon0 = 0, lat1 = 0, lon1 = 0;
@@ -7079,6 +7080,7 @@ bool World::prepare_stream(const WorldConfig &c) {
     stats.ground_verts = 0; stats.ballast_tris = 0; stats.sleeper_tris = 0; stats.rail_tris = 0;
     stats.steel_tris = 0; stats.buffer_tris = 0; stats.ground_tris = 0; stats.track_tris = 0;
     tile_counted_.assign((size_t)std::max(1, impl_->tile_n), 0);
+    tile_override_masks.assign((size_t)std::max(1, impl_->tile_n), 0);
     // Partition the lineside scene into tiles by triangle centroid route s.
     {
         Impl &I = *impl_;
@@ -7180,6 +7182,48 @@ double World::tile_len() const { return impl_ ? impl_->tile_len_m : 0.0; }
 double World::tile_start() const { return impl_ ? impl_->g_s0 : 0.0; }
 int World::tile_of_s(double s) const { return impl_ ? tile_of_s_impl(*impl_, s) : 0; }
 
+void World::set_tile_override(int k, int mask) {
+    std::unique_lock<std::shared_mutex> dk(data_mu_);
+    if (!impl_ || k < 0 || k >= impl_->tile_n) return;
+    if (tile_override_masks.size() < (size_t)impl_->tile_n)
+        tile_override_masks.assign((size_t)impl_->tile_n, 0);
+    tile_override_masks[(size_t)k] = mask;
+}
+
+void World::clear_tile_overrides() {
+    std::unique_lock<std::shared_mutex> dk(data_mu_);
+    if (!impl_ || tile_override_masks.empty()) return;
+    tile_override_masks.assign((size_t)impl_->tile_n, 0);
+}
+
+int World::tile_override_mask(int k) const {
+    std::shared_lock<std::shared_mutex> dk(data_mu_);
+    if (k < 0 || (size_t)k >= tile_override_masks.size()) return 0;
+    return tile_override_masks[(size_t)k];
+}
+
+double World::route_s_near(double x, double z, double max_dist) const {
+    if (!impl_ || impl_->route_pts.size() < 2) return -1.0;
+    const Impl &I = *impl_;
+    const V2 p{x, z};
+    double best = 1e300, best_s = -1.0;
+    const size_t n = I.route_pts.size();
+    for (size_t i = 0; i + 1 < n; ++i) {
+        V2 a = I.route_pts[i], b = I.route_pts[i + 1];
+        V2 d = b - a;
+        double dd = d.x * d.x + d.z * d.z;
+        double u = dd > 1e-12 ? clampd(((p.x - a.x) * d.x + (p.z - a.z) * d.z) / dd, 0.0, 1.0) : 0.0;
+        V2 q{a.x + d.x * u, a.z + d.z * u};
+        double dx = p.x - q.x, dz = p.z - q.z;
+        double dist2 = dx * dx + dz * dz;
+        if (dist2 < best) {
+            best = dist2;
+            best_s = I.route_s0 + ((double)i + u) * I.route_step;
+        }
+    }
+    return (best <= max_dist * max_dist) ? best_s : -1.0;
+}
+
 void World::build_tile_geom(int k, TileGeom &out) const {
     out = TileGeom();
     out.index = k;
@@ -7199,14 +7243,19 @@ void World::build_tile_geom(int k, TileGeom &out) const {
         std::lock_guard<std::mutex> rk(row_mu_);
         ensure_ground_rows(*impl_, cfg, i0, i1, &const_cast<World *>(this)->stats);
     }
-    if (i0 < I.ns - 1 && i1 > i0)
+    const int omask = ((size_t)k < tile_override_masks.size()) ? tile_override_masks[(size_t)k] : 0;
+    if (!(omask & 1) && i0 < I.ns - 1 && i1 > i0)
         emit_ground_rows(I, c, i0, i1, k == 0, k == I.tile_n - 1, out.ground, out.ground_shell, nullptr);
     double tm_g = tm_on ? ow_now_ms() : 0.0;
-    build_track_tile(I, c, *stream_, k, out);
+    if (!(omask & 8)) build_track_tile(I, c, *stream_, k, out);
     double tm_t = tm_on ? ow_now_ms() : 0.0;
     owx::MeshData *dst[8] = {&out.road, &out.ramp, &out.deck, &out.platform, &out.safety, &out.board, &out.bridge, &out.subway};
-    for (int m = 0; m < 8; ++m)
-        if ((size_t)k < stream_->lineside.size()) *dst[m] = stream_->lineside[(size_t)k][(size_t)m];
+    for (int m = 0; m < 8; ++m) {
+        if ((size_t)k >= stream_->lineside.size()) continue;
+        if ((omask & 4) && (m == 0 || m == 1 || m == 2)) continue;       // roads: road, ramp, deck
+        if ((omask & 8) && (m == 3 || m == 4 || m == 6 || m == 7)) continue; // track detail: platform, safety, bridge, subway
+        *dst[m] = stream_->lineside[(size_t)k][(size_t)m];
+    }
     // Scenery for this tile: the tile owns DrivenLine s in [B_k, B_{k+1}); the last
     // tile owns the corridor end. Every piece of scenery belongs to exactly one
     // tile (SceneryOptions::tile_partition), so tiles join at their seams.
@@ -7261,6 +7310,19 @@ void World::build_tile_geom(int k, TileGeom &out) const {
             out.rail_tunnels = so.rail_tunnels;
             out.tunnel_portals = so.tunnel_portals;
         }
+    }
+    if (omask & 2) {
+        out.s_building = owx::MeshData();
+        out.s_barrier = owx::MeshData();
+        out.s_building_marks.clear();
+    }
+    if (omask & 4) {
+        out.s_road = owx::MeshData();
+        out.road_surface_verts = 0;
+        out.road_off_ground = 0;
+    }
+    if (omask & 8) {
+        out.s_structure = owx::MeshData();
     }
     if (stream_->board_tile.size() == boards.size()) {
         for (int bi = 0; bi < (int)boards.size(); ++bi)

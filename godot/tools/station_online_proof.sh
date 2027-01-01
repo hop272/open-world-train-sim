@@ -4,7 +4,8 @@
 # owts-stations/main/index.json), a fresh empty user data folder in a temp
 # directory and the network: fetch the index and previews, install stirling-test
 # from release v1.0.0 and remove it again, then install the detailed Stirling
-# station plugin (release v1.1.0) and switch it on through the Stations tab
+# station plugin (release v1.2.0 when main has 1.1.0, or release v1.1.0
+# while the content PR is open) and switch it on through the Stations tab
 # clicks, build the real Stirling - Dunblane route (NWR only), check the model
 # at Stirling platform 7, switch off, rebuild and check the normal station is back.
 # Saves frames under OUT_DIR (use a gitignored folder such as proof/station_online)
@@ -38,6 +39,8 @@ unset OW_STATION_INDEX_URL OW_STATION_FIXTURES OW_STATION_CACHE_MB
 export OW_STATION_ONLINE_PROOF="$OUT"
 export OW_NWR_ZIP="$NWR_ZIP"
 export OW_WEATHER_OFFLINE=1
+# This proof isolates station plugins; editable content tiles are proved by tile_online_proof.sh.
+export OW_TILES_OFF=1
 ROOT="$(cd "$HERE/../.." && pwd)"
 LOG="$OUT/station_online_proof.log"
 set +e
