@@ -191,8 +191,9 @@ func sample(s: float) -> Dictionary:
 		return {"pos": Vector3.ZERO, "heading": 0.0, "grade": 0.0, "limit": 160.0}
 	var sc: float = clampf(s, s_arr[0], length)
 	var i: int = _segment_index(sc)
-	var t: float = clampf((sc - s_arr[i]) / maxf(0.0001, s_arr[i + 1] - s_arr[i]), 0.0, 1.0)
-	var pos := Vector3(lerpf(x_arr[i], x_arr[i + 1], t), lerpf(y_arr[i], y_arr[i + 1], t), lerpf(z_arr[i], z_arr[i + 1], t))
+	var h: float = maxf(0.0001, s_arr[i + 1] - s_arr[i])
+	var t: float = clampf((sc - s_arr[i]) / h, 0.0, 1.0)
+	var pos := Vector3(lerpf(x_arr[i], x_arr[i + 1], t), _height_sample(i, t, h, n), lerpf(z_arr[i], z_arr[i + 1], t))
 	var dh := wrapf(h_arr[i + 1] - h_arr[i], -PI, PI)
 	return {
 		"pos": pos,
@@ -202,9 +203,64 @@ func sample(s: float) -> Dictionary:
 	}
 
 
+# Smooth (C1, monotone-limited cubic Hermite) rail height between samples.
+# Linear interpolation has a slope step at every 1 m sample; a bogie crossing
+# those steps at speed makes the body and camera step vertically. The curve
+# stays inside the neighbouring heights (Fritsch-Carlson slope limit) so it
+# cannot overshoot the world core's rail profile.
+func _height_sample(i: int, t: float, h: float, n: int) -> float:
+	var y0: float = float(y_arr[i])
+	var y1: float = float(y_arr[i + 1])
+	if n < 3:
+		return lerpf(y0, y1, t)
+	var d: float = (y1 - y0) / h
+	var m0: float = d
+	var m1: float = d
+	if i > 0:
+		m0 = (y1 - float(y_arr[i - 1])) / maxf(0.0001, s_arr[i + 1] - s_arr[i - 1])
+	if i + 2 < n:
+		m1 = (float(y_arr[i + 2]) - y0) / maxf(0.0001, s_arr[i + 2] - s_arr[i])
+	if absf(d) < 0.0000001:
+		m0 = 0.0
+		m1 = 0.0
+	else:
+		if m0 / d < 0.0:
+			m0 = 0.0
+		elif absf(m0) > 3.0 * absf(d):
+			m0 = 3.0 * d
+		if m1 / d < 0.0:
+			m1 = 0.0
+		elif absf(m1) > 3.0 * absf(d):
+			m1 = 3.0 * d
+	var t2: float = t * t
+	var t3: float = t2 * t
+	return (2.0 * t3 - 3.0 * t2 + 1.0) * y0 + (t3 - 2.0 * t2 + t) * h * m0 + (-2.0 * t3 + 3.0 * t2) * y1 + (t3 - t2) * h * m1
+
+
 func heading_at(s: float) -> float:
 	var smp := sample(s)
 	return float(smp["heading"])
+
+
+# Shared bogie frame: front and rear rail points under one vehicle body.
+# The body transform and the simulation tilt use this one sample so the
+# visible pitch and the physics tilt can never drift apart.
+func _bogie_frame(center_s: float, half_bogie_m: float) -> Dictionary:
+	var half: float = maxf(0.0, half_bogie_m)
+	var s_f: float = clampf(center_s + half, 0.0, length)
+	var s_r: float = clampf(center_s - half, 0.0, length)
+	var pf: Vector3 = sample(s_f)["pos"]
+	var pr: Vector3 = sample(s_r)["pos"]
+	var dir: Vector3 = pf - pr
+	if dir.length() < 0.0001:
+		return {"ok": false}
+	var fwd: Vector3 = dir.normalized()
+	var side: Vector3 = Vector3.UP.cross(fwd)
+	if side.length() < 0.0001:
+		side = Vector3.RIGHT
+	side = side.normalized()
+	var up: Vector3 = fwd.cross(side).normalized()
+	return {"ok": true, "mid": (pf + pr) * 0.5, "fwd": fwd, "side": side, "up": up}
 
 
 # World transform of a vehicle whose centre is at distance s along the line,
@@ -212,36 +268,20 @@ func heading_at(s: float) -> float:
 # +Z is forward, +Y up. The body centre sits at the mean of the two bogie rail
 # heights and its pitch comes from the difference between them.
 func transform_vehicle(center_s: float, half_bogie_m: float) -> Transform3D:
-	var half: float = maxf(0.0, half_bogie_m)
-	var s_f: float = clampf(center_s + half, 0.0, length)
-	var s_r: float = clampf(center_s - half, 0.0, length)
-	var pf: Vector3 = sample(s_f)["pos"]
-	var pr: Vector3 = sample(s_r)["pos"]
-	var dir: Vector3 = pf - pr
-	if dir.length() < 0.0001:
+	var frame: Dictionary = _bogie_frame(center_s, half_bogie_m)
+	if not bool(frame.get("ok", false)):
 		return transform_at(center_s)
-	var fwd: Vector3 = dir.normalized()
-	var mid: Vector3 = (pf + pr) * 0.5
-	var side: Vector3 = Vector3.UP.cross(fwd)
-	if side.length() < 0.0001:
-		side = Vector3.RIGHT
-	side = side.normalized()
-	var up: Vector3 = fwd.cross(side).normalized()
-	return Transform3D(Basis(side, up, fwd), mid)
+	return Transform3D(Basis(frame["side"], frame["up"], frame["fwd"]), frame["mid"])
 
 
 # Body pitch (radians, positive nose up) from the two bogie rail heights.
 func bogie_tilt(center_s: float, half_bogie_m: float) -> float:
-	var half: float = maxf(0.0, half_bogie_m)
-	var s_f: float = clampf(center_s + half, 0.0, length)
-	var s_r: float = clampf(center_s - half, 0.0, length)
-	var pf: Vector3 = sample(s_f)["pos"]
-	var pr: Vector3 = sample(s_r)["pos"]
-	var dir: Vector3 = pf - pr
-	if dir.length() < 0.0001:
+	var frame: Dictionary = _bogie_frame(center_s, half_bogie_m)
+	if not bool(frame.get("ok", false)):
 		var g: float = float(sample(center_s)["grade"]) / 100.0
 		return atan(g)
-	return asin(clampf(dir.normalized().y, -1.0, 1.0))
+	var fwd: Vector3 = frame["fwd"]
+	return asin(clampf(fwd.y, -1.0, 1.0))
 
 
 # World transform of a vehicle whose centre is at distance s along the line.

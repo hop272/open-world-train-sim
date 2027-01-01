@@ -4227,10 +4227,13 @@ static std::vector<Piece> clip_edge(const World::Impl &I, const RawEdge &re, dou
 
 // A tunnel rail profile is a straight chord between the two portal ends: the
 // line keeps one continuous grade through the bore, and the ground builder
-// raises the hill cover from that same rail level.
+// raises the hill cover from that same rail level. The chord replaces the DEM
+// profile under the hill, whose grade at a portal differs from the chord; refit
+// the vertical curve so the grade and curvature stay continuous at both ends.
 static void lock_tunnel_profile(World::Impl &I) {
     if (I.R.empty() || I.r_step <= 0.0) return;
     const int n = (int)I.R.size();
+    bool locked = false;
     for (const owx::RailSpanInfo &sp : I.spans) {
         if (sp.kind != 1) continue;
         int i0 = (int)std::llround((sp.s0 - I.r_s0) / I.r_step);
@@ -4243,7 +4246,9 @@ static void lock_tunnel_profile(World::Impl &I) {
             double u = (double)(i - i0) / (double)(i1 - i0);
             I.R[(size_t)i] = y0 + (y1 - y0) * u;
         }
+        locked = true;
     }
+    if (locked) fit_vertical_profile(I.R, I.r_step);
 }
 
 // Measure every tunnel span's width from the corridor tracks that actually run
@@ -6220,6 +6225,11 @@ bool World::load_and_build(const WorldConfig &c) {
     ensure_ground_raster(*impl_, cfg);
     load_rail_spans(*this, *impl_, cfg);
     lock_tunnel_profile(*impl_);
+    {
+        double rmin = 1e30, rmax = -1e30;
+        for (double v : impl_->R) { rmin = std::min(rmin, v); rmax = std::max(rmax, v); }
+        stats.rails_min = rmin; stats.rails_max = rmax;
+    }
     prepare_tracks(*impl_, cfg);
     polish_tracks(*impl_);
     build_junctions(*this, *impl_, cfg);
@@ -6909,6 +6919,11 @@ bool World::prepare_stream(const WorldConfig &c) {
     tm_mark("load", tm_load);
     load_rail_spans(*this, *impl_, cfg);
     lock_tunnel_profile(*impl_);
+    {
+        double rmin = 1e30, rmax = -1e30;
+        for (double v : impl_->R) { rmin = std::min(rmin, v); rmax = std::max(rmax, v); }
+        stats.rails_min = rmin; stats.rails_max = rmax;
+    }
     tm_mark("spans", tm_spans);
     report("Building track", 0.34);
     prepare_tracks(*impl_, cfg);
