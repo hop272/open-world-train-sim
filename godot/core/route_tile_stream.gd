@@ -9,12 +9,16 @@ extends RefCounted
 ## train approaches. A later run finds every tile in the cache and makes no
 ## network request.
 
-const VERSION := 2
+const VERSION := 3
 const SPACING_M := 2500.0
 const MARGIN_DEG := 0.008
 const START_REACH_M := 1500.0
+const JIT_AHEAD_M := 700.0
+const CACHE_LIMIT_MB_DEFAULT := 128.0
+const CACHE_LIMIT_ENV := "OW_TILE_CACHE_MB"
 const INDEX_NAME := "tile_cache_index.json"
 const TILE_DIR := "tiles"
+const TILE_SOURCE := "osm"
 const UA := "OpenWorldTrainSim/0.2.0 (Open World Mode; https://github.com/hop272/open-world-train-sim)"
 # Same live Overpass mirrors as open_world_map.gd.
 const MIRRORS := [
@@ -75,10 +79,12 @@ static func route_chunks(pts: PackedFloat64Array) -> Array:
 	return chunks
 
 
+# Cache file name from the data source and the four tile coordinates, so a
+# tile file can be found and judged by its name alone.
 static func chunk_file(cache_dir: String, ch: Dictionary) -> String:
-	var key := "%d|%.5f,%.5f,%.5f,%.5f" % [VERSION, float(ch["south"]), float(ch["west"]), float(ch["north"]), float(ch["east"])]
-	var h := key.sha256_text().substr(0, 24)
-	return cache_dir.path_join(TILE_DIR).path_join("tile_%s.json" % h)
+	var name := "%s_route_%.5f_%.5f_%.5f_%.5f.json" % [
+		TILE_SOURCE, float(ch["south"]), float(ch["west"]), float(ch["north"]), float(ch["east"])]
+	return cache_dir.path_join(TILE_DIR).path_join(name)
 
 
 # Plain reason why an Overpass map reply text is not usable, or "" when it
@@ -124,6 +130,138 @@ static func file_ok(path: String) -> bool:
 	return file_problem(path) == ""
 
 
+# Small cache limit in bytes (OW_TILE_CACHE_MB overrides the default).
+static func cache_limit_bytes() -> int:
+	var mb := CACHE_LIMIT_MB_DEFAULT
+	var env := OS.get_environment(CACHE_LIMIT_ENV).strip_edges()
+	if env != "":
+		var v := float(env)
+		if is_finite(v) and v > 0.0:
+			mb = v
+	return int(mb * 1024.0 * 1024.0)
+
+
+static func _index_path(cache_dir: String) -> String:
+	return cache_dir.path_join(INDEX_NAME)
+
+
+static func _index_load(cache_dir: String) -> Dictionary:
+	var ipath := _index_path(cache_dir)
+	var d := {}
+	if FileAccess.file_exists(ipath):
+		var txt := FileAccess.get_file_as_string(ipath)
+		var p = JSON.parse_string(txt)
+		if p is Dictionary:
+			d = p
+		else:
+			print("[tiles] cache index %s is empty, cut short or not JSON; rebuilding it" % ipath)
+	if int(d.get("version", 0)) != VERSION:
+		d = {"version": VERSION, "key": "route-tile-osm-v%d" % VERSION, "entries": {}}
+	if not (d.get("entries", null) is Dictionary):
+		d["entries"] = {}
+	return d
+
+
+static func _index_save(cache_dir: String, d: Dictionary) -> bool:
+	var ipath := _index_path(cache_dir)
+	var tmp := ipath + ".part"
+	DirAccess.make_dir_recursive_absolute(cache_dir)
+	var f := FileAccess.open(tmp, FileAccess.WRITE)
+	if f == null:
+		print("[tiles] cannot write cache index %s" % ipath)
+		return false
+	f.store_string(JSON.stringify(d))
+	f.close()
+	if DirAccess.rename_absolute(tmp, ipath) != OK:
+		print("[tiles] cannot save cache index %s" % ipath)
+		return false
+	return true
+
+
+# Rebuild index entries from the files in the tile folder (for example after
+# an older or missing index) with each file's modified time as its last use.
+static func _index_scan(cache_dir: String, d: Dictionary) -> void:
+	var tiles_dir := cache_dir.path_join(TILE_DIR)
+	var entries: Dictionary = d["entries"]
+	for name in entries.keys():
+		if not FileAccess.file_exists(tiles_dir.path_join(str(name))):
+			entries.erase(name)
+	var dir := DirAccess.open(tiles_dir)
+	if dir == null:
+		return
+	for f in dir.get_files():
+		if not f.ends_with(".json"):
+			continue
+		if entries.has(f):
+			continue
+		var p := tiles_dir.path_join(f)
+		var fh := FileAccess.open(p, FileAccess.READ)
+		var sz := fh.get_length() if fh != null else 0
+		if fh != null:
+			fh.close()
+		entries[f] = {"bytes": sz, "last_used": float(FileAccess.get_modified_time(p))}
+
+
+static func cache_touch(cache_dir: String, path: String) -> void:
+	if cache_dir == "" or path == "":
+		return
+	if not FileAccess.file_exists(path):
+		return
+	var d := _index_load(cache_dir)
+	var entries: Dictionary = d["entries"]
+	var fh := FileAccess.open(path, FileAccess.READ)
+	var sz := fh.get_length() if fh != null else 0
+	if fh != null:
+		fh.close()
+	entries[path.get_file()] = {"bytes": sz, "last_used": Time.get_unix_time_from_system()}
+	_index_save(cache_dir, d)
+
+
+static func cache_stats(cache_dir: String) -> Dictionary:
+	var d := _index_load(cache_dir)
+	var entries: Dictionary = d["entries"]
+	_index_scan(cache_dir, d)
+	var total := 0
+	for name in entries:
+		total += int(entries[name].get("bytes", 0))
+	return {"bytes": total, "files": entries.size(), "limit_bytes": cache_limit_bytes()}
+
+
+# Drop the oldest tiles by last use until the tile cache is within its limit.
+# protect is a set of file names that should not be dropped in this pass.
+static func prune_cache(cache_dir: String, protect: Dictionary = {}) -> int:
+	if cache_dir == "":
+		return 0
+	var tiles_dir := cache_dir.path_join(TILE_DIR)
+	var d := _index_load(cache_dir)
+	var entries: Dictionary = d["entries"]
+	_index_scan(cache_dir, d)
+	var total := 0
+	for name in entries:
+		total += int(entries[name].get("bytes", 0))
+	var limit := cache_limit_bytes()
+	var dropped := 0
+	if total > limit:
+		var names := entries.keys()
+		names.sort_custom(func(a, b): return float(entries[a].get("last_used", 0.0)) < float(entries[b].get("last_used", 0.0)))
+		for name in names:
+			if total <= limit:
+				break
+			if protect.has(str(name)):
+				continue
+			var p := tiles_dir.path_join(str(name))
+			var sz := int(entries[name].get("bytes", 0))
+			if FileAccess.file_exists(p):
+				if DirAccess.remove_absolute(p) != OK:
+					continue
+				dropped += 1
+				print("[tiles] cache over %.0f MB: dropped oldest tile %s (%.1f MB)" % [float(limit) / 1048576.0, str(name), float(sz) / 1048576.0])
+			total -= sz
+			entries.erase(name)
+	_index_save(cache_dir, d)
+	return dropped
+
+
 # Versioned tile cache index: an old or missing index clears the old tile
 # files so they rebuild cleanly.
 static func ensure_cache(cache_dir: String) -> bool:
@@ -131,7 +269,7 @@ static func ensure_cache(cache_dir: String) -> bool:
 		return false
 	var tiles_dir := cache_dir.path_join(TILE_DIR)
 	DirAccess.make_dir_recursive_absolute(tiles_dir)
-	var ipath := cache_dir.path_join(INDEX_NAME)
+	var ipath := _index_path(cache_dir)
 	var ver := 0
 	if FileAccess.file_exists(ipath):
 		var txt := FileAccess.get_file_as_string(ipath)
@@ -148,11 +286,16 @@ static func ensure_cache(cache_dir: String) -> bool:
 					DirAccess.remove_absolute(tiles_dir.path_join(f))
 		var f2 := FileAccess.open(ipath, FileAccess.WRITE)
 		if f2 != null:
-			f2.store_string(JSON.stringify({"version": VERSION, "key": "route-tile-osm-v%d" % VERSION}))
+			f2.store_string(JSON.stringify({"version": VERSION, "key": "route-tile-osm-v%d" % VERSION, "entries": {}}))
 			f2.close()
 		else:
 			print("[tiles] cannot write cache index %s" % ipath)
-		return false
+			return false
+	else:
+		var idx := _index_load(cache_dir)
+		_index_scan(cache_dir, idx)
+		_index_save(cache_dir, idx)
+	prune_cache(cache_dir)
 	return true
 
 
@@ -274,10 +417,16 @@ var start_total := 0
 var network_fetches := 0
 var cache_hits := 0
 var retries := 0
+var jit_fetches := 0
+var cache_bytes := 0
+var cache_files := 0
+var cache_evicted := 0
 var started := false
 var finished := false
 var _next_idx := 0
 var _bad_cache_logged: Dictionary = {}
+var _jit_logged: Dictionary = {}
+var _jit_counted: Dictionary = {}
 
 var _mutex := Mutex.new()
 var _queue: Array = []
@@ -300,18 +449,29 @@ func setup(w, p_plan: Dictionary, p_cache_dir: String, p_area: String) -> void:
 	states.clear()
 	attempts.clear()
 	retry_at.clear()
+	_jit_logged.clear()
+	_jit_counted.clear()
 	for ch in chunks:
 		states.append("pending")
 		attempts.append(0)
 		retry_at.append(0.0)
+	var protect := {}
 	for i in plan.get("start_indices", []):
 		if i >= 0 and i < states.size():
 			states[i] = "applied"
+			var sp := str(chunks[i].get("file", ""))
+			if sp != "" and FileAccess.file_exists(sp):
+				cache_touch(cache_dir, sp)
+				protect[sp.get_file()] = true
 	start_total = 0
 	for s in states:
 		if str(s) == "applied":
 			start_total += 1
 	_next_idx = 0
+	cache_evicted += prune_cache(cache_dir, protect)
+	var cst := cache_stats(cache_dir)
+	cache_bytes = int(cst.get("bytes", 0))
+	cache_files = int(cst.get("files", 0))
 
 
 func start() -> void:
@@ -515,7 +675,33 @@ func summary() -> Dictionary:
 		"network_fetches": network_fetches, "cache_hits": cache_hits,
 		"retries": retries, "failed_waiting": failed_count(),
 		"fetching": fetching_count(), "done": is_done(),
+		"jit_fetches": jit_fetches, "cache_bytes": cache_bytes,
+		"cache_files": cache_files, "cache_evicted": cache_evicted,
+		"cache_limit_mb": float(cache_limit_bytes()) / 1048576.0,
 	}
+
+
+func _is_jit(ch: Dictionary, train_s: float) -> bool:
+	return float(ch["s0"]) <= train_s + JIT_AHEAD_M and float(ch["s1"]) >= train_s - 100.0
+
+
+func _protect_cache_names() -> Dictionary:
+	var out := {}
+	for i in range(chunks.size()):
+		if str(states[i]) != "applied":
+			var p := str(chunks[i].get("file", ""))
+			if p != "":
+				out[p.get_file()] = true
+	return out
+
+
+func _cache_note(path: String) -> void:
+	cache_touch(cache_dir, path)
+	if cache_bytes > cache_limit_bytes():
+		cache_evicted += prune_cache(cache_dir, _protect_cache_names())
+	var cst := cache_stats(cache_dir)
+	cache_bytes = int(cst.get("bytes", 0))
+	cache_files = int(cst.get("files", 0))
 
 
 # Advance the stream: apply finished fetches, hand cached tiles to the world,
@@ -538,6 +724,7 @@ func update(train_s: float, speed_mps: float) -> void:
 			continue
 		if bool(r["ok"]):
 			network_fetches += 1
+			_cache_note(str(r.get("path", "")))
 			_apply_chunk(idx)
 		else:
 			states[idx] = "retry"
@@ -551,11 +738,15 @@ func update(train_s: float, speed_mps: float) -> void:
 			if str(states[i]) == "applying":
 				states[i] = "applied"
 	# 3. Cache lookup first, then network fetch, in route order from the train.
-	var look := clampf(2500.0 + maxf(0.0, speed_mps) * 30.0, 2500.0, 9000.0)
+	var look := clampf(4000.0 + maxf(0.0, speed_mps) * 45.0, 4000.0, 16000.0)
 	var order: Array = []
 	for ch in chunks:
 		var idx := int(ch["index"])
 		var st := str(states[idx])
+		if st == "fetching" and _is_jit(ch, train_s) and not _jit_logged.has(idx):
+			_jit_logged[idx] = true
+			print("[tiles] route tile %d [%.0f..%.0f m] is still downloading as the train arrives (s=%.0f m); loading it just in time" % [
+				idx, float(ch["s0"]), float(ch["s1"]), train_s])
 		if st == "applied" or st == "applying" or st == "fetching":
 			continue
 		var s0 := float(ch["s0"])
@@ -564,8 +755,10 @@ func update(train_s: float, speed_mps: float) -> void:
 			continue
 		order.append(ch)
 	order.sort_custom(func(a, b):
-		var da := absf(float(a["s0"]) - train_s)
-		var db := absf(float(b["s0"]) - train_s)
+		var ja := _is_jit(a, train_s)
+		var jb := _is_jit(b, train_s)
+		if ja != jb:
+			return ja
 		# Ahead of the train first, in forward order; behind after.
 		var aa := 0 if float(a["s1"]) >= train_s else 1
 		var ab := 0 if float(b["s1"]) >= train_s else 1
@@ -582,7 +775,8 @@ func update(train_s: float, speed_mps: float) -> void:
 	for ch in order:
 		var idx := int(ch["index"])
 		var st := str(states[idx])
-		if st == "retry" and now < float(retry_at[idx]):
+		var jit := _is_jit(ch, train_s)
+		if st == "retry" and now < float(retry_at[idx]) and not jit:
 			continue
 		if st != "pending" and st != "retry":
 			continue
@@ -590,6 +784,7 @@ func update(train_s: float, speed_mps: float) -> void:
 		var prob := file_problem(path)
 		if prob == "":
 			cache_hits += 1
+			_cache_note(path)
 			_apply_chunk(idx)
 			continue
 		if prob != "is missing" and not _bad_cache_logged.has(path):
@@ -615,12 +810,22 @@ func update(train_s: float, speed_mps: float) -> void:
 				if OS.get_environment("OW_TILE_PROOF") != "":
 					print("[OW_TILE_STREAM] no query for tile idx=%d" % idx)
 				continue
+			if jit and not _jit_counted.has(idx):
+				_jit_counted[idx] = true
+				_jit_logged[idx] = true
+				jit_fetches += 1
+				print("[tiles] route tile %d [%.0f..%.0f m] was not ready at the train (s=%.0f m); loading it just in time" % [idx, float(ch["s0"]), float(ch["s1"]), train_s])
 			_mutex.lock()
 			_queue.append({
 				"idx": idx, "body": q, "path": path,
 				"mirror0": (int(attempts[idx]) - 1) % MIRRORS.size(),
 			})
 			_mutex.unlock()
+	if cache_bytes > cache_limit_bytes():
+		cache_evicted += prune_cache(cache_dir, _protect_cache_names())
+		var cst := cache_stats(cache_dir)
+		cache_bytes = int(cst.get("bytes", 0))
+		cache_files = int(cst.get("files", 0))
 
 
 func _notification(what: int) -> void:

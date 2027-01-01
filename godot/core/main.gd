@@ -1941,6 +1941,8 @@ func _frames(n: int) -> void:
 
 
 func _save(dir: String, fname: String) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
 	# Screenshots are taken with motion blur off (it depends on frame-to-frame
 	# motion, so a still capture must not show a trail).
 	if _fx != null:
@@ -4017,6 +4019,12 @@ func _run_look(dir: String) -> void:
 # is served from the station cache, and ring loading order is logged.
 func _run_tile_proof(dir: String) -> void:
 	DirAccess.make_dir_recursive_absolute(dir)
+	var route_env := OS.get_environment("OW_TILE_PROOF_ROUTE").strip_edges()
+	var coords_env := OS.get_environment("OW_TILE_PROOF_COORDS").strip_edges()
+	var route_mode := route_env != "" or coords_env != ""
+	var nwr_env := OS.get_environment("OW_NWR_ZIP").strip_edges()
+	if nwr_env != "":
+		store.settings["nwr_zip"] = nwr_env
 	_ensure_env()
 	_open_menu()
 	await _frames(6)
@@ -4034,13 +4042,53 @@ func _run_tile_proof(dir: String) -> void:
 		if m._loaded_tiles.size() > 0 and m._map_tex != null and not m._paint_busy and not m._paint_wanted and not m._rail_loading:
 			break
 	await _wait_map_idle(m, 15.0)
-	await _click_at(_map_btn_center(m, "shortcut", 0))
-	var pstate: String = await _wait_map_preview(m, 180000.0)
+	var pstate := ""
+	if route_mode:
+		if coords_env != "":
+			var cp := coords_env.split("|")
+			var ca := cp[0].split(",") if cp.size() >= 1 else PackedStringArray()
+			var cb := cp[1].split(",") if cp.size() >= 2 else PackedStringArray()
+			if ca.size() < 2 or cb.size() < 2:
+				print("[OW_TILE_PROOF] FAILED: OW_TILE_PROOF_COORDS needs 'lat,lon|lat,lon'")
+				get_tree().quit(1)
+				return
+			m._set_point("start", float(ca[0]), float(ca[1]))
+			m._set_point("end", float(cb[0]), float(cb[1]))
+			m._start["name"] = "start"
+			m._end["name"] = "end"
+			await _frames(4)
+		else:
+			var rp := route_env.split("|")
+			var start_q := rp[0].strip_edges()
+			var end_q := rp[1].strip_edges() if rp.size() >= 2 else ""
+			if end_q == "":
+				print("[OW_TILE_PROOF] FAILED: OW_TILE_PROOF_ROUTE needs 'Start|End'")
+				get_tree().quit(1)
+				return
+			var sres: Dictionary = await _long_search_pick(m, start_q)
+			if sres.is_empty():
+				print("[OW_TILE_PROOF] FAILED: search for start '%s' returned no results" % start_q)
+				get_tree().quit(1)
+				return
+			await _wait_map_idle(m, 10.0)
+			await _click_at(_map_btn_center(m, "set_end"))
+			await _frames(2)
+			var eres: Dictionary = await _long_search_pick(m, end_q)
+			if eres.is_empty():
+				print("[OW_TILE_PROOF] FAILED: search for end '%s' returned no results" % end_q)
+				get_tree().quit(1)
+				return
+		pstate = await _wait_map_preview(m, 300000.0)
+	else:
+		await _click_at(_map_btn_center(m, "shortcut", 0))
+		pstate = await _wait_map_preview(m, 180000.0)
 	await _wait_map_idle(m, 15.0)
 	if pstate != "ready":
 		print("[OW_TILE_PROOF] FAILED: route preview not ready (state=%s error='%s')" % [pstate, str(m._preview_error)])
 		get_tree().quit(1)
 		return
+	if route_mode:
+		print("[OW_TILE_PROOF] route start='%s' end='%s' len=%.0f m ways=%d" % [str(m._start.get("name", "")), str(m._end.get("name", "")), float(m._plan.get("length_m", 0.0)), int(m._plan.get("way_count", 0))])
 	var t_click := Time.get_ticks_msec()
 	await _click_at(_map_btn_center(m, "start_driving"))
 	var t_loading_seen := Time.get_ticks_msec()
@@ -4067,49 +4115,112 @@ func _run_tile_proof(dir: String) -> void:
 		get_tree().quit(1)
 		return
 	var sm0: Dictionary = _tile_stream.summary() if _tile_stream != null else {}
-	print("[OW_TILE_PROOF] drive_ready phase=%s t_to_drive=%.1f s loading_wait=%.1f s load_ms=%d area='%s' path_m=%.0f download=%s start_tiles=%d/%d" % [
+	print("[OW_TILE_PROOF] drive_ready phase=%s t_to_drive=%.1f s loading_wait=%.1f s load_ms=%d area='%s' path_m=%.0f download=%s start_tiles=%d/%d route_tiles=%d fetches=%d cached=%d cache_limit_mb=%.0f cache_files=%d" % [
 		phase, (t_drive - t_click) / 1000.0, (t_drive - t_loading_seen) / 1000.0, Time.get_ticks_msec() - t_click,
-		str(_active_point.get("area", "")), path.length, str(download_lines), int(sm0.get("applied", 0)), int(sm0.get("total", 0))])
+		str(_active_point.get("area", "")), path.length, str(download_lines), int(sm0.get("applied", 0)), int(sm0.get("total", 0)),
+		int(sm0.get("total", 0)), int(sm0.get("network_fetches", 0)), int(sm0.get("cache_hits", 0)),
+		float(sm0.get("cache_limit_mb", 0.0)), int(sm0.get("cache_files", 0))])
 	await _save(dir, "tile_%s_ready.png" % phase)
 	# Stream the rest while the train runs along the route (simulated at 45 m/s).
-	var DT := 1.0 / 30.0
+	var DT := 0.25 if route_mode else 1.0 / 30.0
 	var first_s := float(world.route_first_s())
 	var s_front := float(session.sim.get_s_front())
 	var elapsed := 0.0
 	var rss_max := 0.0
 	var last_logged := -1
 	var t_stream0 := Time.get_ticks_msec()
-	while _tile_stream != null and not _tile_stream.is_done() and elapsed < 180.0:
+	# A long route is driven at a controlled speedup so worker fetches keep
+	# ahead of the train; a warm run uses cached tiles and can go faster.
+	var speedup := 12.0
+	if phase == "warm":
+		speedup = 80.0
+	var se := OS.get_environment("OW_TILE_PROOF_SPEEDUP").strip_edges()
+	if se != "":
+		speedup = maxf(1.0, float(se))
+	var max_elapsed := 600.0
+	if route_mode:
+		max_elapsed = path.length / 45.0 + 120.0
+	var wall0 := Time.get_ticks_msec()
+	while _tile_stream != null and elapsed < max_elapsed and ((route_mode and (not _tile_stream.is_done() or s_front < path.length - 20.0)) or (not route_mode and not _tile_stream.is_done())):
 		elapsed += DT
 		if s_front < path.length - 20.0:
 			s_front = minf(path.length - 20.0, s_front + 45.0 * DT)
 		var smp: Dictionary = path.sample(s_front)
 		session.sim.set_s_front(s_front)
-		session.sim.set_speed_mps(45.0)
+		session.sim.set_speed_mps(45.0 if s_front < path.length - 25.0 else 0.0)
 		var s_world := s_front + first_s
 		world.update_stream(s_world, false)
 		_tile_stream.update(s_world, 45.0)
 		session._place()
+		session._update_camera()
 		var ws: Dictionary = world.stream_stats()
 		rss_max = maxf(rss_max, float(ws.get("rss_mb", 0.0)))
 		var smc: Dictionary = _tile_stream.summary()
 		if int(smc.get("applied", 0)) != last_logged:
 			last_logged = int(smc.get("applied", 0))
 			if _proof_tile_on():
-				print("[OW_TILE_PROOF] progress phase=%s applied=%d/%d fetches=%d cached=%d retries=%d s=%.0f/%.0f t=%.1f" % [
+				print("[OW_TILE_PROOF] progress phase=%s applied=%d/%d fetches=%d cached=%d jit=%d retries=%d s=%.0f/%.0f t=%.1f" % [
 					phase, last_logged, int(smc.get("total", 0)), int(smc.get("network_fetches", 0)), int(smc.get("cache_hits", 0)),
-					int(smc.get("retries", 0)), s_front, path.length, (Time.get_ticks_msec() - t_stream0) / 1000.0])
-		OS.delay_msec(4)
+					int(smc.get("jit_fetches", 0)), int(smc.get("retries", 0)), s_front, path.length, (Time.get_ticks_msec() - t_stream0) / 1000.0])
+		if route_mode:
+			var want_ms := elapsed * 1000.0 / speedup
+			var got_ms := float(Time.get_ticks_msec() - wall0)
+			OS.delay_msec(int(clampf(want_ms - got_ms, 1.0, 50.0)))
+		else:
+			OS.delay_msec(4)
+	if route_mode and _tile_stream != null:
+		# If the drive reached the far end just before the last tile finished,
+		# wait a little for the remaining stream work (do not run dry at the end).
+		var tw_done := Time.get_ticks_msec()
+		var s_wait_end: float = path.length - 20.0 + first_s
+		while not _tile_stream.is_done() and Time.get_ticks_msec() - tw_done < 180000:
+			world.update_stream(s_wait_end, false)
+			_tile_stream.update(s_wait_end, 0.0)
+			var wsw: Dictionary = world.stream_stats()
+			rss_max = maxf(rss_max, float(wsw.get("rss_mb", 0.0)))
+			OS.delay_msec(10)
+	if route_mode:
+		# Let the far-end world tiles build and capture frames there.
+		session.sim.set_s_front(path.length - 30.0)
+		session.sim.set_speed_mps(0.0)
+		session.set_camera_mode("cab")
+		session.refresh_view()
+		var s_world_end: float = path.length - 30.0 + first_s
+		var tw_end := Time.get_ticks_msec()
+		while Time.get_ticks_msec() - tw_end < 40000:
+			world.update_stream(s_world_end, false)
+			_tile_stream.update(s_world_end, 0.0)
+			var ws2: Dictionary = world.stream_stats()
+			if int(ws2.get("queued_count", 0)) == 0 and int(ws2.get("loaded_count", 0)) > 0:
+				break
+			OS.delay_msec(10)
+		for i in range(12):
+			await get_tree().process_frame
+		session._place()
+		session._update_camera()
+		var ws_end: Dictionary = world.stream_stats()
+		print("[OW_TILE_PROOF] far_end phase=%s s=%.0f/%.0f loaded=%s queued=%s loaded_mb=%.1f rss_mb=%.0f" % [
+			phase, s_front, path.length, str(ws_end.get("tiles_loaded", [])), str(ws_end.get("tiles_queued", [])),
+			float(ws_end.get("loaded_mb", 0.0)), float(ws_end.get("rss_mb", 0.0))])
+		await _save(dir, "tile_%s_far_end_cab.png" % phase)
+		session.set_camera_mode("chase")
+		session.refresh_view()
+		await _frames(8)
+		await _save(dir, "tile_%s_far_end_chase.png" % phase)
 	var smf: Dictionary = _tile_stream.summary() if _tile_stream != null else {}
 	_tile_log_done(smf, "proof_" + phase)
 	var ok_stream: bool = _tile_stream != null and _tile_stream.is_done()
+	if route_mode:
+		ok_stream = ok_stream and s_front >= path.length - 25.0 and int(smf.get("applied", 0)) >= int(smf.get("total", 0))
 	if phase == "warm":
 		ok_stream = ok_stream and int(smf.get("network_fetches", 0)) == 0
 	else:
 		ok_stream = ok_stream and int(smf.get("network_fetches", 0)) > 0
-	print("[OW_TILE_PROOF] phase=%s check applied=%d/%d fetches=%d cached=%d retries=%d rss_max_mb=%.0f stream_s=%.1f -> %s" % [
-		phase, int(smf.get("applied", 0)), int(smf.get("total", 0)), int(smf.get("network_fetches", 0)),
-		int(smf.get("cache_hits", 0)), int(smf.get("retries", 0)), rss_max, (Time.get_ticks_msec() - t_stream0) / 1000.0,
+	print("[OW_TILE_PROOF] summary phase=%s route='%s' path_m=%.0f start_tiles=%d route_tiles=%d applied=%d fetches=%d cache_hits=%d jit_fetches=%d cache_bytes=%d cache_files=%d cache_evicted=%d cache_limit_mb=%.0f rss_max_mb=%.0f stream_s=%.1f -> %s" % [
+		phase, route_env, path.length, int(smf.get("start", 0)), int(smf.get("total", 0)), int(smf.get("applied", 0)),
+		int(smf.get("network_fetches", 0)), int(smf.get("cache_hits", 0)), int(smf.get("jit_fetches", 0)),
+		int(smf.get("cache_bytes", 0)), int(smf.get("cache_files", 0)), int(smf.get("cache_evicted", 0)),
+		float(smf.get("cache_limit_mb", 0.0)), rss_max, (Time.get_ticks_msec() - t_stream0) / 1000.0,
 		"PASS" if ok_stream else "FAIL"])
 	await _save(dir, "tile_%s_done.png" % phase)
 	_stop_tile_stream()
