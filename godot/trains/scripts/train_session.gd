@@ -281,7 +281,11 @@ func _interpolate_render() -> void:
 # far behind. flush=true loads the window at once (start and teleports).
 func _stream_update(flush: bool) -> void:
 	if world != null and sim != null and world.has_method("update_stream"):
-		world.update_stream(_stream_s(), flush)
+		# Travel direction along route s: the tile window and its queue order
+		# follow it, so a reversing train gets the full look-ahead on the side
+		# it is heading toward.
+		var dir := -1.0 if int(sim.get_reverser()) == 2 else 1.0
+		world.update_stream(_stream_s(), flush, dir)
 
 
 # Advance one physics step with the grade at each vehicle's own track position.

@@ -1259,6 +1259,10 @@ func _tile_stream_step() -> void:
 		spd = float(session.sim.speed_mps())
 	else:
 		spd = float(session.sim.speed_kmh()) / 3.6
+	# Signed speed: the route tile stream looks ahead in the travel direction,
+	# so a reversing train keeps fetching the tiles it is heading toward.
+	if session.sim != null and session.sim.has_method("get_reverser") and int(session.sim.get_reverser()) == 2:
+		spd = -absf(spd)
 	_tile_stream.update(s, spd)
 	var sm: Dictionary = _tile_stream.summary()
 	var done := bool(sm.get("done", false))

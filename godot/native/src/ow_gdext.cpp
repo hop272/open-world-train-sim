@@ -1061,13 +1061,17 @@ public:
     void clear_tile_overrides() { world_.clear_tile_overrides(); }
     int tile_override_mask(int k) const { return world_.tile_override_mask(k); }
 
-    // Tell the world where the train is (world route s). flush=true loads only
-    // the tiles around the train synchronously (start and teleports) and leaves
+    // Tell the world where the train is (world route s) and which way it
+    // travels along s (dir: +1 forward, -1 reverse). flush=true loads only the
+    // tiles around the train synchronously (start and teleports) and leaves
     // the rest of the window to the worker threads, which keep building ahead
     // as the train moves; flush=false is the normal per-frame call: queue
     // missing tiles for the worker threads, integrate finished tiles under the
-    // frame budget and unload tiles far behind.
-    void update_stream(double s, bool flush = false) {
+    // frame budget and unload tiles far behind. The load window, the queue
+    // priority and the synchronous start window follow the direction of
+    // travel, so a reversing train loads the tiles ahead of it with the same
+    // look-ahead as a forward train and reloads them before it reaches them.
+    void update_stream(double s, bool flush = false, double dir = 1.0) {
         if (!built_) return;
         const double t0 = now_ms();
         const double S0 = world_.tile_start();
@@ -1092,28 +1096,35 @@ public:
             return k;
         };
         last_s_ = s;
+        const bool rev = dir < 0.0;
         const int cur = tile_at(s);
-        const int want_first = tile_at(s - behind_);
-        const int want_last = tile_at(s + ahead_);
-        const int keep_first = tile_at(s - behind_ - hyst_);
-        const int keep_last = tile_at(s + ahead_ + hyst_);
+        const int want_first = tile_at(rev ? s - ahead_ : s - behind_);
+        const int want_last = tile_at(rev ? s + behind_ : s + ahead_);
+        const int keep_first = tile_at(rev ? s - ahead_ - hyst_ : s - behind_ - hyst_);
+        const int keep_last = tile_at(rev ? s + behind_ + hyst_ : s + ahead_ + hyst_);
         window_first_ = want_first;
         window_last_ = want_last;
 
-        // Priority: current tile, then ahead in order, then behind in order.
+        // Priority: current tile, then ahead in the travel direction, then behind.
         std::vector<int> order;
         order.reserve((size_t)nt);
         order.push_back(cur);
-        for (int k = cur + 1; k <= want_last; ++k) order.push_back(k);
-        for (int k = cur - 1; k >= want_first; --k) order.push_back(k);
+        if (rev) {
+            for (int k = cur - 1; k >= want_first; --k) order.push_back(k);
+            for (int k = cur + 1; k <= want_last; ++k) order.push_back(k);
+        } else {
+            for (int k = cur + 1; k <= want_last; ++k) order.push_back(k);
+            for (int k = cur - 1; k >= want_first; --k) order.push_back(k);
+        }
 
         if (flush) {
             // START DRIVING / teleport: build only what is around the train in
-            // one go (behind ~260 m, ahead ~420 m). The rest of the window is
-            // queued to the workers below and keeps building ahead as the
-            // train moves, so a long route is never built all at once.
-            const int sync_first = tile_at(s - 260.0);
-            const int sync_last = tile_at(s + 420.0);
+            // one go (behind ~260 m, ahead ~420 m in the travel direction). The
+            // rest of the window is queued to the workers below and keeps
+            // building ahead as the train moves, so a long route is never built
+            // all at once.
+            const int sync_first = tile_at(rev ? s - 420.0 : s - 260.0);
+            const int sync_last = tile_at(rev ? s + 260.0 : s + 420.0);
             if (!sync_recorded_) {
                 initial_sync_end_s_ = S0 + (double)(sync_last + 1) * L;
                 start_s_ = s;
@@ -1158,7 +1169,7 @@ public:
             for (int k = 0; k < nt; ++k) {
                 if (k >= keep_first && k <= keep_last) continue;
                 int st = slot_state(k);
-                if (st == 4 || st == 3 || st == 1) unload_slot(k);
+                if (st == 4 || st == 3 || st == 1 || st == 5) unload_slot(k);
             }
         }
 
@@ -1208,7 +1219,7 @@ public:
         for (int k = 0; k < nt; ++k) {
             if (k >= keep_first && k <= keep_last) continue;
             int st = slot_state(k);
-            if (st == 4 || st == 3 || st == 1) unload_slot(k);
+            if (st == 4 || st == 3 || st == 1 || st == 5) unload_slot(k);
         }
         // Built frontier ahead of the train: end of the contiguous stretch of ready
         // or loaded tiles that starts at the train's tile and goes forward.
@@ -1392,7 +1403,7 @@ protected:
         ClassDB::bind_method(D_METHOD("route_first_s"), &OWWorld::route_first_s);
         ClassDB::bind_method(D_METHOD("route_last_s"), &OWWorld::route_last_s);
         ClassDB::bind_method(D_METHOD("route_polyline", "step", "lateral", "above_rail"), &OWWorld::route_polyline);
-        ClassDB::bind_method(D_METHOD("update_stream", "s", "flush"), &OWWorld::update_stream, DEFVAL(false));
+        ClassDB::bind_method(D_METHOD("update_stream", "s", "flush", "dir"), &OWWorld::update_stream, DEFVAL(false), DEFVAL(1.0));
         ClassDB::bind_method(D_METHOD("stream_stats"), &OWWorld::stream_stats);
         ClassDB::bind_method(D_METHOD("seam_check", "tile"), &OWWorld::seam_check);
         ClassDB::bind_method(D_METHOD("tile_count"), &OWWorld::tile_count);
@@ -1831,18 +1842,26 @@ private:
             std::lock_guard<std::mutex> lk(mu_);
             TileSlot &sl = slots_[k];
             if (sl.state == 2) return; // still building on a worker; unload on a later update
-            if (sl.state == 5) return; // mid integration: unload on a later update
             if (sl.state == 1) { sl.state = 0; return; }
             if (sl.state == 3) { sl.geom.reset(); sl.bytes = 0; sl.build_ms = 0; sl.state = 0; return; }
-            if (sl.state != 4) return;
+            // State 4 is a loaded tile; state 5 is a tile left mid-integration
+            // (part of its meshes exist, buildings may not yet). Both are
+            // discarded here so a tile that leaves the window frees its node,
+            // geometry and memory at once instead of staying stuck in state 5
+            // until the train returns.
+            const bool was_loaded = sl.state == 4;
+            if (!was_loaded && sl.state != 5) return;
             node = sl.node;
             sl.node = nullptr;
             inst.swap(sl.instances);
-            bytes = sl.bytes;
+            bytes = was_loaded ? sl.bytes : 0; // a part-built tile was not counted in loaded_bytes_
             sl.bytes = 0;
             sl.build_ms = 0;
+            sl.stage = 0;
+            sl.sub = 0;
+            sl.geom.reset();
             sl.state = 0;
-            tiles_unloaded_total_++;
+            if (was_loaded) tiles_unloaded_total_++;
         }
         loaded_bytes_ -= bytes;
         if (loaded_bytes_ < 0) loaded_bytes_ = 0;

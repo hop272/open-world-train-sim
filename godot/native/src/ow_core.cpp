@@ -6840,14 +6840,24 @@ void World::apply_osm_tile_file(int index, const std::string &path, double lat0,
         in.cross_excl = out.scen_excl;
         in.platform_quads = out.scen_plat_quads;
         in.station_excl = out.station_excl;
-        const double sc0 = ow_now_ms();
-        owx::SceneryState *sc = owx::scenery_open(in);
-        if (tm_on)
-            std::fprintf(stderr, "[ow_timing] tile_data index=%d tile=%d..%d rows=%d..%d ground_feat=%.0f grade=%.0f rows=%.0f lineside=%.0f scenery_open=%.0f ms\n",
-                         index, k0, k1, ia, ib, tg1 - tm0, tm1 - tg1, tm2 - tm1, sc0 - tm2, ow_now_ms() - sc0);
+    } else if (lineside_note.empty()) {
+        lineside_note = out.error.empty() ? "lineside build failed" : out.error;
+    }
+    // The scenery chunk is registered even when the lineside build found no
+    // rail ways, roads or platforms in this reply: its buildings, trees, water,
+    // barriers and structures still belong to this stretch, and the tiles need
+    // that chunk to build or reload them.
+    const double sc0 = ow_now_ms();
+    owx::SceneryState *sc = owx::scenery_open(in);
+    if (tm_on)
+        std::fprintf(stderr, "[ow_timing] tile_data index=%d tile=%d..%d rows=%d..%d ground_feat=%.0f grade=%.0f rows=%.0f lineside=%.0f scenery_open=%.0f ms\n",
+                     index, k0, k1, ia, ib, tg1 - tm0, tm1 - tg1, tm2 - tm1, sc0 - tm2, ow_now_ms() - sc0);
+    if (lok || sc) {
         StreamData::DataChunk cd;
         cd.index = index; cd.k0 = k0; cd.k1 = k1; cd.s0 = coreA; cd.s1 = coreB; cd.scenery = sc;
         stream_->chunks.push_back(cd);
+    }
+    if (lok) {
         // Partition only the triangles of tiles this tile owns, so overlapping
         // OSM replies of neighbouring tiles never draw a feature twice.
         const owx::MeshData *srcs[8] = {&out.road, &out.ramp, &out.deck, &out.platform,
@@ -6900,12 +6910,12 @@ void World::apply_osm_tile_file(int index, const std::string &path, double lat0,
                                        out.bridge.tri_count() + out.subway.tri_count());
         stats.station_boards = (int)boards.size();
         for (const auto &d : out.diagnoses) { lineside_note += d; lineside_note += "\n"; }
-    } else if (lineside_note.empty()) {
-        lineside_note = out.error.empty() ? "lineside build failed" : out.error;
     }
 
     // 4. Mark the tiles whose geometry changed (this stretch and its seam).
-    {
+    // Only a reply that gave the world a chunk is marked done, so a failed
+    // apply never leaves a one-shot "already loaded" mark without scenery.
+    if (lok || sc) {
         std::lock_guard<std::mutex> jl(data_job_mu_);
         int d0 = std::max(0, k0 - 1), d1 = std::min(I.tile_n - 1, k1 + 1);
         for (int k = d0; k <= d1; ++k) dirty_tiles_.push_back(k);

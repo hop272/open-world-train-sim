@@ -681,7 +681,9 @@ func summary() -> Dictionary:
 	}
 
 
-func _is_jit(ch: Dictionary, train_s: float) -> bool:
+func _is_jit(ch: Dictionary, train_s: float, dir: float = 1.0) -> bool:
+	if dir < 0.0:
+		return float(ch["s1"]) >= train_s - JIT_AHEAD_M and float(ch["s0"]) <= train_s + 100.0
 	return float(ch["s0"]) <= train_s + JIT_AHEAD_M and float(ch["s1"]) >= train_s - 100.0
 
 
@@ -706,7 +708,9 @@ func _cache_note(path: String) -> void:
 
 # Advance the stream: apply finished fetches, hand cached tiles to the world,
 # and queue the next tiles outward from the train with a look-ahead scaled for
-# its speed. Never blocks the frame (file checks and world queueing only).
+# its speed. speed_mps is signed: negative means the train travels toward
+# lower s (reverse), so the look-ahead and the queue order follow the travel
+# direction. Never blocks the frame (file checks and world queueing only).
 func update(train_s: float, speed_mps: float) -> void:
 	if world == null or chunks.is_empty():
 		return
@@ -738,12 +742,18 @@ func update(train_s: float, speed_mps: float) -> void:
 			if str(states[i]) == "applying":
 				states[i] = "applied"
 	# 3. Cache lookup first, then network fetch, in route order from the train.
-	var look := clampf(4000.0 + maxf(0.0, speed_mps) * 45.0, 4000.0, 16000.0)
+	# The fetch window looks ahead in the direction of travel: a reversing
+	# train still asks for the route tiles it is heading toward (toward lower
+	# s) with the full look-ahead instead of only the short behind margin.
+	var dir := -1.0 if speed_mps < 0.0 else 1.0
+	var look := clampf(4000.0 + absf(speed_mps) * 45.0, 4000.0, 16000.0)
+	var lo_s := train_s - (look if dir < 0.0 else 900.0)
+	var hi_s := train_s + (900.0 if dir < 0.0 else look)
 	var order: Array = []
 	for ch in chunks:
 		var idx := int(ch["index"])
 		var st := str(states[idx])
-		if st == "fetching" and _is_jit(ch, train_s) and not _jit_logged.has(idx):
+		if st == "fetching" and _is_jit(ch, train_s, dir) and not _jit_logged.has(idx):
 			_jit_logged[idx] = true
 			print("[tiles] route tile %d [%.0f..%.0f m] is still downloading as the train arrives (s=%.0f m); loading it just in time" % [
 				idx, float(ch["s0"]), float(ch["s1"]), train_s])
@@ -751,22 +761,22 @@ func update(train_s: float, speed_mps: float) -> void:
 			continue
 		var s0 := float(ch["s0"])
 		var s1 := float(ch["s1"])
-		if s1 < train_s - 900.0 or s0 > train_s + look:
+		if s1 < lo_s or s0 > hi_s:
 			continue
 		order.append(ch)
 	order.sort_custom(func(a, b):
-		var ja := _is_jit(a, train_s)
-		var jb := _is_jit(b, train_s)
+		var ja := _is_jit(a, train_s, dir)
+		var jb := _is_jit(b, train_s, dir)
 		if ja != jb:
 			return ja
-		# Ahead of the train first, in forward order; behind after.
-		var aa := 0 if float(a["s1"]) >= train_s else 1
-		var ab := 0 if float(b["s1"]) >= train_s else 1
-		if aa != ab:
-			return aa < ab
-		if aa == 0:
-			return float(a["s0"]) < float(b["s0"])
-		return float(a["s0"]) > float(b["s0"])
+		# Ahead of the train in the travel direction first; behind after.
+		var a_ahead: bool = (float(a["s0"]) <= train_s) if dir < 0.0 else (float(a["s1"]) >= train_s)
+		var b_ahead: bool = (float(b["s0"]) <= train_s) if dir < 0.0 else (float(b["s1"]) >= train_s)
+		if a_ahead != b_ahead:
+			return a_ahead
+		if a_ahead:
+			return (float(a["s0"]) > float(b["s0"])) if dir < 0.0 else (float(a["s0"]) < float(b["s0"]))
+		return (float(a["s0"]) < float(b["s0"])) if dir < 0.0 else (float(a["s0"]) > float(b["s0"]))
 	)
 	var applying := 0
 	for i in range(states.size()):
@@ -775,7 +785,7 @@ func update(train_s: float, speed_mps: float) -> void:
 	for ch in order:
 		var idx := int(ch["index"])
 		var st := str(states[idx])
-		var jit := _is_jit(ch, train_s)
+		var jit := _is_jit(ch, train_s, dir)
 		if st == "retry" and now < float(retry_at[idx]) and not jit:
 			continue
 		if st != "pending" and st != "retry":
@@ -791,7 +801,8 @@ func update(train_s: float, speed_mps: float) -> void:
 			print("[tiles] cached route tile %s %s; fetching it again" % [path.get_file(), prob])
 			_bad_cache_logged[path] = true
 		var s0 := float(ch["s0"])
-		var ahead := s0 <= train_s + look and float(ch["s1"]) >= train_s - 900.0
+		var s1 := float(ch["s1"])
+		var ahead := s0 <= hi_s and s1 >= lo_s
 		if not ahead:
 			continue
 		if applying >= WORKERS + MAX_APPLY_INFLIGHT:
