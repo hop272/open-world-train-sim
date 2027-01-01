@@ -33,6 +33,8 @@ const PauseMenu = preload("res://ui/pause_menu.gd")
 const RouteTileStream = preload("res://core/route_tile_stream.gd")
 const StationStore = preload("res://station_plugins/station_store.gd")
 const StationWorld = preload("res://station_plugins/station_world.gd")
+const TileStore = preload("res://tiles/tile_store.gd")
+const TileWorld = preload("res://tiles/tile_world.gd")
 
 var core
 var session
@@ -65,6 +67,8 @@ var _tile_layer: CanvasLayer = null
 var _tile_done_logged := false
 var station_store = null
 var station_world = null
+var tile_store = null
+var tile_world = null
 var _station_layer: CanvasLayer = null
 var _station_note: Label = null
 var _station_note_t := 0.0
@@ -86,7 +90,16 @@ func _ready() -> void:
 	station_world = StationWorld.new()
 	station_world.name = "StationWorld"
 	add_child(station_world)
+	tile_store = TileStore.new()
+	tile_store.setup(store)
+	tile_world = TileWorld.new()
+	tile_world.name = "TileWorld"
+	add_child(tile_world)
 	_apply_fps_limit()
+	var tile_online_dir := OS.get_environment("OW_TILE_ONLINE_PROOF").strip_edges()
+	if tile_online_dir != "":
+		await load("res://core/tile_online_proof.gd").new().run(self, tile_online_dir)
+		return
 	var station_dir := OS.get_environment("OW_STATION_PROOF").strip_edges()
 	if station_dir != "":
 		await load("res://core/station_proof.gd").new().run(self, station_dir)
@@ -230,11 +243,15 @@ func _ensure_env() -> void:
 func _exit_tree() -> void:
 	if station_store != null:
 		station_store.shutdown()
+	if tile_store != null:
+		tile_store.shutdown()
 
 
 func _process(delta: float) -> void:
 	if station_store != null:
 		station_store.poll()
+	if tile_store != null:
+		tile_store.poll()
 	if _station_note != null and _station_note.visible:
 		_station_note_t -= delta
 		if _station_note_t <= 0.0:
@@ -666,6 +683,10 @@ func _stop_drive() -> void:
 	_stop_tile_stream()
 	if station_world != null:
 		station_world.detach()
+	if tile_world != null:
+		tile_world.detach()
+	if tile_store != null:
+		tile_store.stop_route()
 	if _station_note != null:
 		_station_note.visible = false
 	if _paused:
@@ -894,9 +915,13 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 	point["opts"]["map_source"] = map_source
 	point["opts"]["default_limit_kmh"] = float(point.get("limit_kmh", 160.0))
 	var replace_names: Array = station_store.replace_station_names() if station_store != null else []
+	if tile_store != null:
+		for sn in tile_store.station_replace_names():
+			if not replace_names.has(str(sn)):
+				replace_names.append(str(sn))
 	point["opts"]["station_replace"] = PackedStringArray(replace_names)
 	if replace_names.size() > 0:
-		print("[stations] enabled plugins replace the normal station building at: %s" % ", ".join(replace_names))
+		print("[stations] enabled plugins and tiles replace the normal station building at: %s" % ", ".join(replace_names))
 	# Lazy route data tiles: the start tile(s) are in the world config, the rest
 	# stream from the worker threads while driving.
 	var tp = point.get("_tile_plan", {})
@@ -1000,6 +1025,7 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 		if station_world != null:
 			station_world.setup(world, station_store)
 		_station_route_started(world)
+		_tile_route_started(world)
 		var st: Dictionary = world.stats()
 		print("[game] world built in %d ms (%s): route %.0f m, tracks %.0f m, crossings=%d stations=%d platforms=%d boards=%d frogs=%d buffers=%d" % [
 			build_ms, str(point.get("name", "")), float(st.get("routes_last_s", 0.0)) - float(st.get("routes_first_s", 0.0)),
@@ -1134,6 +1160,19 @@ func _station_route_started(w: Node3D) -> void:
 	if parts.size() == 0:
 		return
 	_show_station_note("Station plugins for this route: " + ", ".join(parts) + ".  Open Options > Stations (F2) to install or switch on.")
+
+
+func _tile_route_started(w: Node3D) -> void:
+	if w == null or tile_store == null or tile_world == null:
+		return
+	tile_world.setup(w, tile_store, station_store)
+	var names: Array = []
+	for st in w.lineside_info().get("stations", []):
+		if st is Dictionary:
+			var nm := str(st.get("name", ""))
+			if nm != "" and not names.has(nm):
+				names.append(nm)
+	tile_store.start_route(w, names)
 
 
 func _show_station_note(text: String) -> void:

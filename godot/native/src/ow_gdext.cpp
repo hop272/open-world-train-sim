@@ -1052,6 +1052,14 @@ public:
     double tile_len() const { return world_.tile_len(); }
     double tile_start() const { return world_.tile_start(); }
     int tile_of_s(double s) const { return world_.tile_of_s(s); }
+    double route_s_near(double x, double z, double max_dist) const { return world_.route_s_near(x, z, max_dist); }
+    void set_tile_override(int k, int mask) {
+        world_.set_tile_override(k, mask);
+        std::lock_guard<std::mutex> lk(mu_);
+        invalid_tiles_.insert(k);
+    }
+    void clear_tile_overrides() { world_.clear_tile_overrides(); }
+    int tile_override_mask(int k) const { return world_.tile_override_mask(k); }
 
     // Tell the world where the train is (world route s). flush=true loads only
     // the tiles around the train synchronously (start and teleports) and leaves
@@ -1391,6 +1399,10 @@ protected:
         ClassDB::bind_method(D_METHOD("tile_len"), &OWWorld::tile_len);
         ClassDB::bind_method(D_METHOD("tile_start"), &OWWorld::tile_start);
         ClassDB::bind_method(D_METHOD("tile_of_s", "s"), &OWWorld::tile_of_s);
+        ClassDB::bind_method(D_METHOD("route_s_near", "x", "z", "max_dist"), &OWWorld::route_s_near);
+        ClassDB::bind_method(D_METHOD("set_tile_override", "tile", "mask"), &OWWorld::set_tile_override);
+        ClassDB::bind_method(D_METHOD("clear_tile_overrides"), &OWWorld::clear_tile_overrides);
+        ClassDB::bind_method(D_METHOD("tile_override_mask", "tile"), &OWWorld::tile_override_mask);
         ClassDB::bind_method(D_METHOD("queue_osm_tile", "index", "path", "lat0", "lon0", "lat1", "lon1"), &OWWorld::queue_osm_tile);
         ClassDB::bind_method(D_METHOD("osm_tiles_applied"), &OWWorld::osm_tiles_applied);
         ClassDB::bind_method(D_METHOD("osm_tiles_pending"), &OWWorld::osm_tiles_pending);

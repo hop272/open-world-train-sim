@@ -36,6 +36,8 @@ export OW_STATION_FIXTURES="$TMP/test/fixtures"
 export OW_STATION_PROOF="$OUT"
 export OW_NWR_ZIP="$NWR_ZIP"
 export OW_WEATHER_OFFLINE=1
+# This proof isolates station plugins; editable content tiles are proved by tile_online_proof.sh.
+export OW_TILES_OFF=1
 ROOT="$(cd "$HERE/../.." && pwd)"
 LOG="$OUT/station_proof.log"
 set +e
