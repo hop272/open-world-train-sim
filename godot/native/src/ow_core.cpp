@@ -4447,6 +4447,13 @@ static void build_junctions(World &W, World::Impl &I, const WorldConfig &cfg) {
             continue;
         }
 
+        // NWR link curves are the real turnout geometry from the track model.
+        // Their loose ends at a switch must not get a second, invented Hermite
+        // curve laid alongside or over the real rails: one rail pair per line.
+        const bool src_nwr = src.raw_edge >= 0 && src.raw_edge < (int)I.raw.size() &&
+                             I.raw[src.raw_edge].way_id <= -2000000LL;
+        if (src_nwr) continue;
+
         // near end beside another drivable track: join it with a turnout
         const Track &tg = I.tracks[bt];
         V2 P = I.track_point(tg, tg.arc[bseg]) + (tg.pts[bseg + 1] - tg.pts[bseg]) * bu;

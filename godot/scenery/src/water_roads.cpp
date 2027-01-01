@@ -4,6 +4,7 @@
 
 #include <cctype>
 #include <cmath>
+#include <functional>
 #include <initializer_list>
 #include <string>
 
@@ -115,6 +116,21 @@ void build_water_roads(Ctx& c) {
 
   // ================================================================ water areas
   const Col water_c{0.10f, 0.17f, 0.22f};
+  // Distance from a point to a closed ring (metres).
+  auto ring_dist = [](V2 p, const std::vector<V2>& ring) {
+    double best = 1e30;
+    const size_t n = ring.size();
+    for (size_t i = 0; i < n; ++i) best = std::min(best, point_seg_dist2(p, ring[i], ring[(i + 1) % n]));
+    return std::sqrt(best);
+  };
+  // Inside the water body: inside the outer ring (or on its edge) and not
+  // strictly inside a hole.
+  auto in_water_body = [&](V2 p, const std::vector<V2>& outer, const std::vector<std::vector<V2>>& holes) {
+    if (!point_in_poly(p, outer) && ring_dist(p, outer) > 0.05) return false;
+    for (const auto& h : holes)
+      if (point_in_poly(p, h) && ring_dist(p, h) > 0.05) return false;
+    return true;
+  };
   for (const AreaFeature& a : c.data->areas) {
     if (a.kind != "water") continue;
     std::vector<V2> outer;
@@ -130,9 +146,10 @@ void build_water_roads(Ctx& c) {
     double R = 0.5 * len(hi - lo);
     double s_c = 0, off_c = 0;
     if (!c.reach(cen, R, &s_c, &off_c)) continue;
-    // Streamed tiles: the water area belongs to the tile that owns its centre and
-    // is built whole there (the per-triangle corridor filter below still applies).
-    if (c.tile_partition && (std::fabs(off_c) > c.t_max || !c.owned(s_c))) continue;
+    // Streamed tiles: a water body is split between tiles by its triangles, not
+    // by its centre. A long river that spans several tiles (or whose centre lies
+    // outside the corridor) is built in every tile that it reaches, and each
+    // triangle is emitted by the tile that owns its own s.
     std::vector<std::vector<V2>> holes;
     for (const auto& h : a.holes) {
       std::vector<V2> hv;
@@ -142,7 +159,15 @@ void build_water_roads(Ctx& c) {
       }
       if (hv.size() >= 3) holes.push_back(std::move(hv));
     }
-    // Still water level: lowest tenth of filtered DEM samples inside the
+    // Mapped water level (metres above sea level) when the data gives one:
+    // water_level=* on an area, or ele=* (surveyed elevation).
+    double mapped_level = NAN;
+    for (const char* key : {"water_level", "ele"}) {
+      if (!a.tags.has(key)) continue;
+      double v = a.tags.number(key, NAN);
+      if (std::isfinite(v) && v > -500.0 && v < 9000.0) { mapped_level = v; break; }
+    }
+    // Still water nominal level: lowest tenth of filtered DEM samples inside the
     // outline, 0.17 m below (the same rule the C++ ground carve uses). The
     // fallback is the old bank rule for a missing natural callback.
     double level = 1e30;
@@ -182,41 +207,71 @@ void build_water_roads(Ctx& c) {
       }
     }
     if (level > 1e20) level = c.ground(cen) - 0.30;
-    // Clamp the water level at each vertex: never above the bank ground.
+    // Does the built ground have a carved bed under this outline? Sample the
+    // built ground against the nominal level inside it. With a carved bed the
+    // water sits flat at the mapped (or nominal) level and stops where the bank
+    // rises above it. Without one (NWR-only ground) a flat sheet would float or
+    // flood, so the surface follows the ground it fills instead.
+    bool carved = false;
+    if (c.opt->natural_at && level < 1e20) {
+      const int N = 12;
+      int below = 0, total = 0;
+      for (int iy = 0; iy <= N; ++iy)
+        for (int ix = 0; ix <= N; ++ix) {
+          V2 q{lo.x + (hi.x - lo.x) * ix / N, lo.y + (hi.y - lo.y) * iy / N};
+          if (!in_water_body(q, outer, holes)) continue;
+          ++total;
+          if (c.ground(q) < level - 0.35) ++below;
+        }
+      carved = total > 0 && below * 2 >= total;
+    }
+    const bool mapped = std::isfinite(mapped_level);
+    const bool fixed_level = mapped || carved;
+    if (mapped) level = mapped_level;
     std::vector<V2> flat;
     std::vector<Tri> tris = triangulate(outer, holes, &flat);
     if (tris.empty()) continue;
-    // The bed is carved below the level inside the outline, so the water
-    // surface is the flat level itself. Near a track at grade the triangle is
-    // left out below instead of pulling the surface under the carved bed.
-    auto wy = [&](V2 p) {
-      (void)p;
-      return level;
+    // Surface height: the flat mapped/carved level, or the ground it fills plus
+    // a small stand-off so the sheet shows and never floats.
+    auto surf_y = [&](V2 p) {
+      if (fixed_level) return level;
+      return c.ground(p) + 0.06;
     };
+    // Emit one triangle tree: bisect until the edges are short, keep only parts
+    // that are inside the outline and clear of the track, so the water follows
+    // the ground and never extends past the water body's own outline.
+    const double max_edge = 9.0;
     bool water_any = false;
-    for (const Tri& t : tris) {
-      const V2& a0 = flat[t.a];
-      const V2& b0 = flat[t.b];
-      const V2& c0 = flat[t.c];
-      // Keep water inside the loaded ground window (per triangle).
-      V2 m = (a0 + b0 + c0) / 3.0;
-      double ms = 0, moff = 0;
-      if (!c.reach(m, 0.0, &ms, &moff)) continue;
-      if (std::fabs(moff) > c.t_max - 2.0) continue;
-      if (c.track_dist(m) < clearance + 0.5 && !bridge_over(ms, moff)) continue;
-      // A self-touching riverbank outline can make an ear triangle centre
-      // fall outside the outline; skip it so water never shows under land.
-      if (!point_in_poly(m, outer)) continue;
-      bool in_hole = false;
-      for (const auto& h : holes) if (point_in_poly(m, h)) { in_hole = true; break; }
-      if (in_hole) continue;
-      // Hide only water that the finished ground already covers (a lake edge
-      // under a bridge or bank). Visible water sits in its carved bed.
-      if (c.ground(m) > level - 0.06) continue;
-      if (in_tunnel_bore(ms, moff)) continue;  // no water inside the tunnel bore
-      tri_y(wm, W(a0, wy(a0)), W(b0, wy(b0)), W(c0, wy(c0)), water_c);
-      water_any = true;
-    }
+    std::function<void(V2, V2, V2, int)> emit = [&](V2 A, V2 B, V2 C, int depth) {
+      V2 m = (A + B + C) / 3.0;
+      V2 ab = (A + B) * 0.5, bc = (B + C) * 0.5, ca = (C + A) * 0.5;
+      bool ok = in_water_body(m, outer, holes) && in_water_body(ab, outer, holes) &&
+                in_water_body(bc, outer, holes) && in_water_body(ca, outer, holes);
+      double eab = len(B - A), ebc = len(C - B), eca = len(A - C);
+      double emax = std::max(eab, std::max(ebc, eca));
+      if (!ok) {
+        if (emax < 1.0 || depth > 12) return;  // a leaked sliver: drop it
+      } else if (emax <= max_edge) {
+        // Keep water inside the loaded ground window and off the track, except
+        // on a bridge. A fixed level is cut off where the bank rises above it.
+        double ms = 0, moff = 0;
+        if (!c.reach(m, 0.0, &ms, &moff)) return;
+        if (std::fabs(moff) > c.t_max - 2.0) return;
+        if (c.tile_partition && !c.owned(ms)) return;
+        if (c.track_dist(m) < clearance + 0.5 && !bridge_over(ms, moff)) return;
+        if (in_tunnel_bore(ms, moff)) return;
+        if (fixed_level && c.ground(m) > level + (mapped ? 0.30 : -0.06)) return;
+        tri_y(wm, W(A, surf_y(A)), W(B, surf_y(B)), W(C, surf_y(C)), water_c);
+        water_any = true;
+        return;
+      }
+      if (depth > 14) return;
+      // Longest-edge bisection: keeps a legal triangulation and short edges.
+      if (eab >= ebc && eab >= eca) { emit(A, ab, C, depth + 1); emit(ab, B, C, depth + 1); }
+      else if (ebc >= eca) { emit(A, B, bc, depth + 1); emit(A, bc, C, depth + 1); }
+      else { emit(A, B, ca, depth + 1); emit(ca, B, C, depth + 1); }
+    };
+    for (const Tri& t : tris) emit(flat[t.a], flat[t.b], flat[t.c], 0);
     if (water_any) {
       cnt.water_areas_osm++;
       cnt.water_areas_placed++;
@@ -298,18 +353,17 @@ void build_water_roads(Ctx& c) {
       (void)ya; (void)yb;
       auto surf = [&](V2 p) {
         double gy = c.ground(p);
-        return c.opt->natural_at ? c.natural(p) - 0.05 : gy + 0.06;
+        // Carved channel: sit on the valley floor just under the banks. Ground
+        // without a carved bed: follow the ground it fills, a little above it.
+        if (c.opt->natural_at && gy < c.natural(p) - 0.25) return c.natural(p) - 0.05;
+        return gy + 0.06;
       };
       Vec3 aL = W(a.p + n * hw, surf(a.p + n * hw)), aR = W(a.p - n * hw, surf(a.p - n * hw));
       Vec3 bL = W(b.p + n * hw, surf(b.p + n * hw)), bR = W(b.p - n * hw, surf(b.p - n * hw));
-      // Emit each ribbon triangle only when the finished ground is below it;
-      // water that the ground sheet covers is not drawn.
       auto emit_tri = [&](Vec3 A, Vec3 B, Vec3 C) {
         V2 cm{(A.x + B.x + C.x) / 3.0, -(A.z + B.z + C.z) / 3.0};
-        double yavg = (A.y + B.y + C.y) / 3.0;
         double cs = 0, coff = 0;
         if (c.reach(cm, 0.0, &cs, &coff) && in_tunnel_bore(cs, coff)) return;
-        if (c.ground(cm) > yavg - 0.06) return;
         tri_y(wm, A, B, C, wc);
       };
       emit_tri(aR, aL, bL);

@@ -124,6 +124,10 @@ func _ready() -> void:
 	if run_side_dir != "":
 		await load("res://core/running_side_proof.gd").new().run(self, run_side_dir)
 		return
+	var place_dir := OS.get_environment("OW_PLACE_PROOF").strip_edges()
+	if place_dir != "":
+		await load("res://core/placement_proof.gd").new().run(self, place_dir)
+		return
 	var drive_dir := OS.get_environment("OW_DRIVE_PROOF").strip_edges()
 	if drive_dir != "":
 		await load("res://core/nwr_drive_proof.gd").new().run(self, drive_dir)
