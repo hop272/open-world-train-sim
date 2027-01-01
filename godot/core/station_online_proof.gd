@@ -1,10 +1,17 @@
 extends RefCounted
 # Station plugin online proof (OW_STATION_ONLINE_PROOF=<dir>): real download.
 # Uses the game's default station index URL (GitHub owts-stations), fetches the
-# index, preview and the stirling-test release zip over the network, installs
-# and switches on through the Stations tab clicks, builds the real
-# Stirling - Dunblane route (NWR only) and checks the model is drawn at Stirling
-# platform 7, then switches off, rebuilds and checks the normal station is back.
+# index, previews and the release zips over the network:
+#  1. stirling-test (v1.0.0): checks index fields and that the Install button
+#     still downloads the zip from the GitHub release and installs it, then
+#     removes it again.
+#  2. stirling (v1.0.0): installs the detailed Stirling station model through
+#     the Stations tab clicks, builds the real Stirling - Dunblane route (NWR
+#     only, plugin on) and checks the model is drawn at Stirling platform 7,
+#     the normal OSM station building is skipped and the name board stays.
+#     Saves frames of the overhead, platform 2, entrance front, frontage,
+#     island and footbridge views. Then switches the plugin off, rebuilds and
+#     checks the normal station is back.
 # Saves frames under OW_STATION_ONLINE_PROOF and prints [STATION_PROOF] lines.
 
 const StationPlugin = preload("res://station_plugins/station_plugin.gd")
@@ -13,11 +20,18 @@ const StationStore = preload("res://station_plugins/station_store.gd")
 const P_START := {"picked_lat": 56.11965, "picked_lon": -3.9343, "snapped_lat": 56.11965, "snapped_lon": -3.9343, "name": "Stirling", "snap_m": NAN}
 const P_END := {"picked_lat": 56.18584, "picked_lon": -3.96571, "snapped_lat": 56.18584, "snapped_lon": -3.96571, "name": "Dunblane", "snap_m": NAN}
 const TEST_STATION := "Stirling"
-const PLUGIN_ID := "stirling-test"
+const PLUGIN_ID := "stirling"
+const TEST_PLUGIN_ID := "stirling-test"
 const EXPECTED_INDEX_URL := "https://raw.githubusercontent.com/hop272/owts-stations/main/index.json"
-const EXPECTED_ZIP_URL := "https://github.com/hop272/owts-stations/releases/download/v1.0.0/stirling-test-1.0.0.zip"
-const EXPECTED_SHA256 := "cf15b7d79edc169abce7505797184fed97c7833b25ccc135bad73f966f70e4cc"
-const EXPECTED_SIZE := 8532
+const EXPECTED_ZIP_URL := "https://github.com/hop272/owts-stations/releases/download/v1.1.0/stirling-1.0.0.zip"
+const EXPECTED_SHA256 := "d91111ac5408a3be6e672892ae3b22494e2c78dae81de5ea7dde13688d6c6800"
+const EXPECTED_SIZE := 2611255
+const EXPECTED_GLB_SIZE := 4178700
+const EXPECTED_TRIS := 49956
+const EXPECTED_PREVIEW_URL := "https://raw.githubusercontent.com/hop272/owts-stations/main/stations/stirling/preview.png"
+const TEST_ZIP_URL := "https://github.com/hop272/owts-stations/releases/download/v1.0.0/stirling-test-1.0.0.zip"
+const TEST_SHA256 := "cf15b7d79edc169abce7505797184fed97c7833b25ccc135bad73f966f70e4cc"
+const TEST_SIZE := 8532
 
 var failed := false
 var dir := ""
@@ -208,6 +222,13 @@ func _hide_train(host, session) -> void:
 		session.minimap.visible = false
 
 
+func _card_scroll_to(tab, id: String) -> int:
+	var ix: int = int(tab.card_index_of(id))
+	if ix >= 0:
+		tab.scroll_to_card(ix)
+	return ix
+
+
 func run(host, out_dir: String) -> void:
 	dir = out_dir
 	DirAccess.make_dir_recursive_absolute(dir)
@@ -247,35 +268,77 @@ func run(host, out_dir: String) -> void:
 	await _wait_refresh(host, sstore, 60.0)
 	_check(not sstore.refreshing, "index refresh from GitHub finished")
 	var entry: Dictionary = sstore.catalog_entry(PLUGIN_ID)
-	_check(not entry.is_empty(), "GitHub index read: stirling-test listed", str(sstore.index_notes))
-	if entry.is_empty():
+	_check(not entry.is_empty(), "GitHub index read: stirling listed", str(sstore.index_notes))
+	var test_entry: Dictionary = sstore.catalog_entry(TEST_PLUGIN_ID)
+	_check(not test_entry.is_empty(), "GitHub index read: stirling-test still listed", str(sstore.index_notes))
+	if entry.is_empty() or test_entry.is_empty():
 		host.get_tree().quit(1)
 		return
-	_check(str(entry.get("zip", "")) == EXPECTED_ZIP_URL, "index zip field is the GitHub release asset URL", str(entry.get("zip", "")))
-	_check(str(entry.get("sha256", "")) == EXPECTED_SHA256, "index sha256 matches the release asset", str(entry.get("sha256", "")))
-	_check(int(entry.get("size", 0)) == EXPECTED_SIZE, "index size matches the release asset", str(entry.get("size", 0)))
+	# stirling-test (v1.0.0) index fields
+	_check(str(test_entry.get("zip", "")) == TEST_ZIP_URL, "stirling-test index zip field is the GitHub release asset URL", str(test_entry.get("zip", "")))
+	_check(str(test_entry.get("sha256", "")) == TEST_SHA256, "stirling-test index sha256 matches the release asset", str(test_entry.get("sha256", "")))
+	_check(int(test_entry.get("size", 0)) == TEST_SIZE, "stirling-test index size matches the release asset", str(test_entry.get("size", 0)))
+	# stirling (v1.0.0) index fields
+	_check(str(entry.get("zip", "")) == EXPECTED_ZIP_URL, "stirling index zip field is the GitHub release asset URL", str(entry.get("zip", "")))
+	_check(str(entry.get("sha256", "")) == EXPECTED_SHA256, "stirling index sha256 matches the release asset", str(entry.get("sha256", "")))
+	_check(int(entry.get("size", 0)) == EXPECTED_SIZE, "stirling index size matches the release asset", str(entry.get("size", 0)))
+	_check(str(entry.get("preview", "")) == EXPECTED_PREVIEW_URL, "stirling index preview URL is on GitHub", str(entry.get("preview", "")))
+	_check(str(entry.get("version", "")) == "1.0.0" and str(entry.get("licence", "")) == "CC-BY-4.0", "stirling index shows version 1.0.0 and CC-BY-4.0", "%s / %s" % [str(entry.get("version", "")), str(entry.get("licence", ""))])
 	_check(FileAccess.file_exists(sstore._index_cache_path(EXPECTED_INDEX_URL)), "GitHub index reply cached in the user folder", sstore._index_cache_path(EXPECTED_INDEX_URL))
-	var card_ready: bool = await _wait_until(host, func() -> bool: return tab.card_index_of(PLUGIN_ID) >= 0, 15.0)
-	_check(card_ready, "Stirling card shown in the Stations tab")
-	var idx_d: int = int(tab.card_index_of(PLUGIN_ID))
-	var card: Dictionary = tab.current_cards()[idx_d] if idx_d >= 0 else {}
-	if idx_d >= 0:
-		_check(bool(card.get("compatible", false)), "card shows the game version check passed", str(card.get("game_version", "")))
-		_check(str(card.get("author", "")) == "Open World Train Sim test" and str(card.get("version", "")) == "1.0.0", "card shows name, author and version", "%s / %s" % [str(card.get("author", "")), str(card.get("version", ""))])
-		_check(str(card.get("preview_url", "")) == "https://raw.githubusercontent.com/hop272/owts-stations/main/stations/stirling-test/preview.png", "card preview URL is on GitHub", str(card.get("preview_url", "")))
-		var pv_ok: bool = await _wait_until(host, func() -> bool: return sstore.preview_texture(card) != null, 30.0)
-		_check(pv_ok, "preview picture downloaded from GitHub for the card")
+	var card_ready: bool = await _wait_until(host, func() -> bool: return tab.card_index_of(TEST_PLUGIN_ID) >= 0 and tab.card_index_of(PLUGIN_ID) >= 0, 15.0)
+	_check(card_ready, "Stirling and Stirling Test cards shown in the Stations tab")
+	var idx_t: int = _card_scroll_to(tab, TEST_PLUGIN_ID)
+	await host._frames(2)
+	var card_t: Dictionary = tab.current_cards()[idx_t] if idx_t >= 0 else {}
+	if idx_t >= 0:
+		_check(bool(card_t.get("compatible", false)), "stirling-test card shows the game version check passed", str(card_t.get("game_version", "")))
+		_check(str(card_t.get("author", "")) == "Open World Train Sim test" and str(card_t.get("version", "")) == "1.0.0", "stirling-test card shows name, author and version", "%s / %s" % [str(card_t.get("author", "")), str(card_t.get("version", ""))])
+		var pv_ok_t: bool = await _wait_until(host, func() -> bool: return sstore.preview_texture(card_t) != null, 30.0)
+		_check(pv_ok_t, "stirling-test preview picture downloaded from GitHub for the card")
+
+	# ---- stirling-test still installs from the GitHub release; then remove it ----
+	if idx_t >= 0:
+		var b_inst_t: Rect2 = tab.button_rect_for(idx_t, "install")
+		_check(b_inst_t.size.x > 0.0, "Install button shown for Stirling Test")
+		tab.handle_click(b_inst_t.get_center())
+		var got_t: bool = await _wait_until(host, func() -> bool: return sstore.local_plugins.has(TEST_PLUGIN_ID), 120.0)
+		_check(got_t, "stirling-test Install button downloaded the zip from GitHub and installed the plugin", "%.1fs %s" % [(Time.get_ticks_msec() - 0) / 1000.0, str(sstore.status_message)])
+		if got_t:
+			var pl_t: Dictionary = sstore.local_plugins.get(TEST_PLUGIN_ID, {})
+			var model_t: String = sstore.plugins_dir.path_join(TEST_PLUGIN_ID).path_join("station.glb")
+			_check(str(pl_t.get("version", "")) == "1.0.0", "stirling-test installed manifest has version 1.0.0", str(pl_t.get("version", "")))
+			_check(FileAccess.file_exists(model_t) and FileAccess.get_file_as_bytes(model_t).size() == 36304, "stirling-test installed model file has the release size (36304 bytes)", str(FileAccess.get_file_as_bytes(model_t).size()) if FileAccess.file_exists(model_t) else "missing")
+			var rm_ready: bool = await _wait_until(host, func() -> bool:
+				var ix: int = tab.card_index_of(TEST_PLUGIN_ID)
+				return ix >= 0 and tab.button_rect_for(ix, "remove").size.x > 0.0, 10.0)
+			if rm_ready:
+				var ix2: int = tab.card_index_of(TEST_PLUGIN_ID)
+				tab.handle_click(tab.button_rect_for(ix2, "remove").get_center())
+				var gone_t: bool = await _wait_until(host, func() -> bool: return not sstore.local_plugins.has(TEST_PLUGIN_ID), 20.0)
+				_check(gone_t, "stirling-test Remove button deleted the installed plugin files")
+			else:
+				_check(false, "Remove button shown for stirling-test")
 	await host._frames(3)
 	await _shot(host, "01_online_index.png")
 
-	# ---- Install with the Install button: zip downloaded from the GitHub release ----
-	var i_d: int = int(tab.card_index_of(PLUGIN_ID))
-	tab.scroll_to_card(i_d)
+	# ---- stirling card and preview ----
+	var i_d: int = _card_scroll_to(tab, PLUGIN_ID)
+	await host._frames(3)
+	var card: Dictionary = tab.current_cards()[i_d] if i_d >= 0 else {}
+	if i_d >= 0:
+		_check(bool(card.get("compatible", false)), "stirling card shows the game version check passed", str(card.get("game_version", "")))
+		_check(str(card.get("author", "")) == "Struan Mountford" and str(card.get("version", "")) == "1.0.0", "stirling card shows name, author and version", "%s / %s" % [str(card.get("author", "")), str(card.get("version", ""))])
+		_check(str(card.get("preview_url", "")) == EXPECTED_PREVIEW_URL, "stirling card preview URL is on GitHub", str(card.get("preview_url", "")))
+		var pv_ok: bool = await _wait_until(host, func() -> bool: return sstore.preview_texture(card) != null, 30.0)
+		_check(pv_ok, "stirling preview picture downloaded from GitHub for the card")
+
+	# ---- Install stirling with the Install button: zip downloaded from the GitHub release ----
+	i_d = _card_scroll_to(tab, PLUGIN_ID)
 	await host._frames(3)
 	var b_inst: Rect2 = tab.button_rect_for(i_d, "install")
-	_check(b_inst.size.x > 0.0, "Install button shown for the Stirling test plugin")
-	tab.handle_click(b_inst.get_center())
+	_check(b_inst.size.x > 0.0, "Install button shown for the Stirling station plugin")
 	var t_inst := Time.get_ticks_msec()
+	tab.handle_click(b_inst.get_center())
 	var got: bool = await _wait_until(host, func() -> bool: return sstore.local_plugins.has(PLUGIN_ID), 120.0)
 	_check(got, "Install button downloaded the zip from GitHub and installed the plugin", "%.1fs %s" % [(Time.get_ticks_msec() - t_inst) / 1000.0, str(sstore.status_message)])
 	if not got:
@@ -286,7 +349,7 @@ func run(host, out_dir: String) -> void:
 	_check(str(plugin.get("id", "")) == PLUGIN_ID and str(plugin.get("version", "")) == "1.0.0", "installed manifest has the release id and version", "%s %s" % [str(plugin.get("id", "")), str(plugin.get("version", ""))])
 	var inst_dir: String = sstore.plugins_dir.path_join(PLUGIN_ID)
 	var model_path := inst_dir.path_join("station.glb")
-	_check(FileAccess.file_exists(model_path) and FileAccess.get_file_as_bytes(model_path).size() == 36304, "installed model file has the release size (36304 bytes)", str(FileAccess.get_file_as_bytes(model_path).size()) if FileAccess.file_exists(model_path) else "missing")
+	_check(FileAccess.file_exists(model_path) and FileAccess.get_file_as_bytes(model_path).size() == EXPECTED_GLB_SIZE, "installed model file has the release size (%d bytes)" % EXPECTED_GLB_SIZE, str(FileAccess.get_file_as_bytes(model_path).size()) if FileAccess.file_exists(model_path) else "missing")
 	var inst_ready: bool = await _wait_until(host, func() -> bool:
 		var ix: int = int(tab.card_index_of(PLUGIN_ID))
 		if ix < 0:
@@ -312,7 +375,6 @@ func run(host, out_dir: String) -> void:
 	await _close_options_by_click(host, menu)
 	_check(not menu._options_open and not tab.visible, "Back closes Options and returns to the map")
 	await host._frames(3)
-
 	# ---- build the real Stirling - Dunblane route with the plugin ON ----
 	var r1: Dictionary = menu.nwr_import_zip(zip)
 	print("[STATION_PROOF] import: ok=%s links=%d nodes=%d" % [str(r1.get("ok", false)), int(r1.get("links", 0)), int(r1.get("nodes", 0))])
@@ -357,14 +419,14 @@ func run(host, out_dir: String) -> void:
 		return
 	_check(StationPlugin.normalize_station_name(str(node.get_meta("station_name", ""))) == "stirling", "plugin model is placed by station name at Stirling", str(node.get_meta("station_name", "")))
 	var tris := int(node.get_meta("model_triangles", 0))
-	_check(tris == 534, "plugin GLB model loaded with triangles", "triangles=%d" % tris)
+	_check(tris == EXPECTED_TRIS, "plugin GLB model loaded with triangles", "triangles=%d" % tris)
 	_check(node.transform.origin.distance_to(tr.origin) < 0.05, "model drawn at the placement position", "node=%s expected=%s" % [str(node.transform.origin), str(tr.origin)])
 	_check(node.transform.basis.z.dot(tangent) > 0.99, "model rotation follows the track direction", "dot=%.4f" % node.transform.basis.z.dot(tangent))
 	var pl_index := int(tr_res["platform_index"])
 	var p: Dictionary = station.get("platform_list", [])[pl_index]
 	var plat_count: int = (station.get("platform_list", []) as Array).size()
 	_check(pl_index == 7 and plat_count == 9, "placement chose platform 7 of 9 at Stirling (longest)", "platform=%d of %d" % [pl_index, plat_count])
-	print("[STATION_PROOF] placement: station='%s' platform=%d of %d anchor=(%.2f, %.2f, %.2f) tangent=(%.2f, %.2f, %.2f) lateral=(%.2f, %.2f, %.2f) edge=%.2f width=%.2f offset=%.2f -> pos=(%.2f, %.2f, %.2f)" % [
+	print("[STATION_PROOF] placement: station='%s' platform=%d of %d anchor=(%.2f, %.2f, %.2f) tangent=(%.3f, %.3f, %.3f) lateral=(%.3f, %.3f, %.3f) edge=%.2f width=%.2f offset=%.2f -> pos=(%.2f, %.2f, %.2f)" % [
 		str(station.get("name", "")), pl_index, plat_count, anchor.x, anchor.y, anchor.z,
 		tangent.x, tangent.y, tangent.z, lateral.x, lateral.y, lateral.z,
 		float(p.get("edge", 0.0)), float(p.get("width", 0.0)), float(plugin.get("placement", {}).get("offset_m", 0.0)),
@@ -388,9 +450,18 @@ func run(host, out_dir: String) -> void:
 	var marks_on := _near_marks(si.get("building_marks", []), station_pos, 160.0)
 	_check(int(si.get("building_tris", 0)) > 0, "scenery buildings are drawn while the plugin is on", "building_tris=%d" % int(si.get("building_tris", 0)))
 	print("[STATION_PROOF] ON: buildings_skipped_station=%d near_building_marks=%d station_boards=%d building_tris=%d" % [skipped_on, marks_on, int(world.stats().get("station_boards", 0)), int(si.get("building_tris", 0))])
-	var centre: Vector3 = node.position
-	await _view(host, "04_online_plugin_overhead.png", centre + Vector3.UP * 24.0 - lateral * 30.0 + tangent * 14.0, centre + Vector3.UP * 2.2, 50.0)
-	await _view(host, "05_online_plugin_platform.png", centre + Vector3.UP * 3.4 - lateral * 21.0 - tangent * 8.0, centre + Vector3.UP * 2.3, 55.0)
+
+	# ---- frames: overhead, platform 2, entrance front, frontage, island, bridge ----
+	var X := lateral
+	var Z := tangent
+	var U := Vector3.UP
+	var O: Vector3 = node.position
+	await _view(host, "04_online_plugin_overhead.png", O + U * 40.0 + X * 24.0 - Z * 88.0, O + U * 2.0 + X * 2.0 - Z * 28.0, 62.0)
+	await _view(host, "05_online_plugin_platform.png", O + U * 2.2 - X * 4.2 - Z * 48.0, O + U * 3.2 + X * 6.0 - Z * 8.0, 68.0)
+	await _view(host, "06_online_plugin_entrance.png", O + U * 3.4 + X * 52.0 - Z * 30.0, O + U * 5.0 + X * 33.0 - Z * 22.0, 62.0)
+	await _view(host, "07_online_plugin_frontage.png", O + U * 4.2 + X * 47.0 - Z * 66.0, O + U * 4.6 + X * 34.0 - Z * 31.0, 60.0)
+	await _view(host, "08_online_plugin_island.png", O + U * 2.2 - X * 14.0 - Z * 36.0, O + U * 3.0 - X * 19.0 - Z * 8.0, 68.0)
+	await _view(host, "09_online_plugin_bridge.png", O + U * 2.4 - X * 3.6 - Z * 38.0, O + U * 5.2 - X * 12.0 - Z * 19.0, 64.0)
 
 	# ---- switch the plugin off through the Stations tab, then rebuild the route ----
 	host._stop_drive()
@@ -398,8 +469,7 @@ func run(host, out_dir: String) -> void:
 	await _open_stations_tab(host, menu, m, false)
 	await _wait_refresh(host, sstore, 60.0)
 	tab = menu._station_tab
-	var i_off: int = int(tab.card_index_of(PLUGIN_ID))
-	tab.scroll_to_card(maxi(0, i_off))
+	var i_off: int = _card_scroll_to(tab, PLUGIN_ID)
 	await host._frames(3)
 	var b_off: Rect2 = tab.button_rect_for(i_off, "toggle")
 	_check(b_off.size.x > 0.0, "Switch off button shown for the enabled plugin")
@@ -407,7 +477,8 @@ func run(host, out_dir: String) -> void:
 	await host._frames(4)
 	_check(not sstore.is_enabled(PLUGIN_ID), "Switch off button disabled the plugin", str(sstore.status_message))
 	_check(sstore.replace_station_names().is_empty(), "no station replacement is passed to the world when switched off")
-	await _shot(host, "06_online_switched_off.png")
+	_check(not sstore.catalog_entry(TEST_PLUGIN_ID).is_empty(), "stirling-test stays in the catalog after installing stirling")
+	await _shot(host, "10_online_switched_off.png")
 	await _close_options_by_click(host, menu)
 	await host._frames(3)
 
@@ -463,8 +534,8 @@ func run(host, out_dir: String) -> void:
 	_check(not sstore.local_plugins.is_empty(), "plugin files stay installed while switched off", "installed=%d" % sstore.local_plugins.size())
 	print("[STATION_PROOF] OFF: buildings_skipped_station=%d near_building_marks=%d station_boards=%d building_tris=%d" % [skipped_off, marks_off, int(world.stats().get("station_boards", 0)), int(si2.get("building_tris", 0))])
 	var centre2: Vector3 = tr.origin
-	await _view(host, "07_online_normal_overhead.png", centre2 + Vector3.UP * 24.0 - lateral * 30.0 + tangent * 14.0, centre2 + Vector3.UP * 2.2, 50.0)
-	await _view(host, "08_online_normal_platform.png", centre2 + Vector3.UP * 3.4 - lateral * 21.0 - tangent * 8.0, centre2 + Vector3.UP * 2.3, 55.0)
+	await _view(host, "11_online_normal_overhead.png", centre2 + U * 24.0 - lateral * 30.0 + tangent * 14.0, centre2 + U * 2.2, 50.0)
+	await _view(host, "12_online_normal_platform.png", centre2 + U * 3.4 - lateral * 21.0 - tangent * 8.0, centre2 + U * 2.3, 55.0)
 
 	host._stop_drive()
 	if host._menu_layer != null:
