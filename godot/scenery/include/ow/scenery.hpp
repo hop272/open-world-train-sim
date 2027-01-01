@@ -157,7 +157,9 @@ struct SceneryOptions {
 // Counts per source dataset (OSM tags seen in reach) and items placed.
 struct SceneryCounts {
   int buildings_osm = 0, buildings_placed = 0, buildings_flat = 0, buildings_pitched = 0;
+  int buildings_lod_full = 0, buildings_lod_mid = 0, buildings_lod_far = 0, buildings_street_facing = 0;
   int buildings_skipped_track = 0, buildings_skipped_road = 0, buildings_skipped_bounds = 0;
+  int buildings_skipped_platform = 0, buildings_skipped_water = 0, buildings_skipped_broken = 0;
   int signals_osm = 0, signals_placed = 0, signals_skipped = 0;
   int masts_osm = 0, masts_placed = 0, masts_synthetic = 0, mast_wire_spans = 0;
   // Overhead line equipment over every electrified way in the loaded corridor.
