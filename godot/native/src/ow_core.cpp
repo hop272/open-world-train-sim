@@ -134,6 +134,7 @@ struct BuildPad {
     double x0 = 0, z0 = 0, x1 = 0, z1 = 0;
     double y = 0;
     int group = -1;  // pads of one OSM multipolygon building share a level
+    bool graded = false; // pad level already chosen (lazy streaming keeps old pads)
 };
 struct RoadSeg {
     V2 a, b;
@@ -990,18 +991,21 @@ static void grade_building_pads(World::Impl &I, const WorldConfig &cfg) {
     for (size_t pi = 0; pi < I.pads.size(); ++pi) {
         BuildPad &pad = I.pads[pi];
         if (pad.outer.size() < 3) continue;
-        double lo = 1e30, hi = -1e30;
-        auto sample = [&](V2 p) {
-            double g = pre_pad_ground(I, cfg, p.x, p.z);
-            lo = std::min(lo, g);
-            hi = std::max(hi, g);
-        };
-        for (V2 p : pad.outer) sample(p);
-        for (size_t i = 0; i < pad.outer.size(); ++i) sample((pad.outer[i] + pad.outer[(i + 1) % pad.outer.size()]) * 0.5);
-        sample(ring_centroid(pad.outer));
-        if (lo > hi) continue;
-        pad.y = 0.5 * (lo + hi);
-        plo[pi] = lo; phi[pi] = hi; pgroup[pi] = pad.group;
+        if (!pad.graded) {
+            double lo = 1e30, hi = -1e30;
+            auto sample = [&](V2 p) {
+                double g = pre_pad_ground(I, cfg, p.x, p.z);
+                lo = std::min(lo, g);
+                hi = std::max(hi, g);
+            };
+            for (V2 p : pad.outer) sample(p);
+            for (size_t i = 0; i < pad.outer.size(); ++i) sample((pad.outer[i] + pad.outer[(i + 1) % pad.outer.size()]) * 0.5);
+            sample(ring_centroid(pad.outer));
+            if (lo <= hi) {
+                pad.y = 0.5 * (lo + hi);
+                plo[pi] = lo; phi[pi] = hi; pgroup[pi] = pad.group;
+            }
+        }
         int ax = (int)std::floor((pad.x0 - 70.0) / 24.0), bx = (int)std::floor((pad.x1 + 70.0) / 24.0);
         int az = (int)std::floor((pad.z0 - 70.0) / 24.0), bz = (int)std::floor((pad.z1 + 70.0) / 24.0);
         for (int ix = ax; ix <= bx; ++ix)
@@ -1058,6 +1062,8 @@ static void grade_building_pads(World::Impl &I, const WorldConfig &cfg) {
     };
     for (size_t pi = 0; pi < I.pads.size(); ++pi) {
         BuildPad &pad = I.pads[pi];
+        if (pad.outer.size() < 3) continue;
+        if (pad.graded) continue;
         int best_j = -1;
         int ax = (int)std::floor((pad.x0 - 2.0) / 24.0), bx = (int)std::floor((pad.x1 + 2.0) / 24.0);
         int az = (int)std::floor((pad.z0 - 2.0) / 24.0), bz = (int)std::floor((pad.z1 + 2.0) / 24.0);
@@ -1073,6 +1079,7 @@ static void grade_building_pads(World::Impl &I, const WorldConfig &cfg) {
                 }
             }
         if (best_j >= 0) pad.y = I.pads[(size_t)best_j].y;
+        pad.graded = true;
     }
     I.pads_graded = true;
 }
@@ -5349,7 +5356,7 @@ static void compute_land_row(World::Impl &I, int i) {
             // Lineside shoulder: trackbed soil and gravel near the ballast.
             if (!I.tracks.empty()) {
                 double d = 0, f = 0;
-                I.nearest_track(x, z, &d, &f);
+                I.nearest_track_hint(x, z, hint_t, hint_s, &d, &f, &hint_t, &hint_s);
                 double sh = clampd(1.0 - ((d - 2.2) / 3.2), 0.0, 1.0);
                 if (sh > 0.001) {
                     float k = (float)(sh * 0.85);
@@ -5429,10 +5436,31 @@ static void ensure_ground_rows(World::Impl &I, const WorldConfig &cfg, int i0, i
         }
         if (stats) { stats->cut_max = std::max(stats->cut_max, cut); stats->fill_max = std::max(stats->fill_max, fill); }
     }
-    for (int i = a; i <= b; ++i) {
-        if (I.g_land_done[(size_t)i]) continue;
-        compute_land_row(I, i);
-        I.g_land_done[(size_t)i] = 1;
+    {
+        int n = b - a + 1;
+        unsigned hw = std::thread::hardware_concurrency();
+        int nth = (int)std::min(4u, std::max(1u, hw));
+        if (n < 160) nth = 1;
+        if (nth <= 1) {
+            for (int i = a; i <= b; ++i) {
+                if (I.g_land_done[(size_t)i]) continue;
+                compute_land_row(I, i);
+                I.g_land_done[(size_t)i] = 1;
+            }
+        } else {
+            std::vector<std::thread> threads;
+            for (int t = 0; t < nth; ++t) {
+                int r0 = a + (int)((long long)n * t / nth), r1 = a + (int)((long long)n * (t + 1) / nth);
+                threads.emplace_back([&, r0, r1]() {
+                    for (int i = r0; i < r1; ++i) {
+                        if (I.g_land_done[(size_t)i]) continue;
+                        compute_land_row(I, i);
+                        I.g_land_done[(size_t)i] = 1;
+                    }
+                });
+            }
+            for (std::thread &th : threads) th.join();
+        }
     }
 }
 
@@ -6696,9 +6724,13 @@ void World::apply_osm_tile_file(int index, const std::string &path, double lat0,
     const double coreA = I.g_s0 + (double)k0 * I.tile_len_m;
     const double coreB = (k1 + 1 >= I.tile_n) ? 1e12 : I.g_s0 + (double)(k1 + 1) * I.tile_len_m;
 
+    const bool tm_on = std::getenv("OW_TIMING") != nullptr;
+    const double tm0 = tm_on ? ow_now_ms() : 0.0;
     // 1. Ground features (OSM land cover, water, road beds, building pads).
     apply_ground_features(I, c, *els, stats, false);
+    const double tg1 = tm_on ? ow_now_ms() : 0.0;
     grade_building_pads(I, c);
+    const double tm1 = tm_on ? ow_now_ms() : 0.0;
 
     // 2. Ground rows and land cover of this stretch (and a margin so tiles on
     //    the boundary pick up features near the seam).
@@ -6719,9 +6751,32 @@ void World::apply_osm_tile_file(int index, const std::string &path, double lat0,
         ensure_ground_rows(I, c, std::max(0, ia - 1), std::min(I.ns - 1, ib + 1), &stats);
     }
 
-    // 3. Lineside and scenery for this tile's OSM.
+    const double tm2 = tm_on ? ow_now_ms() : 0.0;
+    // 3. Lineside and scenery for this tile's OSM. Keep only corridor tracks
+    // near this tile: the whole route has hundreds of tracks and building a
+    // carrier line for each one on every tile is slow and wasteful.
     owx::Input in;
     make_lineside_input(*this, I, c, text, in);
+    {
+        const double pad = 0.03;
+        const double midlat = 0.5 * (lat0 + lat1);
+        const double pad_lon = pad / std::max(0.25, std::cos(midlat * 3.141592653589793 / 180.0));
+        const double s_lo = std::min(lat0, lat1) - pad, s_hi = std::max(lat0, lat1) + pad;
+        const double w_lo = std::min(lon0, lon1) - pad_lon, w_hi = std::max(lon0, lon1) + pad_lon;
+        std::vector<owx::CorridorRail> near;
+        near.reserve(8);
+        for (owx::CorridorRail &r : in.rails) {
+            bool hit = false;
+            for (size_t ri = 0; ri < r.lat.size() && ri < r.lon.size(); ++ri) {
+                if (r.lat[ri] >= s_lo && r.lat[ri] <= s_hi && r.lon[ri] >= w_lo && r.lon[ri] <= w_hi) {
+                    hit = true;
+                    break;
+                }
+            }
+            if (hit) near.push_back(std::move(r));
+        }
+        in.rails = std::move(near);
+    }
     owx::Output out;
     bool lok = owx::build(in, out);
     if (lok) {
@@ -6729,9 +6784,9 @@ void World::apply_osm_tile_file(int index, const std::string &path, double lat0,
         in.platform_quads = out.scen_plat_quads;
         const double sc0 = ow_now_ms();
         owx::SceneryState *sc = owx::scenery_open(in);
-        if (std::getenv("OW_TIMING"))
-            std::fprintf(stderr, "[ow_timing] tile_data index=%d tile=%d..%d rows=%d..%d scenery_open=%.0f ms\n",
-                         index, k0, k1, ia, ib, ow_now_ms() - sc0);
+        if (tm_on)
+            std::fprintf(stderr, "[ow_timing] tile_data index=%d tile=%d..%d rows=%d..%d ground_feat=%.0f grade=%.0f rows=%.0f lineside=%.0f scenery_open=%.0f ms\n",
+                         index, k0, k1, ia, ib, tg1 - tm0, tm1 - tg1, tm2 - tm1, sc0 - tm2, ow_now_ms() - sc0);
         StreamData::DataChunk cd;
         cd.index = index; cd.k0 = k0; cd.k1 = k1; cd.s0 = coreA; cd.s1 = coreB; cd.scenery = sc;
         stream_->chunks.push_back(cd);
@@ -6818,6 +6873,7 @@ bool World::prepare_stream(const WorldConfig &c) {
     cfg = c;
     shutdown_data_thread();
     data_applied_ = 0;
+    data_busy_ = false;
     dirty_tiles_.clear();
     delete impl_;
     delete stream_;
@@ -7017,8 +7073,16 @@ void World::queue_osm_tile(int index, const std::string &path, double lat0, doub
                         if (data_stop_ && data_jobs_.empty()) return;
                         job = data_jobs_.front();
                         data_jobs_.pop_front();
+                        // Count the job as pending while it is being read and
+                        // applied, so the caller does not think the tile is
+                        // finished as soon as the queue is empty.
+                        data_busy_ = true;
                     }
                     apply_osm_tile_file(job.index, job.path, job.lat0, job.lon0, job.lat1, job.lon1);
+                    {
+                        std::lock_guard<std::mutex> lk(data_job_mu_);
+                        data_busy_ = false;
+                    }
                 }
             });
         }
@@ -7033,7 +7097,7 @@ int World::osm_tiles_applied() const {
 
 int World::osm_tiles_pending() const {
     std::lock_guard<std::mutex> lk(data_job_mu_);
-    return (int)data_jobs_.size();
+    return (int)data_jobs_.size() + (data_busy_ ? 1 : 0);
 }
 
 std::vector<int> World::take_dirty_tiles() {

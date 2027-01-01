@@ -1430,6 +1430,7 @@ func cached_area_for_point(point: Dictionary) -> Dictionary:
 				print("[map] start-area tile %s %s; removed from the cache, it will be fetched again" % [f.get_file(), pr])
 				DirAccess.remove_absolute(f)
 			return {}
+		RouteTileStream.cache_touch(cache, f)
 	return {"area": str(plan.get("area", "")), "_tile_plan": plan, "_rail_osm_file": rail_file}
 
 
@@ -1670,11 +1671,15 @@ func _start_corridor_fetch(point: Dictionary, pts: PackedFloat64Array) -> void:
 	for la in range(int(floor(float(_corridor_bbox["south"]))), int(floor(float(_corridor_bbox["north"]))) + 1):
 		for lo in range(int(floor(float(_corridor_bbox["west"]))), int(floor(float(_corridor_bbox["east"]))) + 1):
 			dem_n += 1
-	_dl_total = _corridor_chunks.size() + dem_n
+	# Honest progress: this stage counts only the start-area map tiles that
+	# must be ready before the drive can begin. Later route tiles stream while
+	# driving and the elevation stage has its own count.
+	_dl_total = _corridor_chunks.size()
 	_dl_done = 0
-	_dl_update("Downloading map data", 0, _dl_total)
+	if _dl_total > 0:
+		_dl_update("Downloading map data", 0, _dl_total)
 	if _proof_log:
-		print("[OW_MAP_PROOF] download_start area=%s chunks=%d route_tiles=%d dem_tiles=%d total=%d" % [_corridor_area, _corridor_chunks.size(), all_chunks.size(), dem_n, _dl_total])
+		print("[OW_MAP_PROOF] download_start area=%s start_tiles=%d route_tiles=%d dem_tiles=%d" % [_corridor_area, _corridor_chunks.size(), all_chunks.size(), dem_n])
 	queue_redraw()
 	if _corridor_chunks.is_empty():
 		if _proof_log:
@@ -1747,6 +1752,7 @@ func _on_corridor_done(result: int, code: int, _headers: PackedStringArray, body
 			_corridor_cleanup_parts()
 			_corridor_abort("Could not save the start-area OpenStreetMap map data for %s: cannot write %s. Check free disk space, then press START DRIVING to try again." % [_corridor_area, path])
 			return
+		RouteTileStream.cache_touch(_corridor_cache_dir(), path)
 		var pcheck := RouteTileStream.file_problem(path)
 		if pcheck != "":
 			DirAccess.remove_absolute(path)
@@ -1807,6 +1813,10 @@ func _corridor_start_dem() -> void:
 		for lo in range(w, e + 1):
 			_corridor_dem_list.append([la, lo])
 	_corridor_dem_i = 0
+	_dl_done = 0
+	_dl_total = _corridor_dem_list.size()
+	_dl_update("Downloading elevation data", 0, _dl_total)
+	queue_redraw()
 	_corridor_dem_next()
 
 
@@ -1865,7 +1875,7 @@ func _corridor_finish() -> void:
 	_corridor_busy = false
 	_corridor_step = ""
 	_status = "Building the world around the start…"
-	_dl_update("Download complete", _dl_done, maxi(_dl_total, _dl_done))
+	_dl_update("Download complete", _dl_total, maxi(_dl_total, 1))
 	_dl["active"] = false
 	_dl["done"] = true
 	_dl["ok"] = true

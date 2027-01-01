@@ -14,10 +14,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <cstdlib>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 // ------------------------------------------------------------------ ow data shims
@@ -311,28 +313,89 @@ void copy_mesh(const ow::Mesh &m, MeshData &o) {
     for (size_t i = 0; i + 2 < o.idx.size(); i += 3) std::swap(o.idx[i + 1], o.idx[i + 2]);
 }
 
-// Rail-top height at a point: nearest point on the driven polyline, linear interpolation.
-ow::HeightFn rail_fn(const Input &in, const ow::Projection &proj) {
-    const size_t n = in.lat.size();
-    std::vector<ow::LocalPoint> lp(n);
-    for (size_t i = 0; i < n; ++i) lp[i] = proj.to_local({in.lat[i], in.lon[i]});
-    return [&in, &proj, lp, n](ow::LatLon p) -> double {
-        ow::LocalPoint q = proj.to_local(p);
-        double best = 1e30, y = in.rail_y[0];
+// Fast nearest-segment lookup for the driven polyline. A long route has tens
+// of thousands of points, so a full scan per query is far too slow for tile
+// builds and scenery placement.
+struct RailHeightIndex {
+    static constexpr double kCell = 64.0;
+    std::vector<ow::LocalPoint> lp;
+    std::vector<double> y;
+    std::unordered_map<uint64_t, std::vector<int>> cells;
+    double gx0 = 0.0, gy0 = 0.0;
+
+    void build(const ow::Projection &proj, const std::vector<ow::LocalPoint> &pts, const std::vector<double> &ys) {
+        lp = pts;
+        y = ys;
+        const size_t n = std::min(lp.size(), y.size());
+        if (n < 2) return;
+        double minx = lp[0].x, maxx = lp[0].x, miny = lp[0].north, maxy = lp[0].north;
+        for (size_t i = 1; i < n; ++i) {
+            minx = std::min(minx, lp[i].x); maxx = std::max(maxx, lp[i].x);
+            miny = std::min(miny, lp[i].north); maxy = std::max(maxy, lp[i].north);
+        }
+        gx0 = minx - kCell;
+        gy0 = miny - kCell;
         for (size_t i = 0; i + 1 < n; ++i) {
-            double ax = lp[i].x, ay = lp[i].north, bx = lp[i + 1].x, by = lp[i + 1].north;
-            double dx = bx - ax, dy = by - ay;
+            double sx0 = std::min(lp[i].x, lp[i + 1].x), sx1 = std::max(lp[i].x, lp[i + 1].x);
+            double sy0 = std::min(lp[i].north, lp[i + 1].north), sy1 = std::max(lp[i].north, lp[i + 1].north);
+            long long ix0 = (long long)std::floor((sx0 - gx0) / kCell), ix1 = (long long)std::floor((sx1 - gx0) / kCell);
+            long long iy0 = (long long)std::floor((sy0 - gy0) / kCell), iy1 = (long long)std::floor((sy1 - gy0) / kCell);
+            for (long long ix = ix0; ix <= ix1; ++ix)
+                for (long long iy = iy0; iy <= iy1; ++iy)
+                    cells[(uint64_t)(uint32_t)ix << 32 | (uint64_t)(uint32_t)iy].push_back((int)i);
+        }
+        (void)proj;
+    }
+
+    void scan(long long ix, long long iy, const ow::LocalPoint &q, double &best, double &out) const {
+        auto it = cells.find((uint64_t)(uint32_t)ix << 32 | (uint64_t)(uint32_t)iy);
+        if (it == cells.end()) return;
+        const size_t n = std::min(lp.size(), y.size());
+        for (int i : it->second) {
+            if (i < 0 || (size_t)i + 1 >= n) continue;
+            const ow::LocalPoint &a = lp[(size_t)i], &b = lp[(size_t)i + 1];
+            double dx = b.x - a.x, dy = b.north - a.north;
             double l2 = dx * dx + dy * dy;
-            double t = l2 > 1e-12 ? std::clamp(((q.x - ax) * dx + (q.north - ay) * dy) / l2, 0.0, 1.0) : 0.0;
-            double ddx = q.x - (ax + dx * t), ddy = q.north - (ay + dy * t);
+            double t = l2 > 1e-12 ? std::clamp(((q.x - a.x) * dx + (q.north - a.north) * dy) / l2, 0.0, 1.0) : 0.0;
+            double ddx = q.x - (a.x + dx * t), ddy = q.north - (a.north + dy * t);
             double d2 = ddx * ddx + ddy * ddy;
             if (d2 < best) {
                 best = d2;
-                y = in.rail_y[i] + (in.rail_y[i + 1] - in.rail_y[i]) * t;
+                out = y[(size_t)i] + (y[(size_t)i + 1] - y[(size_t)i]) * t;
             }
         }
-        return y;
-    };
+    }
+
+    double eval(ow::LocalPoint q) const {
+        const size_t n = std::min(lp.size(), y.size());
+        if (n < 2) return y.empty() ? 0.0 : y[0];
+        long long cx = (long long)std::floor((q.x - gx0) / kCell);
+        long long cy = (long long)std::floor((q.north - gy0) / kCell);
+        double best = 1e30, out = y[0];
+        for (int r = 0; r < 4000; ++r) {
+            if (r == 0) {
+                scan(cx, cy, q, best, out);
+            } else {
+                for (long long ix = cx - r; ix <= cx + r; ++ix) { scan(ix, cy - r, q, best, out); scan(ix, cy + r, q, best, out); }
+                for (long long iy = cy - r + 1; iy <= cy + r - 1; ++iy) { scan(cx - r, iy, q, best, out); scan(cx + r, iy, q, best, out); }
+            }
+            if (best < 1e29) {
+                double lim = (double)r * kCell;
+                if (best <= lim * lim) break;
+            }
+        }
+        return out;
+    }
+};
+
+// Rail-top height at a point: nearest point on the driven polyline, linear interpolation.
+ow::HeightFn rail_fn(const Input &in, const ow::Projection &proj) {
+    const size_t n = std::min(in.lat.size(), std::min(in.lon.size(), in.rail_y.size()));
+    std::vector<ow::LocalPoint> lp(n);
+    for (size_t i = 0; i < n; ++i) lp[i] = proj.to_local({in.lat[i], in.lon[i]});
+    auto idx = std::make_shared<RailHeightIndex>();
+    idx->build(proj, lp, in.rail_y);
+    return [idx, &proj](ow::LatLon p) -> double { return idx->eval(proj.to_local(p)); };
 }
 
 // Rail-top height from copies of the driven polyline: the returned function owns
@@ -342,23 +405,9 @@ ow::HeightFn make_rail_fn(const ow::Projection &proj, const std::vector<ow::LatL
     const size_t n = ll.size();
     std::vector<ow::LocalPoint> lp(n);
     for (size_t i = 0; i < n; ++i) lp[i] = proj.to_local(ll[i]);
-    return [lp, rail_y, n, &proj](ow::LatLon p) -> double {
-        ow::LocalPoint q = proj.to_local(p);
-        double best = 1e30, y = rail_y[0];
-        for (size_t i = 0; i + 1 < n; ++i) {
-            double ax = lp[i].x, ay = lp[i].north, bx = lp[i + 1].x, by = lp[i + 1].north;
-            double dx = bx - ax, dy = by - ay;
-            double l2 = dx * dx + dy * dy;
-            double t = l2 > 1e-12 ? std::clamp(((q.x - ax) * dx + (q.north - ay) * dy) / l2, 0.0, 1.0) : 0.0;
-            double ddx = q.x - (ax + dx * t), ddy = q.north - (ay + dy * t);
-            double d2 = ddx * ddx + ddy * ddy;
-            if (d2 < best) {
-                best = d2;
-                y = rail_y[i] + (rail_y[i + 1] - rail_y[i]) * t;
-            }
-        }
-        return y;
-    };
+    auto idx = std::make_shared<RailHeightIndex>();
+    idx->build(proj, lp, rail_y);
+    return [idx, &proj](ow::LatLon p) -> double { return idx->eval(proj.to_local(p)); };
 }
 
 // Copy the scenery scene into the bridge output and list the counts per source
@@ -542,24 +591,7 @@ bool build(const Input &in, Output &out) {
         ll[i] = {in.lat[i], in.lon[i]};
         lp[i] = proj.to_local(ll[i]);
     }
-    auto rail_at = [&](ow::LatLon p) {
-        ow::LocalPoint q = proj.to_local(p);
-        double best = 1e30, y = in.rail_y[0];
-        for (size_t i = 0; i + 1 < n; ++i) {
-            double ax = lp[i].x, ay = lp[i].north, bx = lp[i + 1].x, by = lp[i + 1].north;
-            double dx = bx - ax, dy = by - ay;
-            double l2 = dx * dx + dy * dy;
-            double t = l2 > 1e-12 ? std::clamp(((q.x - ax) * dx + (q.north - ay) * dy) / l2, 0.0, 1.0) : 0.0;
-            double ddx = q.x - (ax + dx * t), ddy = q.north - (ay + dy * t);
-            double d2 = ddx * ddx + ddy * ddy;
-            if (d2 < best) {
-                best = d2;
-                y = in.rail_y[i] + (in.rail_y[i + 1] - in.rail_y[i]) * t;
-            }
-        }
-        return y;
-    };
-    ow::HeightFn rail_top_at = rail_at;
+    ow::HeightFn rail_top_at = rail_fn(in, proj);
     ow::HeightFn ground_at = [&](ow::LatLon p) {
         return in.ground_fn ? in.ground_fn(p.lat, p.lon) : 0.0;
     };
