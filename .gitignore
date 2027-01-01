@@ -9,7 +9,6 @@ __pycache__/
 # Proof frames
 proof/
 shots/
-godot/lineside/proof/
 
 # Interrupted downloads and cache writes
 *.part

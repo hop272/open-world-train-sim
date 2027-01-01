@@ -7,8 +7,7 @@
 # godot/tools/build_native.sh with CMake):
 #   bash godot/tools/build_native.sh
 # The library is written to godot/trains/native/bin/ and loaded through
-# train_core.gdextension (in the game project) or train_core_test.gdextension
-# (in the pre-merge test project whose root is godot/trains/).
+# train_core.gdextension in the game project.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 

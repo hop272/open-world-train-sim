@@ -21,7 +21,7 @@ PROJ is not installed as system development packages.
 - `ow::LinesideScene::to_json()` gives the scene as JSON. The GDExtension
   method `OWData.build_lineside(lat, lon, half_m, rail_id, allow_network)`
   returns the same JSON plus `context` (rail ways, roads, DEM ground grid,
-  driven line points and rail-top heights) for the proof renderer.
+  driven line points and rail-top heights).
 - Crossings: `Crossing` has `world`, `road_dir`, `deck_length_m`,
   `deck_width_m`, `deck_top_y`, `rail_top_y`, `flush_error_m`, `ramp_length_a_m`,
   `ramp_length_b_m`, `max_ramp_grade`, `track_count`, `rail_ids`,
@@ -43,23 +43,3 @@ PROJ is not installed as system development packages.
   edge, platform kept on the mapped side and to the mapped width, shrunk where
   needed to stay clear of other tracks and roads. One name board per station.
   Footbridges/subways only from tagged ways, cleared against the loading gauge.
-
-## Proof project
-
-`proof/` is a small Godot 4.4 project that draws the real scene from
-`OWData.build_lineside` and saves five PNG frames plus `proof_summary.json`:
-
-```sh
-cd godot/lineside
-make
-GODOT_BIN=/path/to/godot bash proof/run_proof.sh --offline
-```
-
-or without `--offline` to download live data. Default location: Wainfleet
-station and High Street / Brewster Lane crossings (53.105157, 0.2345795, half
-500 m). Override with `--lat`, `--lon`, `--half`. Output goes to
-`OW_PROOF_OUT` (default `proof/shots/`). Frames from the last run are kept in
-`proof/frames/`.
-
-Frames: `frame_road.png`, `frame_above.png`, `frame_cab.png`,
-`frame_station_platform.png`, `frame_station_above.png`.
