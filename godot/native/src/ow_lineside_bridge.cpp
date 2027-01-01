@@ -455,9 +455,16 @@ void fill_scenery_output(const ow::SceneryScene &ss, Output &out) {
     add("buildings_placed", k.buildings_placed);
     add("buildings_flat", k.buildings_flat);
     add("buildings_pitched", k.buildings_pitched);
+    add("buildings_lod_full", k.buildings_lod_full);
+    add("buildings_lod_mid", k.buildings_lod_mid);
+    add("buildings_lod_far", k.buildings_lod_far);
+    add("buildings_street_facing", k.buildings_street_facing);
     add("buildings_skipped_track", k.buildings_skipped_track);
     add("buildings_skipped_road", k.buildings_skipped_road);
     add("buildings_skipped_bounds", k.buildings_skipped_bounds);
+    add("buildings_skipped_platform", k.buildings_skipped_platform);
+    add("buildings_skipped_water", k.buildings_skipped_water);
+    add("buildings_skipped_broken", k.buildings_skipped_broken);
     add("buildings_skipped_station", k.buildings_skipped_station);
     add("signals_osm", k.signals_osm);
     add("signals_placed", k.signals_placed);

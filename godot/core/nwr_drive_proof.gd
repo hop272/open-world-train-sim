@@ -10,6 +10,7 @@ var dir := ""
 var shots := 0
 var zip := ""
 var no_shots := false
+var frames_only := false
 
 const P_START := {"picked_lat": 56.11965, "picked_lon": -3.9343, "snapped_lat": 56.11965, "snapped_lon": -3.9343, "name": "Stirling", "snap_m": NAN}
 const P_END := {"picked_lat": 56.18584, "picked_lon": -3.96571, "snapped_lat": 56.18584, "snapped_lon": -3.96571, "name": "Dunblane", "snap_m": NAN}
@@ -36,6 +37,8 @@ func _rss_mb() -> float:
 func _shot(host, fname: String) -> void:
 	if no_shots:
 		return
+	if frames_only and not fname.begins_with("06_") and not fname.begins_with("07_") and not fname.begins_with("08_") and not fname.begins_with("09_"):
+		return
 	for i in range(2):
 		await host.get_tree().process_frame
 	await RenderingServer.frame_post_draw
@@ -55,10 +58,292 @@ func _totals(session) -> Dictionary:
 	return {"thr": thr, "res": res, "brk": brk, "grav": grav, "net": thr - res - brk + grav}
 
 
+func _pitch_deg(tf: Transform3D) -> float:
+	return rad_to_deg(asin(clampf(tf.basis.z.y, -1.0, 1.0)))
+
+
+func _rail_pitch_deg(world, path, cs: float, half: float) -> float:
+	var sf: float = clampf(cs + half, 0.0, path.length)
+	var sr: float = clampf(cs - half, 0.0, path.length)
+	var pf: Vector3 = path.sample(sf)["pos"]
+	var pr: Vector3 = path.sample(sr)["pos"]
+	var dy: float = float(world.rail_level(sf)) - float(world.rail_level(sr))
+	var horiz: float = Vector2(pf.x - pr.x, pf.z - pr.z).length()
+	return rad_to_deg(atan2(dy, maxf(horiz, 0.001)))
+
+
+func _set_train_at(session, path, lead_center_s: float, speed: float, front_offset: float) -> void:
+	var sim = session.sim
+	sim.set_s_front(clampf(lead_center_s + front_offset, 5.0, path.length - 5.0))
+	sim.set_throttle(0)
+	sim.set_brake(0)
+	sim.set_reverser(0)
+	sim.set_speed_mps(speed)
+	for i in range(sim.car_count()):
+		sim.set_car_brake_pipe_psi(i, 90.0)
+		sim.set_car_brake_cyl_psi(i, 0.0)
+	for i in range(sim.coupler_count()):
+		sim.set_coupler_slack_m(i, 0.0)
+	if sim.has_method("set_air_command"):
+		sim.set_air_command(0.0)
+
+
+func _run_motion_probe(session, path, world, mode: String, start_lead_s: float, speed: float, frames: int, win_c: float, win_h: float, front_offset: float) -> Dictionary:
+	var sim = session.sim
+	session.set_camera_mode(mode)
+	if mode == "chase":
+		session._snap_chase()
+	else:
+		session.reset_look()
+	_set_train_at(session, path, start_lead_s, speed, front_offset)
+	session._cam_target_init = false
+	session._cam_eye_init = false
+	session.refresh_view()
+	session._update_camera(1.0 / 60.0)
+	var prev_cam_y: float = session.cam.global_position.y
+	var prev_rs: float = float(session._render_s_front)
+	var tf0: Transform3D = session.rig.vehicle_transform(0)
+	var prev_body_y: float = tf0.origin.y
+	var prev_pitch: float = _pitch_deg(tf0)
+	var prev_cstep := 0.0
+	var prev_bstep := 0.0
+	var prev_pstep := 0.0
+	var has_prev := false
+	var max_cstep := 0.0
+	var max_cdev := 0.0
+	var max_cjump := 0.0
+	var max_bstep := 0.0
+	var max_bdev := 0.0
+	var max_pdeg := 0.0
+	var max_pjump := 0.0
+	var sum_c := 0.0
+	var sum_g := 0.0
+	var n := 0
+	for fr in range(frames):
+		session._process(1.0 / 60.0)
+		var cam_y: float = session.cam.global_position.y
+		var rs: float = float(session._render_s_front)
+		var ds: float = rs - prev_rs
+		var lead_center: float = rs - front_offset
+		tf0 = session.rig.vehicle_transform(0)
+		var body_y: float = tf0.origin.y
+		var pitch: float = _pitch_deg(tf0)
+		if ds > 0.0001 and fr > 8 and absf(lead_center - win_c) <= win_h:
+			var grade: float = absf(float(world.rail_level(clampf(lead_center + 3.0, 0.0, path.length))) - float(world.rail_level(clampf(lead_center - 3.0, 0.0, path.length)))) / 6.0
+			var cstep: float = absf(cam_y - prev_cam_y) / ds
+			var bstep: float = absf(body_y - prev_body_y) / ds
+			var pstep: float = absf(pitch - prev_pitch) / ds
+			max_cstep = maxf(max_cstep, cstep)
+			max_cdev = maxf(max_cdev, absf(cstep - grade))
+			max_bstep = maxf(max_bstep, bstep)
+			max_bdev = maxf(max_bdev, absf(bstep - grade))
+			max_pdeg = maxf(max_pdeg, absf(pitch))
+			if has_prev:
+				max_cjump = maxf(max_cjump, absf(cstep - prev_cstep))
+				max_pjump = maxf(max_pjump, absf(pstep - prev_pstep))
+			prev_cstep = cstep
+			prev_bstep = bstep
+			prev_pstep = pstep
+			has_prev = true
+			sum_c += cstep
+			sum_g += grade
+			n += 1
+		prev_cam_y = cam_y
+		prev_rs = rs
+		prev_body_y = body_y
+		prev_pitch = pitch
+	return {
+		"n": n, "cam_step_max": max_cstep, "cam_step_mean": sum_c / float(maxi(1, n)),
+		"cam_dev_max": max_cdev, "cam_jump_max": max_cjump, "body_step_max": max_bstep,
+		"body_dev_max": max_bdev, "pitch_deg_max": max_pdeg, "pitch_step_jump_max": max_pjump,
+		"grade_mean": sum_g / float(maxi(1, n)),
+	}
+
+
+func _frame_view(host, session, path, lead_s: float, front_offset: float, mode: String, tag: String, fname: String) -> void:
+	session.set_camera_mode(mode)
+	if mode == "chase":
+		session._snap_chase()
+	else:
+		session.reset_look()
+	_set_train_at(session, path, lead_s, 0.0, front_offset)
+	session._cam_target_init = false
+	session._cam_eye_init = false
+	session.refresh_view()
+	session._update_camera(1.0 / 60.0)
+	var eye: Vector3 = session.cam.global_position
+	var fwd: Vector3 = -session.cam.global_transform.basis.z
+	var up: Vector3 = session.cam.global_transform.basis.y
+	print("[PITCH_PROOF] frame %s %s s=%.2f cam=(%.4f,%.4f,%.4f) fwd=(%.5f,%.5f,%.5f) up_y=%.5f" % [tag, mode, lead_s, eye.x, eye.y, eye.z, fwd.x, fwd.y, fwd.z, up.y])
+	if not no_shots:
+		await _shot(host, fname)
+
+
+func _pitch_vibration_proof(host, world, session, path) -> void:
+	var sim = session.sim
+	var rig = session.rig
+	var n_s: int = path.s_arr.size()
+	if n_s < 220:
+		_fail("path is too short for the pitch proof")
+		return
+	var front_offset: float = sim.get_s_front() - sim.car_s(0)
+	var half_max := 0.0
+	for h in rig._bogie_half:
+		half_max = maxf(half_max, float(h))
+	# Steepest 100 m section by along-path rail height rise.
+	var best_slope := 0.0
+	var best_i := 0
+	for i in range(0, n_s - 100):
+		var ds: float = path.s_arr[i + 100] - path.s_arr[i]
+		if ds > 1.0:
+			var sl: float = (path.y_arr[i + 100] - path.y_arr[i]) / ds
+			if absf(sl) > absf(best_slope):
+				best_slope = sl
+				best_i = i
+	var steep_s: float = path.s_arr[best_i + 50]
+	var steep_deg: float = rad_to_deg(atan(best_slope))
+	# Largest rail-height kink (a profile joint) on the route.
+	var joint_kink := 0.0
+	var joint_s := 0.0
+	var joint_i := 1
+	var top_kinks: Array = []
+	for i in range(1, n_s - 1):
+		var k: float = absf(path.y_arr[i + 1] - 2.0 * path.y_arr[i] + path.y_arr[i - 1])
+		if k > 0.002:
+			top_kinks.append([k, path.s_arr[i], i])
+		if k > joint_kink:
+			joint_kink = k
+			joint_s = path.s_arr[i]
+			joint_i = i
+	print("[PITCH_PROOF] route: len=%.1f steep_s=%.2f steep_grade_pct=%.3f rail_angle_deg=%.4f joint_s=%.2f joint_i=%d kink_m=%.6f y=%.4f/%.4f/%.4f" % [path.length, steep_s, best_slope * 100.0, steep_deg, joint_s, joint_i, joint_kink, path.y_arr[joint_i - 1], path.y_arr[joint_i], path.y_arr[joint_i + 1]])
+	if top_kinks.size() > 0:
+		top_kinks.sort_custom(func(a, b): return float(a[0]) > float(b[0]))
+		var ks := ""
+		for j in range(mini(6, top_kinks.size())):
+			ks += " [k=%.4f s=%.1f i=%d]" % [float(top_kinks[j][0]), float(top_kinks[j][1]), int(top_kinks[j][2])]
+		print("[PITCH_PROOF] kinks>2mm=%d top:%s" % [top_kinks.size(), ks])
+	if frames_only:
+		var fs: float = steep_s
+		var fj: float = joint_s
+		if OS.get_environment("OW_PROOF_FRAME_STEEP_S") != "":
+			fs = float(OS.get_environment("OW_PROOF_FRAME_STEEP_S"))
+		if OS.get_environment("OW_PROOF_FRAME_JOINT_S") != "":
+			fj = float(OS.get_environment("OW_PROOF_FRAME_JOINT_S"))
+		var pick: String = OS.get_environment("OW_PROOF_FRAME_PICK").strip_edges()
+		if pick != "joint":
+			await _frame_view(host, session, path, fs, front_offset, "chase", "steep", "06_steep_chase.png")
+			await _frame_view(host, session, path, fs, front_offset, "cab", "steep", "07_steep_cab.png")
+		if pick != "steep":
+			await _frame_view(host, session, path, fj, front_offset, "chase", "joint", "08_joint_chase.png")
+			await _frame_view(host, session, path, fj, front_offset, "cab", "joint", "09_joint_cab.png")
+		return
+	# 1. Body pitch on the steepest part.
+	_set_train_at(session, path, steep_s, 0.0, front_offset)
+	session.refresh_view()
+	var steep_tf: Transform3D = rig.vehicle_transform(0)
+	var steep_pitch: float = _pitch_deg(steep_tf)
+	var steep_exp: float = _rail_pitch_deg(world, path, sim.car_s(0), float(rig._bogie_half[0]))
+	var steep_yf: float = float(world.rail_level(clampf(sim.car_s(0) + float(rig._bogie_half[0]), 0.0, path.length)))
+	var steep_yr: float = float(world.rail_level(clampf(sim.car_s(0) - float(rig._bogie_half[0]), 0.0, path.length)))
+	print("[PITCH_PROOF] steepest: car0_s=%.2f pitch_deg=%.4f expected_deg=%.4f err_deg=%.4f front_bogie_y=%.3f rear_bogie_y=%.3f rise_m=%.3f" % [sim.car_s(0), steep_pitch, steep_exp, steep_pitch - steep_exp, steep_yf, steep_yr, steep_yf - steep_yr])
+	# 2. Pitch change between the first and last vehicle, placed where the
+	# rail pitch changes most under the consist.
+	var ncar: int = sim.car_count()
+	var offsets: Array = []
+	for i in range(ncar):
+		offsets.append(sim.car_s(i) - sim.car_s(0))
+	var pair_best := 0.0
+	var pair_lead := steep_s
+	var pair_lo: int = maxi(120, int(steep_s) - 800)
+	var pair_hi: int = mini(int(path.length - sim.consist_length() - 60.0), int(steep_s) + 800)
+	for cand_s in range(pair_lo, pair_hi, 5):
+		var p0: float = path.bogie_tilt(float(cand_s), float(rig._bogie_half[0]))
+		var pl: float = path.bogie_tilt(float(cand_s) + float(offsets[ncar - 1]), float(rig._bogie_half[ncar - 1]))
+		if absf(pl - p0) > pair_best:
+			pair_best = absf(pl - p0)
+			pair_lead = float(cand_s)
+	_set_train_at(session, path, pair_lead, 0.0, front_offset)
+	session.refresh_view()
+	var pair_p0: float = _pitch_deg(rig.vehicle_transform(0))
+	var pair_pl: float = _pitch_deg(rig.vehicle_transform(ncar - 1))
+	var pair_e0: float = _rail_pitch_deg(world, path, sim.car_s(0), float(rig._bogie_half[0]))
+	var pair_el: float = _rail_pitch_deg(world, path, sim.car_s(ncar - 1), float(rig._bogie_half[ncar - 1]))
+	print("[PITCH_PROOF] pair: lead_s=%.1f car0_s=%.2f pitch0_deg=%.4f car%d_s=%.2f pitchN_deg=%.4f diff_deg=%.4f expected_diff_deg=%.4f err_deg=%.4f" % [pair_lead, sim.car_s(0), pair_p0, ncar - 1, sim.car_s(ncar - 1), pair_pl, pair_pl - pair_p0, pair_el - pair_e0, (pair_pl - pair_p0) - (pair_el - pair_e0)])
+	# 3. Whole route scan for the worst body pitch and vertical step jump
+	# (this catches a kink at a joint or switch).
+	var sc_max_pitch := 0.0
+	var sc_max_pitch_s := 0.0
+	var sc_max_step := 0.0
+	var sc_max_step_s := 0.0
+	var sc_max_jump := 0.0
+	var sc_max_jump_s := 0.0
+	var sc_max_pitch_jump := 0.0
+	var sc_max_pitch_jump_s := 0.0
+	var prev_y := 0.0
+	var prev_pitch := 0.0
+	var prev_s := 0.0
+	var prev_step := 0.0
+	var prev_pstep := 0.0
+	var sc_s := 15.0
+	while sc_s <= path.length - 15.0:
+		var tf: Transform3D = path.transform_vehicle(sc_s, half_max)
+		var pdeg: float = _pitch_deg(tf)
+		var oy: float = tf.origin.y
+		if absf(pdeg) > sc_max_pitch:
+			sc_max_pitch = absf(pdeg)
+			sc_max_pitch_s = sc_s
+		if prev_s > 0.0:
+			var d: float = sc_s - prev_s
+			var st: float = absf(oy - prev_y) / d
+			var pst: float = absf(pdeg - prev_pitch) / d
+			if st > sc_max_step:
+				sc_max_step = st
+				sc_max_step_s = sc_s
+			if prev_step > 0.0:
+				var jp: float = absf(st - prev_step)
+				if jp > sc_max_jump:
+					sc_max_jump = jp
+					sc_max_jump_s = sc_s
+				var pjp: float = absf(pst - prev_pstep)
+				if pjp > sc_max_pitch_jump:
+					sc_max_pitch_jump = pjp
+					sc_max_pitch_jump_s = sc_s
+			prev_step = st
+			prev_pstep = pst
+		prev_y = oy
+		prev_pitch = pdeg
+		prev_s = sc_s
+		sc_s += 0.5
+	print("[PITCH_PROOF] scan: half_m=%.2f max_pitch_deg=%.4f at_s=%.1f max_body_step=%.5f at_s=%.1f max_step_jump=%.5f at_s=%.1f max_pitch_step_jump=%.5f at_s=%.1f" % [half_max, sc_max_pitch, sc_max_pitch_s, sc_max_step, sc_max_step_s, sc_max_jump, sc_max_jump_s, sc_max_pitch_jump, sc_max_pitch_jump_s])
+	# 4. Camera vertical step per metre and pitch steps over the steepest
+	# section and across the profile joint, in chase and cab views.
+	for mode in ["chase", "cab"]:
+		var steep_res: Dictionary = _run_motion_probe(session, path, world, mode, steep_s - 90.0, 20.0, 480, steep_s, 50.0, front_offset)
+		print("[PITCH_PROOF] motion steep %s: frames=%d cam_step_max=%.5f cam_step_mean=%.5f grade_mean=%.5f cam_dev_max=%.5f cam_step_jump=%.5f body_step_max=%.5f body_dev_max=%.5f pitch_max_deg=%.4f pitch_step_jump=%.5f" % [
+			mode, int(steep_res["n"]), float(steep_res["cam_step_max"]), float(steep_res["cam_step_mean"]), float(steep_res["grade_mean"]), float(steep_res["cam_dev_max"]), float(steep_res["cam_jump_max"]), float(steep_res["body_step_max"]), float(steep_res["body_dev_max"]), float(steep_res["pitch_deg_max"]), float(steep_res["pitch_step_jump_max"])])
+		var joint_res: Dictionary = _run_motion_probe(session, path, world, mode, joint_s - 45.0, 20.0, 240, joint_s, 15.0, front_offset)
+		print("[PITCH_PROOF] motion joint %s: frames=%d cam_step_max=%.5f cam_step_mean=%.5f grade_mean=%.5f cam_dev_max=%.5f cam_step_jump=%.5f body_step_max=%.5f body_dev_max=%.5f pitch_max_deg=%.4f pitch_step_jump=%.5f" % [
+			mode, int(joint_res["n"]), float(joint_res["cam_step_max"]), float(joint_res["cam_step_mean"]), float(joint_res["grade_mean"]), float(joint_res["cam_dev_max"]), float(joint_res["cam_jump_max"]), float(joint_res["body_step_max"]), float(joint_res["body_dev_max"]), float(joint_res["pitch_deg_max"]), float(joint_res["pitch_step_jump_max"])])
+	# 5. Same-position frames: steepest section and profile joint, cab + chase.
+	# Optional overrides pin the frame locations so before and after frames are
+	# taken from the same camera positions even when the worst kink moves.
+	var frame_steep: float = steep_s
+	var frame_joint: float = joint_s
+	if OS.get_environment("OW_PROOF_FRAME_STEEP_S") != "":
+		frame_steep = float(OS.get_environment("OW_PROOF_FRAME_STEEP_S"))
+	if OS.get_environment("OW_PROOF_FRAME_JOINT_S") != "":
+		frame_joint = float(OS.get_environment("OW_PROOF_FRAME_JOINT_S"))
+	await _frame_view(host, session, path, frame_steep, front_offset, "chase", "steep", "06_steep_chase.png")
+	await _frame_view(host, session, path, frame_steep, front_offset, "cab", "steep", "07_steep_cab.png")
+	await _frame_view(host, session, path, frame_joint, front_offset, "chase", "joint", "08_joint_chase.png")
+	await _frame_view(host, session, path, frame_joint, front_offset, "cab", "joint", "09_joint_cab.png")
+
+
 func run(host, out_dir: String) -> void:
 	dir = out_dir
 	DirAccess.make_dir_recursive_absolute(dir)
 	no_shots = OS.get_environment("OW_DRIVE_NO_SHOTS").strip_edges() != ""
+	frames_only = OS.get_environment("OW_PROOF_FRAMES_ONLY").strip_edges() != ""
 	zip = OS.get_environment("OW_NWR_ZIP").strip_edges()
 	if zip == "" or not FileAccess.file_exists(zip):
 		_fail("OW_NWR_ZIP is not set or missing: '%s'" % zip)
@@ -184,6 +469,11 @@ func run(host, out_dir: String) -> void:
 	var path = host.path
 	var sim = session.sim
 	session.set_process(false)
+	if frames_only:
+		await _pitch_vibration_proof(host, world, session, path)
+		print("[DRIVE_PROOF] RESULT %s frames=%d frames_only" % ["FAIL" if failed else "PASS", shots])
+		host.get_tree().quit(1 if failed else 0)
+		return
 	var sf0: float = sim.get_s_front()
 	print("[DRIVE_PROOF] start: train=%s path_len=%.1f s_front=%.2f world_route_first_s=%.2f car_count=%d consist=%.1f throttle=%d brake=%d reverser=%d speed=%.3f kmh pipe=%.1f cyl=%.1f enforce=%s" % [
 		str(session.info.get("name", "")), path.length, sf0, float(world.route_first_s()), sim.car_count(), sim.consist_length(),
@@ -290,6 +580,7 @@ func run(host, out_dir: String) -> void:
 	session.refresh_view()
 	await host._frames(6)
 	await _shot(host, "03_stopped_after_brake.png")
+	await _pitch_vibration_proof(host, world, session, path)
 	# Same-bend geometry frames (before/after comparison): top-down and a low
 	# view along the rails, with the train and HUD hidden so the centreline is
 	# clear. Camera is fixed by s and lateral offset only.

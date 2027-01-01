@@ -1,6 +1,21 @@
 // Buildings from OSM footprints: walls down to the lowest ground, pitched or
 // flat roofs, chimneys, windows and doors. Rules follow the Rust Open World
 // mode (world.rs OwBuilding + builder.rs add_building).
+//
+// Everything here comes from the footprint and its tags:
+//  * height from height / building:levels, else a class default blended with a
+//    footprint-area guess;
+//  * roof shape from roof:shape, or from the class and footprint: houses get a
+//    pitched or hipped roof with ridge, overhang and gable ends, while large
+//    retail, industrial and modern blocks stay flat (parapet, roof plant);
+//  * real window rows and doors are cut into the wall (holes in the wall face
+//    with reveals, recessed glass, frames and sills), with the main door and
+//    shopfront on the wall that faces a road;
+//  * three simple detail levels by distance from the driven line: near walls
+//    carry full openings and frames, middle walls carry simple recessed
+//    openings, far walls and roofs keep the silhouette only.
+// One shared material set (sc_building) serves every building type: the vertex
+// colours and alpha pick the wall finish and roof finish.
 #include "scenery_util.hpp"
 
 #include <cctype>
@@ -32,8 +47,31 @@ bool is_flat_roof_kind(const std::string& k) {
                     "train_station", "transportation", "school", "university", "college", "hospital"});
 }
 
-// Best height estimate in metres (Rust corridor.rs Building::estimated_height_m).
-double estimated_height(const Tags& t, const std::string& kind) {
+// Footprint-area height guess per class, in metres. Small houses read as one
+// or two storeys; wide sheds and halls gain a little height with area, but the
+// area never turns a warehouse into a tower.
+double area_height_guess(const std::string& kind, double area) {
+  if (in_set(kind, {"industrial", "warehouse", "factory", "hangar"}))
+    return 8.0 + clampd(std::log2(std::max(area, 250.0) / 300.0), 0.0, 3.0) * 1.8;
+  if (in_set(kind, {"commercial", "retail", "office", "supermarket", "school", "university", "college", "hospital",
+                    "station", "train_station", "transportation"}))
+    return 4.2 + 3.1 * clampd(std::round(area / 420.0), 1.0, 5.0);
+  if (in_set(kind, {"apartments", "residential", "dormitory"}))
+    return 3.4 + 3.0 * clampd(std::round(area / 260.0), 1.0, 6.0);
+  if (kind == "bungalow") return 4.0 + 1.2 * clampd(area / 160.0, 0.0, 1.0);
+  if (in_set(kind, {"garage", "garages", "shed", "hut", "carport"}))
+    return 2.8 + clampd(area / 40.0, 0.0, 1.5);
+  if (in_set(kind, {"greenhouse", "glasshouse"})) return 3.2 + clampd(area / 500.0, 0.0, 2.0);
+  if (in_set(kind, {"church", "cathedral", "chapel"})) return 10.0 + clampd(area / 500.0, 0.0, 5.0);
+  if (is_house(kind) || kind.empty())
+    return 4.8 + 2.7 * clampd(std::round(area / 95.0), 1.0, 3.0);
+  return 5.5 + 2.8 * clampd(std::round(area / 140.0), 1.0, 4.0);
+}
+
+// Best height estimate in metres. Explicit tags win; otherwise a class default
+// blended with the footprint-area guess (Rust corridor.rs Building::estimated_height_m
+// gives the class defaults).
+double estimated_height(const Tags& t, const std::string& kind, double area) {
   double h = 0;
   if (t.has("height")) h = t.number("height", 0.0);
   if (h > 0.0) {
@@ -45,16 +83,39 @@ double estimated_height(const Tags& t, const std::string& kind) {
     double lv = t.number("building:levels", 0.0);
     if (lv > 0.0) return clampd(lv * 3.1 + 0.6, 2.0, 300.0);
   }
-  if (in_set(kind, {"house", "detached", "semidetached_house", "bungalow", "terrace"})) return 7.0;
-  if (in_set(kind, {"apartments", "residential", "dormitory"})) return 12.0;
-  if (in_set(kind, {"church", "cathedral", "chapel"})) return 14.0;
-  if (in_set(kind, {"station", "train_station", "transportation"})) return 9.0;
-  if (in_set(kind, {"industrial", "warehouse", "factory", "hangar"})) return 10.0;
-  if (in_set(kind, {"commercial", "retail", "office", "supermarket"})) return 9.0;
-  if (in_set(kind, {"school", "university", "college", "hospital"})) return 11.0;
-  if (in_set(kind, {"garage", "garages", "shed", "hut", "roof", "carport"})) return 3.2;
-  if (in_set(kind, {"greenhouse", "glasshouse"})) return 4.0;
-  return 8.0;
+  double class_h = 8.0;
+  if (in_set(kind, {"house", "detached", "semidetached_house", "bungalow", "terrace"})) class_h = 7.0;
+  else if (in_set(kind, {"apartments", "residential", "dormitory"})) class_h = 12.0;
+  else if (in_set(kind, {"church", "cathedral", "chapel"})) class_h = 14.0;
+  else if (in_set(kind, {"station", "train_station", "transportation"})) class_h = 9.0;
+  else if (in_set(kind, {"industrial", "warehouse", "factory", "hangar"})) class_h = 10.0;
+  else if (in_set(kind, {"commercial", "retail", "office", "supermarket"})) class_h = 9.0;
+  else if (in_set(kind, {"school", "university", "college", "hospital"})) class_h = 11.0;
+  else if (in_set(kind, {"garage", "garages", "shed", "hut", "roof", "carport"})) class_h = 3.2;
+  else if (in_set(kind, {"greenhouse", "glasshouse"})) class_h = 4.0;
+  double area_h = area_height_guess(kind, area);
+  double mix = kind.empty() ? 1.0 : 0.35;
+  return clampd(class_h * (1.0 - mix) + area_h * mix, 2.0, 300.0);
+}
+
+// Large retail, industrial and modern blocks keep flat roofs. Data tags decide:
+// explicit roof:shape=flat wins everywhere; large commercial/retail/office/
+// school/hospital footprints and multi-storey offices are flat; houses,
+// cottages and low-rise residential always get pitched roofs.
+bool is_flat_block(const std::string& kind, double area, double levels, const Tags& t) {
+  if (in_set(kind, {"industrial", "warehouse", "factory", "hangar", "garage", "garages", "shed", "carport",
+                    "greenhouse", "glasshouse", "roof"}))
+    return true;
+  if (in_set(kind, {"retail", "supermarket", "commercial", "office", "station", "train_station", "transportation",
+                    "school", "university", "college", "hospital"}))
+    return area >= 180.0 || levels >= 3.0;
+  if (in_set(kind, {"apartments", "residential", "dormitory"})) {
+    if (t.has("building:architecture") &&
+        lower_str(t.get("building:architecture")).find("modern") != std::string::npos)
+      return true;
+    return false;
+  }
+  return false;
 }
 
 // Fallback pitched roof shape when OSM has no roof:shape tag (builder.rs).
@@ -70,34 +131,6 @@ std::string fallback_roof_shape(const std::string& kind, double r) {
   return "gabled";
 }
 
-// Wall colour (Rust mesh.rs wall_colour: the fallback colour used when no
-// wall texture applies).
-Col wall_colour_of(const std::string& kind, double h_wall, bool shop) {
-  Col base{0.66f, 0.62f, 0.56f};
-  if (shop)
-    base = Col{0.84f, 0.78f, 0.64f};
-  else if (in_set(kind, {"house", "detached", "semidetached_house", "bungalow", "terrace", "farmhouse", "residential"}))
-    base = Col{0.74f, 0.67f, 0.57f};
-  else if (in_set(kind, {"apartments", "dormitory"}))
-    base = Col{0.62f, 0.59f, 0.55f};
-  else if (in_set(kind, {"station", "train_station", "transportation"}))
-    base = Col{0.70f, 0.60f, 0.46f};
-  else if (in_set(kind, {"church", "cathedral", "chapel"}))
-    base = Col{0.60f, 0.59f, 0.55f};
-  else if (in_set(kind, {"industrial", "warehouse", "factory", "hangar"}))
-    base = Col{0.55f, 0.58f, 0.60f};
-  else if (in_set(kind, {"commercial", "retail", "office", "supermarket"}))
-    base = Col{0.58f, 0.62f, 0.66f};
-  else if (in_set(kind, {"school", "university", "college", "hospital"}))
-    base = Col{0.68f, 0.62f, 0.52f};
-  else if (in_set(kind, {"garage", "garages", "shed", "hut", "roof", "carport"}))
-    base = Col{0.48f, 0.44f, 0.38f};
-  else if (in_set(kind, {"greenhouse", "glasshouse"}))
-    base = Col{0.62f, 0.72f, 0.72f};
-  double v = 0.92 + (hash01((long long)std::floor(h_wall * 10.0), 7, 3) - 0.5) * 0.14;
-  return mul(base, v);
-}
-
 Col roof_colour_of(double h_roof, double r) {
   double v = 0.92 + 0.16 * r;
   if (h_roof < 0.66) return mul(Col{0.30f, 0.32f, 0.37f}, v);   // slate
@@ -105,75 +138,138 @@ Col roof_colour_of(double h_roof, double r) {
   return mul(Col{0.50f, 0.38f, 0.31f}, v);                      // rust cladding
 }
 
-// Window: dark reveal, frame, glass. `pa` bottom corner of the wall at local
-// ground, dir along the wall, out outward normal.
-void add_window(Mesh& m, Vec3 pa, Vec3 dir, Vec3 out, double t0, double t1, double y0, double y1, bool sill,
-                double glass_k, bool flip) {
+inline double dot3(Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+
+// One window, shop window or door opening, in wall coordinates: t along the
+// wall from its start, y above that wall's local ground.
+struct Opening {
+  double t0 = 0, t1 = 0, y0 = 0, y1 = 0;
+  int kind = 0;       // 0 window, 1 shop window, 2 door
+  bool sill = false;
+  double glass_k = 1.0;
+};
+
+// Cut-in opening: the wall face already has the hole. This adds the reveal
+// sides down to the recessed pane, the pane (or door leaf), and, at the full
+// detail level, the frame, glazing bars, stone sill and door step.
+void add_opening(Mesh& m, Vec3 pa, Vec3 dir, Vec3 out, const Opening& o, int detail, long long seed, int idx) {
   auto at = [&](double t, double y, double push) { return pa + dir * t + Vec3{0, y, 0} + out * push; };
-  // Keep the winding that makes each quad visible from outside, but light it
-  // with the wall's outward normal (negate the winding normal on walls whose
-  // edge direction and outward normal have the other handedness), so frames
-  // and reveals are shaded like the wall they sit on.
-  auto q = [&](Vec3 a, Vec3 b, Vec3 c, Vec3 d, Col cc) {
-    Vec3 n = face_normal(a, b, c);
-    if (flip) n = Vec3{-n.x, -n.y, -n.z};
-    quad_na(m, a, b, c, d, cc, 1.0f, n);
+  // Emit a quad facing the given normal from either winding.
+  auto qt = [&](Vec3 a, Vec3 b, Vec3 c, Vec3 d, Col cc, Vec3 n) {
+    if (dot3(face_normal(a, b, c), n) < 0.0) std::swap(b, d);
+    std::uint32_t i0 = m.add_vertex(a, n, cc.r, cc.g, cc.b, 1.0f);
+    std::uint32_t i1 = m.add_vertex(b, n, cc.r, cc.g, cc.b, 1.0f);
+    std::uint32_t i2 = m.add_vertex(c, n, cc.r, cc.g, cc.b, 1.0f);
+    std::uint32_t i3 = m.add_vertex(d, n, cc.r, cc.g, cc.b, 1.0f);
+    m.add_tri(i0, i1, i2);
+    m.add_tri(i0, i2, i3);
   };
-  const Col frame_c{0.64f, 0.62f, 0.58f};
-  const Col reveal_c{0.56f, 0.56f, 0.53f};
-  const double fw = 0.085;   // frame face width
-  const double pf = 0.105;   // frame front, proud of the wall
-  const double pg = 0.040;   // glass pane, inset behind the frame face
-  // Glass: dark by day, a little sky sheen on some panes.
-  Col glass{0.075f, 0.10f, 0.135f};
-  glass = mul(glass, glass_k);
-  q(at(t0, y0, pg), at(t1, y0, pg), at(t1, y1, pg), at(t0, y1, pg), glass);
-  // Recessed reveals from the frame front down to the glass.
-  q(at(t0, y0, pf), at(t0, y1, pf), at(t0, y1, pg), at(t0, y0, pg), reveal_c);
-  q(at(t1, y0, pf), at(t1, y1, pf), at(t1, y1, pg), at(t1, y0, pg), mul(reveal_c, 0.76));
-  q(at(t0, y1, pf), at(t1, y1, pf), at(t1, y1, pg), at(t0, y1, pg), mul(reveal_c, 0.62));
-  q(at(t0, y0, pf), at(t1, y0, pf), at(t1, y0, pg), at(t0, y0, pg), mul(reveal_c, 0.90));
-  // Frame border: front faces (top, bottom, left, right).
-  auto bar = [&](double a0, double a1, double b0, double b1) {
-    q(at(a0, b0, pf), at(a1, b0, pf), at(a1, b1, pf), at(a0, b1, pf), frame_c);
-  };
-  bar(t0 - fw, t1 + fw, y1, y1 + fw);
-  bar(t0 - fw, t1 + fw, y0 - fw, y0);
-  bar(t0 - fw, t0, y0, y1);
-  bar(t1, t1 + fw, y0, y1);
-  // Outer sides of the frame back to the wall, so the surround has depth.
-  q(at(t0 - fw, y1 + fw, pf), at(t1 + fw, y1 + fw, pf), at(t1 + fw, y1 + fw, 0.02), at(t0 - fw, y1 + fw, 0.02), mul(frame_c, 0.92));
-  q(at(t0 - fw, y0 - fw, pf), at(t1 + fw, y0 - fw, pf), at(t1 + fw, y0 - fw, 0.02), at(t0 - fw, y0 - fw, 0.02), mul(frame_c, 0.72));
-  q(at(t0 - fw, y0 - fw, pf), at(t0 - fw, y1 + fw, pf), at(t0 - fw, y1 + fw, 0.02), at(t0 - fw, y0 - fw, 0.02), mul(frame_c, 0.86));
-  q(at(t1 + fw, y0 - fw, pf), at(t1 + fw, y1 + fw, pf), at(t1 + fw, y1 + fw, 0.02), at(t1 + fw, y0 - fw, 0.02), mul(frame_c, 0.80));
-  // Glazing bars: a vertical mullion and a transom, standing in front of the pane.
-  if (t1 - t0 > 0.52 && y1 - y0 > 0.60) {
-    double tm = 0.5 * (t0 + t1);
-    double mw = 0.030;
-    double pm = 0.078;
-    q(at(tm - mw, y0, pm), at(tm + mw, y0, pm), at(tm + mw, y1, pm), at(tm - mw, y1, pm), frame_c);
-    q(at(tm - mw, y0, pm), at(tm - mw, y1, pm), at(tm - mw, y1, pg), at(tm - mw, y0, pg), mul(frame_c, 0.74));
-    q(at(tm + mw, y0, pm), at(tm + mw, y1, pm), at(tm + mw, y1, pg), at(tm + mw, y0, pg), mul(frame_c, 0.66));
-    double yt = y0 + (y1 - y0) * 0.58;
-    q(at(t0, yt - 0.026, pm - 0.004), at(t1, yt - 0.026, pm - 0.004), at(t1, yt + 0.026, pm - 0.004), at(t0, yt + 0.026, pm - 0.004), frame_c);
-    q(at(t0, yt + 0.026, pm - 0.004), at(t1, yt + 0.026, pm - 0.004), at(t1, yt + 0.026, pg), at(t0, yt + 0.026, pg), mul(frame_c, 0.68));
+  const Col frame_c{0.62f, 0.60f, 0.56f};
+  const Col reveal_c{0.47f, 0.46f, 0.43f};
+  const double depth = o.kind == 2 ? 0.19 : 0.14;
+  const Vec3 up{0, 1, 0};
+  const Vec3 n_out = out, n_in = out * -1.0;
+  // Reveal sides, from the wall face back to the pane.
+  qt(at(o.t0, o.y0, 0.0), at(o.t0, o.y0, -depth), at(o.t0, o.y1, -depth), at(o.t0, o.y1, 0.0), reveal_c, dir);
+  qt(at(o.t1, o.y0, 0.0), at(o.t1, o.y0, -depth), at(o.t1, o.y1, -depth), at(o.t1, o.y1, 0.0), mul(reveal_c, 0.78), dir * -1.0);
+  qt(at(o.t0, o.y1, 0.0), at(o.t1, o.y1, 0.0), at(o.t1, o.y1, -depth), at(o.t0, o.y1, -depth), mul(reveal_c, 0.64), up * -1.0);
+  qt(at(o.t0, o.y0, 0.0), at(o.t1, o.y0, 0.0), at(o.t1, o.y0, -depth), at(o.t0, o.y0, -depth), mul(reveal_c, 0.92), up);
+  // Pane or door leaf, set at the back of the reveal.
+  Col pane;
+  if (o.kind == 2) {
+    pane = hash01(seed, 7, 5 + idx) > 0.6 ? Col{0.16f, 0.27f, 0.20f} : Col{0.20f, 0.20f, 0.24f};
+  } else {
+    pane = mul(Col{0.075f, 0.10f, 0.135f}, o.glass_k);
   }
-  if (sill) {
-    // Stone sill: sloping top, front edge and underside, projecting from the wall.
-    double ys = y0 - fw - 0.075;
-    double ps = 0.16;
-    Col sc{0.74f, 0.72f, 0.68f};
-    q(at(t0 - 0.16, ys + 0.055, 0.02), at(t1 + 0.16, ys + 0.055, 0.02), at(t1 + 0.16, ys, ys * 0.0 + ps), at(t0 - 0.16, ys, ps), mul(sc, 0.86));
-    q(at(t0 - 0.16, ys, ps), at(t1 + 0.16, ys, ps), at(t1 + 0.16, ys, 0.02), at(t0 - 0.16, ys, 0.02), mul(sc, 0.70));
-    q(at(t0 - 0.16, ys, 0.02), at(t0 - 0.16, ys + 0.055, 0.02), at(t0 - 0.16, ys + 0.055, ps), at(t0 - 0.16, ys, ps), mul(sc, 0.78));
-    q(at(t1 + 0.16, ys, 0.02), at(t1 + 0.16, ys + 0.055, 0.02), at(t1 + 0.16, ys + 0.055, ps), at(t1 + 0.16, ys, ps), mul(sc, 0.72));
+  qt(at(o.t0, o.y0, -depth), at(o.t1, o.y0, -depth), at(o.t1, o.y1, -depth), at(o.t0, o.y1, -depth), pane, n_out);
+  // Frames and trim: only at the full detail level (near buildings). Middle
+  // and far buildings keep the recessed pane and reveal.
+  if (detail > 0) return;
+  const double pf = -0.035;   // frame face, just behind the wall face
+  const double fw = o.kind == 2 ? 0.085 : 0.075;
+  auto bar = [&](double a0, double a1, double b0, double b1, double push, Col cc) {
+    qt(at(a0, b0, push), at(a1, b0, push), at(a1, b1, push), at(a0, b1, push), cc, n_out);
+  };
+  // Frame border fills the outer edge of the opening.
+  bar(o.t0, o.t1, o.y1 - fw, o.y1, pf, frame_c);
+  bar(o.t0, o.t1, o.y0, o.y0 + fw, pf, mul(frame_c, 0.86));
+  bar(o.t0, o.t0 + fw, o.y0, o.y1, pf, mul(frame_c, 0.94));
+  bar(o.t1 - fw, o.t1, o.y0, o.y1, pf, mul(frame_c, 0.88));
+  // Inner sides of the frame back to the pane so the frame has depth.
+  auto side = [&](Vec3 a, Vec3 b, Vec3 c, Vec3 d, Col cc, Vec3 n) { qt(a, b, c, d, cc, n); };
+  side(at(o.t0 + fw, o.y0 + fw, pf), at(o.t0 + fw, o.y1 - fw, pf), at(o.t0 + fw, o.y1 - fw, -depth), at(o.t0 + fw, o.y0 + fw, -depth),
+       mul(frame_c, 0.72), dir);
+  side(at(o.t1 - fw, o.y0 + fw, pf), at(o.t1 - fw, o.y1 - fw, pf), at(o.t1 - fw, o.y1 - fw, -depth), at(o.t1 - fw, o.y0 + fw, -depth),
+       mul(frame_c, 0.68), dir * -1.0);
+  if (o.kind != 2 && o.t1 - o.t0 > 0.55 && o.y1 - o.y0 > 0.60) {
+    // Glazing bars: a vertical mullion and a transom.
+    double tm = 0.5 * (o.t0 + o.t1), mw = 0.030, pm = pf - 0.012;
+    bar(tm - mw, tm + mw, o.y0 + fw, o.y1 - fw, pm, frame_c);
+    double yt = o.y0 + (o.y1 - o.y0) * 0.58;
+    bar(o.t0 + fw, o.t1 - fw, yt - 0.026, yt + 0.026, pm, frame_c);
+  }
+  if (o.kind != 2 && o.sill) {
+    // Stone sill: a projecting slab under the opening.
+    const Col sc{0.72f, 0.70f, 0.66f};
+    double s0 = o.t0 - 0.12, s1 = o.t1 + 0.12;
+    double yt = o.y0 - 0.02, yb = yt - 0.08, sp = 0.16;
+    qt(at(s0, yt, 0.0), at(s1, yt, 0.0), at(s1, yt, sp), at(s0, yt, sp), mul(sc, 0.92), up);
+    qt(at(s0, yt, sp), at(s1, yt, sp), at(s1, yb, sp), at(s0, yb, sp), mul(sc, 0.90), n_out);
+    qt(at(s0, yb, 0.0), at(s1, yb, 0.0), at(s1, yb, sp), at(s0, yb, sp), mul(sc, 0.66), up * -1.0);
+    qt(at(s0, yb, 0.0), at(s0, yt, 0.0), at(s0, yt, sp), at(s0, yb, sp), mul(sc, 0.80), dir * -1.0);
+    qt(at(s1, yb, 0.0), at(s1, yt, 0.0), at(s1, yt, sp), at(s1, yb, sp), mul(sc, 0.76), dir);
+  }
+  if (o.kind == 2) {
+    // Stone lintel and doorstep.
+    const Col sc{0.70f, 0.68f, 0.64f};
+    bar(o.t0 - 0.12, o.t1 + 0.12, o.y1 + 0.01, o.y1 + 0.15, 0.05, mul(sc, 0.94));
+    double ystep = 0.055;
+    qt(at(o.t0 - 0.16, ystep, 0.0), at(o.t1 + 0.16, ystep, 0.0), at(o.t1 + 0.16, ystep, 0.30), at(o.t0 - 0.16, ystep, 0.30),
+       mul(sc, 0.90), up);
+    qt(at(o.t0 - 0.16, ystep, 0.30), at(o.t1 + 0.16, ystep, 0.30), at(o.t1 + 0.16, 0.0, 0.30), at(o.t0 - 0.16, 0.0, 0.30),
+       mul(sc, 0.80), n_out);
   }
 }
 
-struct WallSample {
-  std::vector<V2> outer;
-  std::vector<std::vector<V2>> holes;
-};
+// True when a road runs in front of this wall (within 16 m, measured from the
+// wall midpoint line to the road edge). No road names or lists: the road grid
+// built from the map data answers the question.
+bool wall_faces_street(const Ctx& c, V2 a, V2 dir, V2 out, double L) {
+  if (L < 1.0) return false;
+  for (double t : {0.2, 0.4, 0.6, 0.8}) {
+    V2 p = a + dir * (L * t);
+    V2 foot, rdir;
+    double d = c.road_grid.nearest_dir(p, &foot, &rdir);
+    if (d < 16.0) {
+      V2 to = foot - p;
+      double l = len(to);
+      if (l > 0.02 && dot(to, out) > 0.15 * l) return true;
+    }
+  }
+  return false;
+}
+
+bool segs_cross(V2 a, V2 b, V2 c, V2 d) {
+  auto sgn = [](double v) { return v > 1e-9 ? 1 : (v < -1e-9 ? -1 : 0); };
+  int o1 = sgn(cross(b - a, c - a)), o2 = sgn(cross(b - a, d - a));
+  int o3 = sgn(cross(d - c, a - c)), o4 = sgn(cross(d - c, b - c));
+  return o1 != o2 && o3 != o4;
+}
+
+// A broken footprint must not stop the rest of the town: reject non-finite
+// points and self-crossing rings, skip only that building.
+bool poly_simple(const std::vector<V2>& p) {
+  const int n = (int)p.size();
+  if (n < 3) return false;
+  for (const V2& q : p)
+    if (!std::isfinite(q.x) || !std::isfinite(q.y)) return false;
+  for (int i = 0; i < n; ++i)
+    for (int j = i + 2; j < n; ++j) {
+      if (i == 0 && j == n - 1) continue;
+      if (segs_cross(p[i], p[(i + 1) % n], p[j], p[(j + 1) % n])) return false;
+    }
+  return true;
+}
 
 }  // namespace
 
@@ -187,13 +283,21 @@ void build_buildings(Ctx& c) {
     std::vector<V2> poly;
     poly.reserve(b.outer.size());
     for (const LatLon& ll : b.outer) {
+      if (!std::isfinite(ll.lat) || !std::isfinite(ll.lon)) { poly.clear(); break; }
       LocalPoint lp = c.proj->to_local(ll);
       poly.push_back({lp.x, lp.north});
     }
     if (poly.size() < 3) continue;
+    if (!poly_simple(poly)) {
+      cnt.buildings_skipped_broken++;
+      continue;
+    }
     double wind = poly_area(poly);  // signed: > 0 = counter-clockwise in (east, north)
     double area = std::fabs(wind);
-    if (area < 4.0) continue;
+    if (area < 4.0) {
+      cnt.buildings_skipped_broken++;
+      continue;
+    }
     V2 cen = poly_centroid(poly);
     Obb bb = oriented_rect(poly);
     double R = std::sqrt(bb.hu * bb.hu + bb.hv * bb.hv);
@@ -282,23 +386,40 @@ void build_buildings(Ctx& c) {
 
     // --- road carriageway: corners and edge midpoints must stay off the road.
     bool blocked_road = false;
-    for (size_t i = 0; i < poly.size() && !blocked_road; ++i) {
+    // --- platforms and water: keep the footprint clear of platform tops and
+    // water areas / river ribbons too.
+    bool blocked_platform = false;
+    bool blocked_water = false;
+    auto check_point = [&](V2 p) {
+      if (c.road_grid.nearest(p) < 0.15) blocked_road = true;
+      if (c.on_platform(p)) blocked_platform = true;
+      if (c.water_grid.inside(p) || c.water_line_grid.nearest(p) < 0.75) blocked_water = true;
+    };
+    check_point(cen);
+    for (size_t i = 0; i < poly.size(); ++i) {
       V2 a = poly[i], e = poly[(i + 1) % poly.size()];
-      V2 mid = (a + e) * 0.5;
-      if (c.road_grid.nearest(a) < 0.15 || c.road_grid.nearest(mid) < 0.15) blocked_road = true;
-      if (c.road_grid.nearest(cen) < 0.15) blocked_road = true;
+      check_point(a);
+      check_point((a + e) * 0.5);
     }
     if (blocked_road) {
       cnt.buildings_skipped_road++;
       continue;
     }
+    if (blocked_platform) {
+      cnt.buildings_skipped_platform++;
+      continue;
+    }
+    if (blocked_water) {
+      cnt.buildings_skipped_water++;
+      continue;
+    }
 
-    // --- heights and roof (world.rs rules)
+    // --- heights and roof
     Tags tags = b.tags;
     if (tags.has("building:levels")) tags.kv["building:levels"] = b.tags.get("building:levels");
-    double height = estimated_height(tags, kind);
+    double height = estimated_height(tags, kind, area);
     if (b.part && kind != "" && (b.tags.has("height") || b.tags.has("building:levels")))
-      height = std::max(estimated_height(tags, kind), 2.5);
+      height = std::max(estimated_height(tags, kind, area), 2.5);
     const std::string tagged_shape = lower_str(b.tags.get("roof:shape"));
     const bool shape_flat = tagged_shape == "flat";
     const bool shape_pitched = in_set(tagged_shape, {"gabled", "hipped", "pyramidal", "half-hipped", "skillion", "gambrel", "mansard"});
@@ -313,32 +434,30 @@ void build_buildings(Ctx& c) {
     double roof_tag = b.tags.has("roof:height") ? b.tags.number("roof:height", 0.0) : -1.0;
     double rect_area = std::max(4.0 * bb.hu * bb.hv, 0.01);
     bool irregular = area < rect_area * 0.80;
-    // Shops, halls, offices and schools are often tagged flat-roofed in OSM, but
-    // in a real town most of them carry a shallow pitched roof. Give every
-    // rectangular one a low-pitch roof unless it is tagged flat or is a small
-    // shed, garage or greenhouse. Irregular footprints stay flat with stacks
-    // and roof plant further below.
-    bool low_pitch = is_flat_roof_kind(kind) && !shape_flat && !irregular &&
-        !in_set(kind, {"garage", "garages", "shed", "carport", "greenhouse", "glasshouse", "roof"});
+    double levels = b.tags.has("building:levels") ? b.tags.number("building:levels", 1.0) : 0.0;
+    if (levels <= 0.0) levels = std::max(1.0, std::floor(std::max(height - fallback_roof, 2.6) / 3.0));
+    levels = clampd(levels, 1.0, 20.0);
+    // Roof class rule: flat block classes stay flat unless the map tags a
+    // pitched shape; houses and the rest get a pitched roof from the class or
+    // the roof:shape tag. Small shops under 180 m2 still take a shallow roof.
+    const bool flat_block = is_flat_block(kind, area, levels, b.tags);
     double roof;
     if (shape_flat) {
       roof = 0.0;
     } else if (roof_tag >= 0.0) {
       roof = clampd(roof_tag, 0.0, 8.0);
-    } else if (shape_pitched || !is_flat_roof_kind(kind)) {
+    } else if (shape_pitched) {
       roof = clampd(fallback_roof, 0.0, 8.0);
-    } else if (low_pitch) {
-      roof = 1.25 + 0.95 * hash01(seed, 3, 44);
-    } else {
+    } else if (flat_block) {
       roof = 0.0;
+    } else {
+      roof = clampd(fallback_roof, 0.0, 8.0);
     }
     bool flat = shape_flat || roof <= 0.6;
     bool pitched = roof > 0.6;
     double roof_rise = (pitched && !irregular) ? std::min(roof, std::max(height - 2.2, 0.4)) : 0.0;
     if (roof_rise < 0.45) { roof_rise = 0.0; flat = true; pitched = false; }
-    double levels = b.tags.has("building:levels") ? b.tags.number("building:levels", 1.0) : 0.0;
-    if (levels <= 0.0) levels = std::max(1.0, std::floor(std::max(height - roof, 2.6) / 3.0));
-    levels = clampd(levels, 1.0, 20.0);
+    double roof_used = pitched ? roof_rise : 0.0;
 
     // --- ground: walls run from the pad (highest ground) down below the lowest ground.
     double g_low = 1e30, g_high = -1e30;
@@ -352,7 +471,18 @@ void build_buildings(Ctx& c) {
     g_high = std::max(g_high, c.ground(cen));
     double pad_y = g_high;
     double base_y = g_low - 0.45;
-    double eaves = pad_y + height - roof_rise;
+    double eaves = pad_y + height - roof_used;
+
+    // --- detail level from the distance to the driven line: nearby buildings
+    // get full openings and trim, middle-distance simple recessed openings,
+    // far buildings only walls, roof, gable ends and chimney.
+    const double lat_dist = std::fabs(off_c);
+    int detail = 0;
+    if (lat_dist > 350.0) detail = 2;
+    else if (lat_dist > 180.0) detail = 1;
+    if (detail == 0) cnt.buildings_lod_full++;
+    else if (detail == 1) cnt.buildings_lod_mid++;
+    else cnt.buildings_lod_far++;
 
     // --- colours
     double h_wall = hash01((long long)std::floor(cen.x * 3.1), (long long)std::floor(cen.y * 1.7), 91);
@@ -380,18 +510,31 @@ void build_buildings(Ctx& c) {
       wall_tint = Col{(float)clampd(wall_tint.r * tv, 0.0, 1.0), (float)clampd(wall_tint.g * tv, 0.0, 1.0), (float)clampd(wall_tint.b * tv, 0.0, 1.0)};
     }
     double h_roof = hash01((long long)std::floor(cen.x * 5.3), (long long)std::floor(cen.y * 2.9), 92);
-    // Roof finish class: 0 slate, 1 clay tile (picked from the same seed as the tone).
+    // Roof finish class: 0 slate, 1 clay tile. A roof:material tag can pick it.
     float roof_class = (pitched && !irregular && h_roof >= 0.66) ? 1.0f : 0.0f;
+    {
+      std::string rmat = lower_str(b.tags.get("roof:material"));
+      if (rmat.find("slate") != std::string::npos) roof_class = 0.0f;
+      else if (rmat.find("tile") != std::string::npos || rmat.find("clay") != std::string::npos) roof_class = 1.0f;
+    }
     Col roof_tint = (!pitched || irregular) ? mul(Col{0.62f, 0.62f, 0.62f}, 0.86 + 0.24 * h_roof) : roof_colour_of(h_roof, h_roof);
     // Photo textures carry the roof colour; the tint stays close to white.
     if (pitched && !irregular)
-      roof_tint = h_roof < 0.66 ? Col{0.86f, 0.90f, 1.00f} : Col{1.00f, 0.90f, 0.82f};
+      roof_tint = roof_class < 0.5f ? Col{0.86f, 0.90f, 1.00f} : Col{1.00f, 0.90f, 0.82f};
     Col flat_roof_c = mul(Col{0.72f, 0.72f, 0.70f}, 0.86 + 0.24 * h_roof);
 
-    // --- walls with damp foot, windows and doors.
+    // --- walls with damp foot, cut openings.
     const int n = (int)poly.size();
     const double plinth_h = 0.55;
-    auto qt = [&](Vec3 a, Vec3 b, Vec3 c, Vec3 d, Col cc) { quad2a(m, a, b, c, d, cc, 1.0f); };
+    bool shop = b.tags.has("shop") || b.tags.has("amenity") || b.tags.has("office") || b.tags.has("tourism");
+    bool commercial_ground = is_commercial(kind) || kind == "station" || kind == "train_station";
+    bool shopfront = shop || commercial_ground;
+
+    // Street-facing walls decide where the door and shopfront go.
+    std::vector<bool> street_wall(n, false);
+    int primary_wall = -1;
+    double best_street = -1.0, best_any = -1.0;
+    int longest_wall = 0;
     for (int i = 0; i < n; ++i) {
       V2 a = poly[i], e = poly[(i + 1) % n];
       V2 ed = e - a;
@@ -400,30 +543,46 @@ void build_buildings(Ctx& c) {
       V2 dir = ed / L;
       double sgn = wind > 0 ? -1.0 : 1.0;  // outward normal (left of a CCW edge points inward)
       V2 out = perp_left(dir) * sgn;
-      bool wflip = (-dir.y * out.x + dir.x * out.y) < 0.0;  // (dir x up) . out < 0 (V2: y is world z)
-      Vec3 A = W(a, base_y), B = W(e, base_y), C2 = W(e, eaves), D = W(a, eaves);
+      if (L > best_any) { best_any = L; longest_wall = i; }
+      bool sf = wall_faces_street(c, a, dir, out, L);
+      street_wall[i] = sf;
+      if (sf && L > best_street) { best_street = L; primary_wall = i; }
+    }
+    if (primary_wall < 0) primary_wall = longest_wall;
+    if (detail == 0 && best_street > 0.0) cnt.buildings_street_facing++;
+
+    for (int i = 0; i < n; ++i) {
+      V2 a = poly[i], e = poly[(i + 1) % n];
+      V2 ed = e - a;
+      double L = len(ed);
+      if (L < 0.05) continue;
+      V2 dir = ed / L;
+      double sgn = wind > 0 ? -1.0 : 1.0;  // outward normal (left of a CCW edge points inward)
+      V2 out = perp_left(dir) * sgn;
       Vec3 nrm = Wdir(out);
+      Vec3 pa = W(a, c.ground(a));
+      Vec3 dir3 = Wdir(dir), out3 = Wdir(out);
       double ga = c.ground(a);
       double damp = 0.64 + 0.14 * hash01((long long)std::floor(a.x * 3.3), (long long)std::floor(e.y * 2.3), 334);
       Col foot = Col{wall_tint.r * (float)(damp * 0.96), wall_tint.g * (float)(damp * 1.03), wall_tint.b * (float)(damp * 0.86)};
-      // Wall quad as two bands: damp foot (ground up to ground+plinth) and clean wall above.
+      Col clean = mul(wall_tint, 0.90);
       double y_foot = std::min(eaves, std::max(ga, base_y + 0.3) + plinth_h);
-      double y0 = std::max(base_y, y_foot - plinth_h - 2.5);  // extends the foot down the buried skirt
-      Vec3 Fa = W(a, y_foot), Fb = W(e, y_foot);
-      Vec3 La = W(a, y0), Lb = W(e, y0);
-      // Godot front faces are the ones whose geometric normal points along the
-      // outward normal; the shader flips the vertex normal on back faces, so a
-      // wall wound the wrong way would be lit as if it faced inward.
-      auto facing_out = [&](Vec3 p0, Vec3 p1, Vec3 p2) {
-        Vec3 fn = face_normal(p0, p1, p2);
-        return fn.x * nrm.x + fn.y * nrm.y + fn.z * nrm.z > 0.0;
+      double y_mid = std::min(eaves, y_foot + 0.35);
+      double y0 = std::max(base_y, y_foot - plinth_h - 2.5);  // buried skirt
+      auto wall_col_at = [&](double y) {
+        if (y <= y_foot) return foot;
+        if (y <= y_mid) return mixc(foot, clean, clampd((y - y_foot) / std::max(y_mid - y_foot, 1e-3), 0.0, 1.0));
+        return mixc(clean, wall_tint, clampd((y - y_mid) / std::max(eaves - y_mid, 1e-3), 0.0, 1.0));
       };
+      // Godot front faces are the ones whose geometric normal points along the
+      // outward normal; the shader flips the vertex normal on back faces.
       auto wall_quad = [&](Vec3 a0, Vec3 a1, Vec3 b0, Vec3 b1, Col ca, Col cb) {
         std::uint32_t i0 = m.add_vertex(a0, nrm, ca.r, ca.g, ca.b, wall_class);
         std::uint32_t i1 = m.add_vertex(b0, nrm, cb.r, cb.g, cb.b, wall_class);
         std::uint32_t i2 = m.add_vertex(b1, nrm, cb.r, cb.g, cb.b, wall_class);
         std::uint32_t i3 = m.add_vertex(a1, nrm, ca.r, ca.g, ca.b, wall_class);
-        if (facing_out(a0, b0, b1)) {
+        Vec3 fn = face_normal(a0, b0, b1);
+        if (fn.x * nrm.x + fn.y * nrm.y + fn.z * nrm.z > 0.0) {
           m.add_tri(i0, i1, i2);
           m.add_tri(i0, i2, i3);
         } else {
@@ -431,104 +590,158 @@ void build_buildings(Ctx& c) {
           m.add_tri(i0, i3, i2);
         }
       };
-      // Damp foot fades into the clean wall over a short blend band, so no
-      // hard colour seam runs across the flat wall (the Rust build used one
-      // quad with a foot-to-wall vertex colour gradient).
-      const double blend_h = 0.35;
-      const double y_mid = std::min(eaves, y_foot + blend_h);
-      Vec3 Ma = W(a, y_mid), Mb = W(e, y_mid);
-      Col clean = mul(wall_tint, 0.90);
-      wall_quad(La, Lb, Fa, Fb, foot, foot);   // foot up to y_foot (constant)
-      wall_quad(Fa, Fb, Ma, Mb, foot, clean);  // smooth foot -> clean blend
-      wall_quad(Ma, Mb, D, C2, clean, wall_tint);  // clean wall to eaves
-      // Ambient occlusion down both corners of the wall (two soft dark bands
-      // on each side, kept just outside the wall plane).
-      for (int cs = 0; cs < 2; ++cs) {
-        double base_t = cs == 0 ? 0.0 : L - 0.30;
-        for (int band = 0; band < 2; ++band) {
-          double wb = band == 0 ? 0.12 : 0.18;
-          double t0 = cs == 0 ? (band == 0 ? 0.0 : 0.12) : (band == 0 ? L - 0.12 : L - 0.30);
-          double t1 = t0 + wb;
-          Col ac = mul(wall_tint, band == 0 ? 0.76 : 0.87);
-          Vec3 q0 = W(a + dir * t0, y0) + nrm * 0.004;
-          Vec3 q1 = W(a + dir * t0, eaves) + nrm * 0.004;
-          Vec3 q2 = W(a + dir * t1, eaves) + nrm * 0.004;
-          Vec3 q3 = W(a + dir * t1, y0) + nrm * 0.004;
-          quad_na(m, q0, q1, q2, q3, ac, wall_class, nrm);
+
+      // --- openings layout for this wall
+      std::vector<Opening> ops;
+      double wall_rise = std::max(eaves - ga, 2.0);
+      if (detail <= 1 && L >= 1.8 && wall_rise >= 2.3) {
+        int storeys = (int)clampd(levels, 1.0, 12.0);
+        // A tall box tagged "1 level" still has upper floors to look at.
+        if (storeys == 1 && wall_rise > 6.2)
+          storeys = (int)clampd(std::floor(wall_rise / 3.2), 1.0, 12.0);
+        double storey_h = std::max(wall_rise / storeys, 2.15);
+        double bay_step = shopfront ? 3.6 : 3.05 + 0.55 * hash01(seed, 13, 31);
+        int bays = std::max(1, (int)std::floor(L / bay_step));
+        bool primary = (i == primary_wall);
+        bool street = street_wall[i];
+        auto add_op = [&](double t0, double t1, double oy0, double oy1, int okind, bool sill, double gk) {
+          if (t0 < 0.22 || t1 > L - 0.22 || t1 - t0 < 0.35) return;
+          if (oy0 < -0.02 || oy1 > wall_rise - 0.16 || oy1 - oy0 < 0.4) return;
+          oy0 = std::max(oy0, 0.0);
+          for (const Opening& o : ops)
+            if (!(t1 <= o.t0 + 0.06 || t0 >= o.t1 - 0.06 || oy1 <= o.y0 + 0.06 || oy0 >= o.y1 - 0.06)) return;
+          Opening o;
+          o.t0 = t0; o.t1 = t1; o.y0 = oy0; o.y1 = oy1; o.kind = okind; o.sill = sill; o.glass_k = gk;
+          ops.push_back(o);
+        };
+        for (int storey = 0; storey < storeys; ++storey) {
+          double floor_base = storey * storey_h;
+          double top_limit = storey_h * (storey + 1.0) - 0.36;
+          if (storey == 0) {
+            // Front door on the street-facing (or longest) wall. Garages, sheds
+            // and carports get a wider vehicle door.
+            if (primary && wall_rise > 2.45) {
+              bool wide_door = in_set(kind, {"garage", "garages", "shed", "carport"});
+              double door_w = wide_door ? 2.35 : 1.02;
+              double door_h = wide_door ? 2.12 : 2.28;
+              double td = L * 0.5;
+              add_op(td - door_w * 0.5, td + door_w * 0.5, 0.0, std::min(door_h, wall_rise - 0.2), 2, false, 1.0);
+            }
+            // Shopfront: large display windows on the street wall in every bay
+            // that the door does not use.
+            if (shopfront && street && storey_h > 2.25) {
+              double shop_top = clampd(std::min(2.55, storey_h - 0.30), 1.95, 3.0);
+              double pier = 0.40;
+              double bw = L / bays;
+              for (int bay = 0; bay < bays; ++bay) {
+                double t0 = bay * bw + pier * 0.5, t1 = (bay + 1) * bw - pier * 0.5;
+                if (t1 - t0 < 1.15) continue;
+                if (primary) {
+                  double dt0 = L * 0.5 - 0.75, dt1 = L * 0.5 + 0.75;
+                  if (!(t1 <= dt0 - 0.15 || t0 >= dt1 + 0.15)) continue;
+                }
+                double gk = 0.8 + 0.5 * hash01(seed, 61, (long long)(i * 17 + bay));
+                add_op(t0, t1, 0.68, shop_top, 1, false, gk);
+              }
+            }
+          }
+          // Standard window rows on every wall, except the ground storey that
+          // the big shopfront already fills.
+          bool skip_row = shopfront && street && storey == 0;
+          if (!skip_row) {
+            for (int bay = 0; bay < bays; ++bay) {
+              double bw = L / bays;
+              double tc = bw * (bay + 0.5);
+              if (tc < 0.95 || L - tc < 0.95) continue;
+              if (primary && storey == 0 && std::fabs(tc - L * 0.5) < 1.05) continue;
+              double v_hash = hash01(seed, 29 + storey, (long long)(bay + i * 53));
+              double w, hgt;
+              bool sill;
+              if (commercial_ground && !shopfront) {
+                w = 1.05 + 0.15 * v_hash;
+                hgt = 1.25 + 0.15 * v_hash;
+                sill = true;
+              } else {
+                w = 0.88 + 0.22 * v_hash;
+                hgt = clampd(std::min(1.20 + 0.18 * v_hash, storey_h - 0.52), 0.9, 3.0);
+                sill = storey > 0 || hash01(seed, 31, (long long)(bay + i * 53)) > 0.35;
+              }
+              double top_lim = std::min(top_limit, wall_rise - 0.24);
+              double yy0 = storey == 0 ? clampd(std::min(floor_base + 0.86, top_lim - hgt), floor_base + 0.25, top_lim)
+                                       : clampd(std::min(floor_base + 0.76, top_lim - hgt), floor_base + 0.25, top_lim);
+              if (yy0 + hgt > wall_rise - 0.16) continue;
+              double gk = 0.75 + 0.75 * hash01(seed, 43 + storey, (long long)(bay + i * 53));
+              if (hash01(seed, 57 + storey, (long long)(bay + i * 53)) > 0.86) gk = 2.3;  // sky sheen
+              add_op(tc - w * 0.5, tc + w * 0.5, yy0, yy0 + hgt, 0, sill, gk);
+            }
+          }
         }
       }
 
-      // Openings: from this wall's local ground upward, kept under the eaves.
-      bool shop = b.tags.has("shop") || b.tags.has("amenity") || b.tags.has("office") || b.tags.has("tourism");
-      bool commercial_ground = is_commercial(kind) || kind == "station" || kind == "train_station";
-      bool house_front = (is_house(kind) || kind == "apartments") && i == 0 && L >= 3.0;
-      if (L >= 2.0 && eaves - ga >= 2.3) {
-        Vec3 pa = W(a, ga);
-        Vec3 dir3 = Wdir(dir), out3 = Wdir(out);
-        double wall_rise = std::max(eaves - ga, 2.0);
-        bool shopfront = shop || commercial_ground;
-        int storeys = (int)clampd(levels, 1.0, 6.0);
-        // A tall box tagged "1 level" still has upper floors to look at (Rust places
-        // window rows by wall height, not only by the level tag).
-        if (storeys == 1 && wall_rise > 6.2)
-          storeys = (int)clampd(std::floor(wall_rise / 3.2), 1.0, 6.0);
-        double storey_h = std::max(wall_rise / storeys, 2.15);
-        double bay_step = (is_commercial(kind) || shop) ? 3.6 : 3.05 + 0.55 * hash01(seed, 13, 31);
-        int bays = std::max(1, (int)std::floor(L / bay_step));
-        for (int storey = 0; storey < storeys; ++storey) {
-          if (storey == 0 && house_front) {
-            // Recessed front door with frame, lintel and step.
-            double t_door = L * 0.5, d0 = t_door - 0.5, d1 = t_door + 0.5;
-            auto at = [&](double t, double y, double push) { return pa + dir3 * t + Vec3{0, y, 0} + out3 * push; };
-            auto qt = [&](Vec3 a, Vec3 b, Vec3 c, Vec3 d, Col cc) {
-              Vec3 n = face_normal(a, b, c);
-              if (wflip) n = Vec3{-n.x, -n.y, -n.z};
-              quad_na(m, a, b, c, d, cc, 1.0f, n);
-            };
-            qt(at(d0 - 0.22, -0.05, 0.012), at(d1 + 0.22, -0.05, 0.012), at(d1 + 0.22, 2.38, 0.012), at(d0 - 0.22, 2.38, 0.012),
-                  Col{0.22f, 0.22f, 0.24f});
-            qt(at(d0 - 0.26, 2.38, 0.06), at(d1 + 0.26, 2.38, 0.06), at(d1 + 0.26, 2.52, 0.06), at(d0 - 0.26, 2.52, 0.06),
-                  Col{0.72f, 0.70f, 0.66f});
-            qt(at(d0 - 0.09, 0.0, 0.030), at(d1 + 0.09, 0.0, 0.030), at(d1 + 0.09, 2.29, 0.030), at(d0 - 0.09, 2.29, 0.030),
-                  Col{0.86f, 0.86f, 0.84f});
-            Col door = hash01(seed, 7, 5) > 0.6 ? Col{0.16f, 0.27f, 0.20f} : Col{0.20f, 0.20f, 0.24f};
-            qt(at(d0, 0.0, 0.042), at(d1, 0.0, 0.042), at(d1, 2.2, 0.042), at(d0, 2.2, 0.042), door);
-            qt(at(d0 - 0.24, -0.02, 0.30), at(d1 + 0.24, -0.02, 0.30), at(d1 + 0.24, 0.06, 0.30), at(d0 - 0.24, 0.06, 0.30),
-                  Col{0.62f, 0.61f, 0.58f});
-          }
-          if (storey == 0 && shopfront) {
-            double t0 = std::max(L * 0.12, 0.5), t1 = L - t0;
-            double shop_top = clampd(std::min(2.55, storey_h - 0.38), 1.9, 3.0);
-            if (t1 - t0 > 1.4 && L > 3.0 && shop_top > 1.4) {
-              double gk = 0.8 + 0.5 * hash01(seed, 61, i);
-              add_window(m, pa, dir3, out3, t0, t1, 0.75, shop_top, false, gk, wflip);
+      // --- wall face: simple bands at far LOD or without openings, otherwise a
+      // triangulated face with rectangular holes for every opening.
+      bool holes_drawn = false;
+      if (detail <= 1 && !ops.empty()) {
+        std::vector<double> ys = {base_y, clampd(y_foot, base_y, eaves), clampd(y_mid, base_y, eaves), eaves};
+        std::sort(ys.begin(), ys.end());
+        ys.erase(std::unique(ys.begin(), ys.end(), [](double u, double v) { return std::fabs(u - v) < 1e-4; }), ys.end());
+        std::vector<V2> outer2;
+        for (double yy : ys) outer2.push_back({0.0, yy});
+        for (int k = (int)ys.size() - 1; k >= 0; --k) outer2.push_back({L, ys[k]});
+        std::vector<Opening> valid_ops;
+        std::vector<std::vector<V2>> holes2;
+        for (const Opening& o : ops) {
+          double ya = ga + o.y0, yb = ga + o.y1;
+          if (ya <= base_y + 0.02 || yb >= eaves - 0.02) continue;
+          valid_ops.push_back(o);
+          holes2.push_back({{o.t0, ya}, {o.t1, ya}, {o.t1, yb}, {o.t0, yb}});
+        }
+        std::vector<V2> flat;
+        std::vector<Tri> tris = triangulate(outer2, holes2, &flat);
+        if (!tris.empty()) {
+          for (const Tri& t : tris) {
+            const V2& qa = flat[(size_t)t.a];
+            const V2& qb = flat[(size_t)t.b];
+            const V2& qc = flat[(size_t)t.c];
+            Vec3 p0 = W(a + dir * qa.x, qa.y), p1 = W(a + dir * qb.x, qb.y), p2 = W(a + dir * qc.x, qc.y);
+            Col c0 = wall_col_at(qa.y), c1 = wall_col_at(qb.y), c2 = wall_col_at(qc.y);
+            if (dot3(face_normal(p0, p1, p2), nrm) < 0.0) {
+              std::swap(p1, p2);
+              std::swap(c1, c2);
             }
+            std::uint32_t i0 = m.add_vertex(p0, nrm, c0.r, c0.g, c0.b, wall_class);
+            std::uint32_t i1 = m.add_vertex(p1, nrm, c1.r, c1.g, c1.b, wall_class);
+            std::uint32_t i2 = m.add_vertex(p2, nrm, c2.r, c2.g, c2.b, wall_class);
+            m.add_tri(i0, i1, i2);
           }
-          for (int bay = 0; bay < bays; ++bay) {
-            if (shopfront && storey == 0) continue;
-            double bay_w = L / bays;
-            double tc = bay_w * (bay + 0.5);
-            if (tc < 1.0 || L - tc < 1.0) continue;
-            if (house_front && std::fabs(tc - L * 0.5) < 1.1) continue;
-            double v_hash = hash01(seed, 29 + storey, (long long)bay);
-            double w, hgt, sill;
-            if (commercial_ground) {
-              w = 1.05 + 0.15 * v_hash;
-              hgt = 1.25 + 0.15 * v_hash;
-              sill = true;
-            } else {
-              w = 0.88 + 0.22 * v_hash;
-              hgt = clampd(std::min(1.20 + 0.18 * v_hash, storey_h - 0.52), 0.9, 3.0);
-              sill = storey > 0 || hash01(seed, 31, (long long)bay) > 0.35;
-            }
-            double floor_base = storey * storey_h;
-            double top_limit = storey_h * (storey + 1.0) - 0.38;
-            double y0 = storey == 0 ? clampd(std::min(floor_base + 0.86, top_limit - hgt), floor_base + 0.25, top_limit)
-                                   : clampd(std::min(floor_base + 0.76, top_limit - hgt), floor_base + 0.25, top_limit);
-            if (y0 + hgt > wall_rise - 0.15) continue;
-            double gk = 0.75 + 0.75 * hash01(seed, 43 + storey, (long long)bay);
-            if (hash01(seed, 57 + storey, (long long)bay) > 0.86) gk = 2.3;  // sky sheen
-            add_window(m, pa, dir3, out3, tc - w * 0.5, tc + w * 0.5, y0, y0 + hgt, sill > 0.5, gk, wflip);
+          holes_drawn = true;
+          for (size_t k = 0; k < valid_ops.size(); ++k)
+            add_opening(m, pa, dir3, out3, valid_ops[k], detail, seed, (int)(i * 101 + k));
+        }
+      }
+      if (!holes_drawn) {
+        // Simple wall bands (far LOD or a wall without openings).
+        Vec3 Fa = W(a, y_foot), Fb = W(e, y_foot);
+        Vec3 La = W(a, y0), Lb = W(e, y0);
+        Vec3 Ma = W(a, y_mid), Mb = W(e, y_mid);
+        Vec3 D = W(a, eaves), C2 = W(e, eaves);
+        wall_quad(La, Lb, Fa, Fb, foot, foot);
+        wall_quad(Fa, Fb, Ma, Mb, foot, clean);
+        wall_quad(Ma, Mb, D, C2, clean, wall_tint);
+      }
+      // Ambient occlusion down both corners of the near walls.
+      if (detail == 0) {
+        for (int cs = 0; cs < 2; ++cs) {
+          for (int band = 0; band < 2; ++band) {
+            double wb = band == 0 ? 0.12 : 0.18;
+            double t0 = cs == 0 ? (band == 0 ? 0.0 : 0.12) : (band == 0 ? L - 0.12 : L - 0.30);
+            double t1 = t0 + wb;
+            Col ac = mul(wall_tint, band == 0 ? 0.76 : 0.87);
+            Vec3 q0 = W(a + dir * t0, y0) + nrm * 0.004;
+            Vec3 q1 = W(a + dir * t0, eaves) + nrm * 0.004;
+            Vec3 q2 = W(a + dir * t1, eaves) + nrm * 0.004;
+            Vec3 q3 = W(a + dir * t1, y0) + nrm * 0.004;
+            quad_na(m, q0, q1, q2, q3, ac, wall_class, nrm);
           }
         }
       }
@@ -540,12 +753,12 @@ void build_buildings(Ctx& c) {
     auto rp = [&](double a, double b, double y) { return ax_c + ax_u * a + ax_v * b + Vec3{0, y, 0}; };
     const double ov = 0.38;
     const double eu = bb.hu + ov, ev = bb.hv + ov;
-    const double slope = bb.hv > 0.2 ? roof_rise / bb.hv : 0.0;
+    const double slope = bb.hv > 0.2 ? roof_used / bb.hv : 0.0;
     const double y_e = eaves - ov * slope;
-    const double y_r = eaves + roof_rise;
+    const double y_r = eaves + roof_used;
     const double thick = 0.16;
 
-    if (flat || roof_rise <= 0.0) {
+    if (flat || roof_used <= 0.0) {
       // Flat roof: felt/gravel top (slate class, grey tint).
       {
         std::vector<V2> flat_pts;
@@ -571,49 +784,57 @@ void build_buildings(Ctx& c) {
         qw(t0, t1, i1, i0, mul(pc, 0.92));
         qw(k0, k1, i1, i0, mul(pc, 0.8));
       }
-      // Cornice band under the parapet: a projecting string course that reads
-      // as a real wall top from the far side of town.
-      for (int i = 0; i < n; ++i) {
-        V2 a = poly[i], e = poly[(i + 1) % n];
-        V2 ed = e - a;
-        double L = len(ed);
-        if (L < 0.3) continue;
-        V2 dir = ed / L;
-        double sgn = wind > 0 ? -1.0 : 1.0;
-        V2 out = perp_left(dir) * sgn;
-        Vec3 nrm = Wdir(out);
-        const double ch = 0.24, cp = 0.07;
-        Col cor = mul(wall_tint, 1.10);
-        Vec3 c0 = W(a, eaves - ch) + nrm * cp, c1 = W(e, eaves - ch) + nrm * cp;
-        Vec3 c2 = W(e, eaves) + nrm * cp, c3 = W(a, eaves) + nrm * cp;
-        qw(c0, c1, c2, c3, cor);
-        qw(c3, c2, W(e, eaves), W(a, eaves), mul(cor, 1.04));
-        qw(c0, c1, W(e, eaves - ch), W(a, eaves - ch), mul(cor, 0.72));
+      // Cornice band under the parapet: full-detail walls only.
+      if (detail == 0) {
+        for (int i = 0; i < n; ++i) {
+          V2 a = poly[i], e = poly[(i + 1) % n];
+          V2 ed = e - a;
+          double L = len(ed);
+          if (L < 0.3) continue;
+          V2 dir = ed / L;
+          double sgn = wind > 0 ? -1.0 : 1.0;
+          V2 out = perp_left(dir) * sgn;
+          Vec3 nrm = Wdir(out);
+          const double ch = 0.24, cp = 0.07;
+          Col cor = mul(wall_tint, 1.10);
+          Vec3 c0 = W(a, eaves - ch) + nrm * cp, c1 = W(e, eaves - ch) + nrm * cp;
+          Vec3 c2 = W(e, eaves) + nrm * cp, c3 = W(a, eaves) + nrm * cp;
+          qw(c0, c1, c2, c3, cor);
+          qw(c3, c2, W(e, eaves), W(a, eaves), mul(cor, 1.04));
+          qw(c0, c1, W(e, eaves - ch), W(a, eaves - ch), mul(cor, 0.72));
+        }
       }
-      // Chimney stacks and roof plant on the flat roof.
+      // Older flat-roofed houses keep chimney stacks; large retail, industrial
+      // and modern blocks get roof plant instead.
       if (bb.hu > 1.8 && bb.hv > 1.8) {
-        int nch = hash01(seed, 81, 5) > 0.55 ? 2 : 1;
-        for (int k = 0; k < nch; ++k) {
-          double uo = (hash01(seed, 83, k) - 0.5) * bb.hu * 1.1;
-          double vo = (k == 0 ? 0.32 : -0.32) * bb.hv * (0.6 + 0.5 * hash01(seed, 84, k));
-          double sh = 0.85 + 0.55 * hash01(seed, 85, k);
-          Col chim = hash01(seed, 87, k) > 0.5 ? Col{0.52f, 0.42f, 0.35f} : mul(wall_tint, 0.80);
-          Vec3 base = rp(uo, vo, eaves - 0.05);
-          box(m, Vec3{base.x, eaves + sh * 0.5, base.z}, ax_u, Vec3{0, 1, 0}, ax_v, 0.34, sh * 0.5 + 0.06, 0.34, chim);
-          box(m, Vec3{base.x, eaves + sh + 0.07, base.z}, ax_u, Vec3{0, 1, 0}, ax_v, 0.42, 0.07, 0.42, mul(chim, 0.78));
-          for (int p = 0; p < 2; ++p) {
-            Vec3 pc{base.x + ax_u.x * (p ? 0.15 : -0.15), eaves + sh + 0.30, base.z + ax_u.z * (p ? 0.15 : -0.15)};
-            box(m, pc, ax_u, Vec3{0, 1, 0}, ax_v, 0.09, 0.17, 0.09, Col{0.56f, 0.34f, 0.24f});
+        bool flat_house = !flat_block && !in_set(kind, {"garage", "garages", "shed", "carport", "greenhouse", "glasshouse", "roof"});
+        if (flat_house) {
+          int nch = hash01(seed, 81, 5) > 0.55 ? 2 : 1;
+          for (int k = 0; k < nch; ++k) {
+            double uo = (hash01(seed, 83, k) - 0.5) * bb.hu * 1.1;
+            double vo = (k == 0 ? 0.32 : -0.32) * bb.hv * (0.6 + 0.5 * hash01(seed, 84, k));
+            double sh = 0.85 + 0.55 * hash01(seed, 85, k);
+            Col chim = hash01(seed, 87, k) > 0.5 ? Col{0.52f, 0.42f, 0.35f} : mul(wall_tint, 0.80);
+            Vec3 base = rp(uo, vo, eaves - 0.05);
+            box(m, Vec3{base.x, eaves + sh * 0.5, base.z}, ax_u, Vec3{0, 1, 0}, ax_v, 0.34, sh * 0.5 + 0.06, 0.34, chim);
+            box(m, Vec3{base.x, eaves + sh + 0.07, base.z}, ax_u, Vec3{0, 1, 0}, ax_v, 0.42, 0.07, 0.42, mul(chim, 0.78));
+            if (detail == 0) {
+              for (int p = 0; p < 2; ++p) {
+                Vec3 pc{base.x + ax_u.x * (p ? 0.15 : -0.15), eaves + sh + 0.30, base.z + ax_u.z * (p ? 0.15 : -0.15)};
+                box(m, pc, ax_u, Vec3{0, 1, 0}, ax_v, 0.09, 0.17, 0.09, Col{0.56f, 0.34f, 0.24f});
+              }
+            }
           }
         }
-        if (rect_area > 60.0 && hash01(seed, 89, 5) > 0.30) {
+        if (rect_area > 60.0 && (flat_block || hash01(seed, 89, 5) > 0.30) && detail <= 1) {
           double pu = (hash01(seed, 91, 5) - 0.5) * bb.hu * 0.9;
           double pv = (hash01(seed, 93, 5) - 0.5) * bb.hv * 0.8;
           Vec3 pb = rp(pu, pv, eaves);
           double pw = 0.7 + 0.5 * hash01(seed, 95, 5);
           double ph = 0.55 + 0.45 * hash01(seed, 96, 5);
           box(m, Vec3{pb.x, eaves + ph * 0.5, pb.z}, ax_u, Vec3{0, 1, 0}, ax_v, pw, ph * 0.5, pw * 0.75, Col{0.46f, 0.48f, 0.50f});
-          box(m, Vec3{pb.x, eaves + ph + 0.04, pb.z}, ax_u, Vec3{0, 1, 0}, ax_v, pw + 0.06, 0.05, pw * 0.75 + 0.06, Col{0.34f, 0.36f, 0.38f});
+          if (detail == 0)
+            box(m, Vec3{pb.x, eaves + ph + 0.04, pb.z}, ax_u, Vec3{0, 1, 0}, ax_v, pw + 0.06, 0.05, pw * 0.75 + 0.06, Col{0.34f, 0.36f, 0.38f});
         }
       }
       cnt.buildings_flat++;
@@ -652,14 +873,14 @@ void build_buildings(Ctx& c) {
 
     double ridge_half = 0.0;
     if (shape == "skillion") {
-      double y_low = y_e, y_high = eaves + roof_rise + ov * slope;
+      double y_low = y_e, y_high = eaves + roof_used + ov * slope;
       Vec3 w0 = rp(-eu, -ev, y_low), w1 = rp(eu, -ev, y_low), w2 = rp(eu, ev, y_high), w3 = rp(-eu, ev, y_high);
       top_quad(w0, w1, w2, w3);
       fascia(w0, w1, eave_c);
       fascia(w3, w2, eave_c);
       // gable end walls (both faces)
-      qg(rp(-bb.hu, -bb.hv, eaves), rp(-bb.hu, bb.hv, eaves + roof_rise), rp(-bb.hu, 0, eaves + roof_rise * 0.5), gable_c);
-      qg(rp(bb.hu, bb.hv, eaves + roof_rise), rp(bb.hu, -bb.hv, eaves), rp(bb.hu, 0, eaves + roof_rise * 0.5), gable_c);
+      qg(rp(-bb.hu, -bb.hv, eaves), rp(-bb.hu, bb.hv, eaves + roof_used), rp(-bb.hu, 0, eaves + roof_used * 0.5), gable_c);
+      qg(rp(bb.hu, bb.hv, eaves + roof_used), rp(bb.hu, -bb.hv, eaves), rp(bb.hu, 0, eaves + roof_used * 0.5), gable_c);
     } else if (shape == "hipped" || shape == "pyramidal" || shape == "half-hipped") {
       double hip_frac = shape == "half-hipped" ? 0.30 : 1.0;
       double rl = eu - ev * hip_frac;
@@ -687,9 +908,9 @@ void build_buildings(Ctx& c) {
         fascia(v3, v0, eave_c);
         if (shape == "half-hipped") {
           // Small clipped gables above the hips.
-          qgd(rp(-bb.hu, -bb.hv, eaves), rp(-bb.hu, 0, eaves + roof_rise * hip_frac), rp(-bb.hu, 0, y_r - 0.2),
+          qgd(rp(-bb.hu, -bb.hv, eaves), rp(-bb.hu, 0, eaves + roof_used * hip_frac), rp(-bb.hu, 0, y_r - 0.2),
               rp(-bb.hu, -bb.hv, eaves), gable_c);
-          qgd(rp(bb.hu, bb.hv, eaves), rp(bb.hu, 0, eaves + roof_rise * hip_frac), rp(bb.hu, 0, y_r - 0.2),
+          qgd(rp(bb.hu, bb.hv, eaves), rp(bb.hu, 0, eaves + roof_used * hip_frac), rp(bb.hu, 0, y_r - 0.2),
               rp(bb.hu, bb.hv, eaves), gable_c);
         }
         ridge_half = rl;
@@ -702,9 +923,9 @@ void build_buildings(Ctx& c) {
       fascia(v0, v1, eave_c);
       fascia(v2, v3, eave_c);
       // Gable end walls (at the wall plane, not the overhang), both faces.
-      Vec3 g0 = rp(-bb.hu, -bb.hv, eaves), g1 = rp(-bb.hu, bb.hv, eaves), g2 = rp(-bb.hu, 0, eaves + roof_rise);
+      Vec3 g0 = rp(-bb.hu, -bb.hv, eaves), g1 = rp(-bb.hu, bb.hv, eaves), g2 = rp(-bb.hu, 0, eaves + roof_used);
       qg(g0, g1, g2, gable_c);
-      Vec3 h0 = rp(bb.hu, -bb.hv, eaves), h1 = rp(bb.hu, bb.hv, eaves), h2 = rp(bb.hu, 0, eaves + roof_rise);
+      Vec3 h0 = rp(bb.hu, -bb.hv, eaves), h1 = rp(bb.hu, bb.hv, eaves), h2 = rp(bb.hu, 0, eaves + roof_used);
       qg(h0, h1, h2, gable_c);
       ridge_half = eu;
     }
@@ -713,11 +934,12 @@ void build_buildings(Ctx& c) {
     if (shape != "skillion" && ridge_half > 0.15) {
       Col ridge_c = mul(roof_c, 0.70);
       box(m, rp(0, 0, y_r + 0.035), ax_u, Vec3{0, 1, 0}, ax_v, ridge_half + 0.05, 0.060, 0.085, ridge_c);
-      box(m, rp(0, 0, y_r + 0.115), ax_u, Vec3{0, 1, 0}, ax_v, ridge_half + 0.05, 0.040, 0.045, mul(ridge_c, 1.12));
+      if (detail == 0)
+        box(m, rp(0, 0, y_r + 0.115), ax_u, Vec3{0, 1, 0}, ax_v, ridge_half + 0.05, 0.040, 0.045, mul(ridge_c, 1.12));
     }
 
     // Chimney on pitched roofs (one or two stacks on the ridge).
-    if (ridge_half > 1.2) {
+    if (ridge_half > 0.9 && !in_set(kind, {"greenhouse", "glasshouse", "carport"})) {
       int nch = (ridge_half > 5.0 && hash01(seed, 71, 7) > 0.45) ? 2 : 1;
       if (hash01(seed, 73, 7) < 0.92) {
         for (int k = 0; k < nch; ++k) {
@@ -730,12 +952,15 @@ void build_buildings(Ctx& c) {
           if (hash01(seed, 79, k) > 0.55) chim = mul(wall_tint, 0.82);
           box(m, cc, ax_u, Vec3{0, 1, 0}, ax_v, 0.34, 0.5 * (top - base.y), 0.34, chim);
           // Mid band and projecting cap stone.
-          box(m, Vec3{cc.x, y_r + 0.62, cc.z}, ax_u, Vec3{0, 1, 0}, ax_v, 0.38, 0.055, 0.38, mul(chim, 1.10));
+          if (detail == 0)
+            box(m, Vec3{cc.x, y_r + 0.62, cc.z}, ax_u, Vec3{0, 1, 0}, ax_v, 0.38, 0.055, 0.38, mul(chim, 1.10));
           box(m, Vec3{cc.x, top + 0.07, cc.z}, ax_u, Vec3{0, 1, 0}, ax_v, 0.41, 0.07, 0.41, mul(chim, 0.78));
-          // Pots.
-          for (int p = 0; p < 2; ++p) {
-            Vec3 pc{cc.x + ax_u.x * (p ? 0.15 : -0.15), top + 0.30, cc.z + ax_u.z * (p ? 0.15 : -0.15)};
-            box(m, pc, Vec3{ax_u.x, 0, ax_u.z}, Vec3{0, 1, 0}, Vec3{ax_v.x, 0, ax_v.z}, 0.09, 0.17, 0.09, Col{0.56f, 0.34f, 0.24f});
+          // Pots (full detail only).
+          if (detail == 0) {
+            for (int p = 0; p < 2; ++p) {
+              Vec3 pc{cc.x + ax_u.x * (p ? 0.15 : -0.15), top + 0.30, cc.z + ax_u.z * (p ? 0.15 : -0.15)};
+              box(m, pc, Vec3{ax_u.x, 0, ax_u.z}, Vec3{0, 1, 0}, Vec3{ax_v.x, 0, ax_v.z}, 0.09, 0.17, 0.09, Col{0.56f, 0.34f, 0.24f});
+            }
           }
         }
       }

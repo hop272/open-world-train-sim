@@ -152,6 +152,14 @@ func _ready() -> void:
 	if road_dir != "":
 		await load("res://core/road_proof.gd").new().run(self, road_dir)
 		return
+	var building_dir := OS.get_environment("OW_BUILDING_PROOF").strip_edges()
+	if building_dir != "":
+		await load("res://core/building_proof.gd").new().run(self, building_dir)
+		return
+	var terrain_dir := OS.get_environment("OW_TERRAIN_PROOF").strip_edges()
+	if terrain_dir != "":
+		await load("res://core/terrain_proof.gd").new().run(self, terrain_dir)
+		return
 	var scenery_dir := OS.get_environment("OW_SCENERY_PROOF").strip_edges()
 	if scenery_dir != "":
 		await load("res://core/scenery_proof.gd").new().run(self, scenery_dir)
@@ -3043,7 +3051,9 @@ func _run_proof(dir: String) -> void:
 	# railway bridge / viaduct and any tunnel portal in reach. Frames 25-33.
 	var sinf: Dictionary = world.scenery_info()
 	var cnt_keys := ["buildings_osm", "buildings_placed", "buildings_flat", "buildings_pitched",
+		"buildings_lod_full", "buildings_lod_mid", "buildings_lod_far", "buildings_street_facing",
 		"buildings_skipped_track", "buildings_skipped_road", "buildings_skipped_bounds",
+		"buildings_skipped_platform", "buildings_skipped_water", "buildings_skipped_broken",
 		"signals_osm", "signals_placed", "masts_osm", "masts_placed", "masts_synthetic", "mast_wire_spans",
 		"electrified_ways", "electrified_ways_ole", "ole_masts", "ole_spans", "ole_portals", "ole_twin_cantilevers", "ole_tunnel_supports",
 		"trees_osm", "trees_placed", "trees_woodland", "trees_lineside",
