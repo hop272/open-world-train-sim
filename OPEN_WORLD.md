@@ -63,17 +63,14 @@ being picked; `Enter` in the search box runs the search.
 
 ## Settings
 
-- **Time and date**: `F7` / `F8` move the time by 30 minutes. To set a
-  moment at startup, use `OW_TIME=YYYY-MM-DDTHH:MM` (local time). The sun,
+- **Time and date**: `F7` / `F8` move the time by 30 minutes. The sun,
   sky, shadows and ambient light follow it.
 - **FPS counter**: `F3` turns the frame counter on or off.
-- **Ray tracing**: ray-traced water and glass reflections run when the
-  graphics card can do the compute pass. The Options menu (`G`) quality
-  level is the switch: in Open World the reflection pass is off at Low and
-  on at Medium and High; it reads the level when a drive starts, so start
-  the drive again after a change. `OW_RT=0` turns the pass off for a run
-  and `OW_RT=1` forces it on; with the pass off the water uses a plain sky
-  reflection.
+- **Reflections**: planar water and glass reflections run when the renderer
+  can draw the mirror pass. The Options menu (`G`) quality level is the
+  switch: in Open World the reflection pass is off at Low and on at Medium
+  and High; it reads the level when a drive starts, so start the drive again
+  after a change. With the pass off the water uses a plain sky reflection.
 - **Weather**: live weather comes from Open-Meteo for the place and time
   you drive. `Y` cycles live, clear, cloudy, rain, fog, snow, then back to
   live. A manual state blends in over 8 seconds, as does a new live report.
@@ -118,15 +115,10 @@ being picked; `Enter` in the search box runs the search.
   Open-Meteo data credit: **Weather data by Open-Meteo.com (CC BY 4.0)**.
   Test hooks: `OW_WEATHER=clear|cloudy|drizzle|rain|showers|thunder|fog|snow`
   injects a fixed state and skips the network; `OW_WEATHER_OFFLINE=1` skips
-  the network and keeps the last cached report; `OW_WEATHER_REFRESH=<secs>`
-  sets the refresh period (clamped to 600 to 900 s); `OW_WEATHER_THUNDER_SECS`
-  sets the longest gap between storm strikes (0.8 to 20 s);
-  `OW_WEATHER_FLASH=1` holds a full lightning flash and bolt for storm proof
-  shots; `OW_WEATHER_BOLT_AZ=<deg>` aims that bolt. `OW_TIME` forces the local date and time.
+  the network and keeps the last cached report.
 - **Graphics quality**: Options menu, `G`; sharpening `S`, strength `Z`/`X`.
 
-Other environment variables: `OW_RT_TILES` and `OW_RT_PX` set the ray
-tracing tile grid; `LINUX_TRAINSIM_OPENWORLD_DIR` moves the cache folder.
+Other environment variables: `LINUX_TRAINSIM_OPENWORLD_DIR` moves the cache folder.
 
 ## Graphics features
 
@@ -299,7 +291,7 @@ tiles and the last route area. Nothing is written into the repository.
   with the default vertex shader and with the displacement switched off).
   Wind sway of the cards is off for trees, bushes and grass together
   until the second draw is found.
-- The choose-route map: `OW_MAP_SHOT` opens the map screen itself, the
+- The choose-route map: `OW_MAP_SHOTS=<dir>` opens the map screen itself, the
   basemap loads on a worker thread, and the map image is painted on a
   worker thread (`ow-mappaint`): the UI thread hands over a scene shot
   (view, basemap, rail data, preview, pins) and takes the newest finished
@@ -325,7 +317,7 @@ tiles and the last route area. Nothing is written into the repository.
   mirror, and only the first two mirrors get a second try after a 1 s
   pause, so a dead mirror costs one timeout and not minutes.
   Measured with the release binary on this VM (software Vulkan, map screen
-  opened by `OW_MAP_SHOT` + `OW_MAP_PICK`; times from the `OW_TIMING=1`
+  opened by `OW_MAP_SHOTS`; times from the `OW_TIMING=1`
   log): cold cache, Stirling to Dunblane: map open 0.00 s, basemap ready
   0.00 s, rail tile asked at 0.23 s, Overpass reply after 0.76 s, rails on
   the map 1.02 s, route preview ready and START DRIVING on 1.02 s. Warm
@@ -350,7 +342,7 @@ tiles and the last route area. Nothing is written into the repository.
   distance from the click to the snapped point. Start Driving needs both
   ends within 250 m of a standard gauge track; a farther click gives the
   real distance and the limit in the message. Measured on the real map
-  data (release binary, `OW_MAP_PICK`): a click at (56.3920, -3.4345) at
+  data (release binary): a click at (56.3920, -3.4345) at
   Perth gave snap 240 m with the old vertex snap and 66 m with the new
   one, which is the true distance to the track; a click on the Perth
   station platform to the Stirling platform gives snap 22 m / 3 m,
@@ -433,14 +425,11 @@ tiles and the last route area. Nothing is written into the repository.
   46.14-46.22 km; the tallest viaduct 7.3 m at 22.44-22.60 km, the
   longest bridge 13.2 m at 46.34-46.42 km over water) and 20 structures on
   Luzern to Kussnacht (bridges up to 14.3 m high and 3 tunnels up to
-  1.84 km). Fixture `ow_rail_structures.json` has a bridge, a viaduct, a
-  tunnel, a cutting, an embankment, a covered way, an aqueduct, a
-  man_made=bridge and a building passage, each in live and dead form, plus
-  layer-rule and height-clamp cases. Geometry cost, measured: the
+  1.84 km). Geometry cost, measured: the
   structure builder adds 1520 triangles for the water bridge and 1400 for
   the viaduct chunk, 2480-3600 for tunnel chunks with portals (of 42k-91k
   triangles in the chunk) and takes 0 ms (under 1 ms) per chunk. Frame
-  average in the software renderer (lavapipe, 1280x720, ray tracing off):
+  average in the software renderer (lavapipe, 1280x720, reflections off):
   670-850 ms, the same range as chunks without structures; that is the
   software renderer, not the geometry. The corridor cache read limit went
   from 64 MB to 256 MB: a 53 km corridor reply is about 80 MB as plain

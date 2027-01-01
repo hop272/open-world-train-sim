@@ -9,3 +9,4 @@ ow_cache/
 *.import
 trains/native/bin/
 trains/native/bin/*.dll
+trains/native/cab_data.h

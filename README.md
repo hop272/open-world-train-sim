@@ -82,7 +82,7 @@ Ready-made packages are on the GitHub Releases page: a Linux AppImage and a Wind
 
 ## Build and run on Linux
 
-Needs Linux x86-64, a C and C++17 compiler, CMake, make, git, Python 3, pkg-config and a Vulkan driver. `run.sh` checks all build tools in one pass and prints one install command for Debian/Ubuntu/Mint (`sudo apt install`), Arch/CachyOS (`sudo pacman -S`), Fedora/RHEL (`sudo dnf install`) or openSUSE (`sudo zypper install`). Run `./tools/run.sh --install-deps` to let the script install missing build tools with that command. The train core uses `template_debug` by default.
+Needs Linux x86-64, a C and C++17 compiler, CMake, make, git, Python 3, pkg-config and a Vulkan driver. `tools/run.sh` checks all build tools in one pass and prints one install command for Debian/Ubuntu/Mint (`sudo apt install`), Arch/CachyOS (`sudo pacman -S`), Fedora/RHEL (`sudo dnf install`) or openSUSE (`sudo zypper install`). Run `./tools/run.sh --install-deps` to let the script install missing build tools with that command. The train core uses `template_debug` by default.
 
 To build both cores and start the game, run this single command from the repository root:
 
