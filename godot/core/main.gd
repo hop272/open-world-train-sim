@@ -132,6 +132,10 @@ func _ready() -> void:
 	if drive_dir != "":
 		await load("res://core/nwr_drive_proof.gd").new().run(self, drive_dir)
 		return
+	var road_dir := OS.get_environment("OW_ROAD_PROOF").strip_edges()
+	if road_dir != "":
+		await load("res://core/road_proof.gd").new().run(self, road_dir)
+		return
 	var scenery_dir := OS.get_environment("OW_SCENERY_PROOF").strip_edges()
 	if scenery_dir != "":
 		await load("res://core/scenery_proof.gd").new().run(self, scenery_dir)
