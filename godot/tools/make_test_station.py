@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Make test station plugins for the station plugin proof (no network needed).
 
-Usage: make_test_station.py <out_dir> [--repo-out <dir>]
+Usage: make_test_station.py <out_dir>
 
 Creates in <out_dir>:
   plugin/<id>/            stirling-test and cache-victim test plugins
@@ -16,10 +16,8 @@ Creates in <out_dir>:
 The test station model is a small made-up station building (cream walls, teal
 roof, windows, doors, chimneys) built here in code as a binary glTF 2.0 (.glb).
 It is NOT bundled with the game: it lives only in the generated test folder.
-
---repo-out <dir> writes only the example station folder that the stations
-repository ships (station.json, station.glb, preview.png, credits.txt); the
-example points at a GitHub release URL in index.json instead of a local zip.
+The game repository holds no station content; the published station content is
+in the separate owts-stations repository and is downloaded from there.
 """
 
 import hashlib
@@ -416,50 +414,13 @@ def make_bad_fixtures(fix):
 
 
 def main():
-    if len(sys.argv) < 2:
-        print("usage: make_test_station.py <out_dir> [--repo-out <dir>]", file=sys.stderr)
+    if len(sys.argv) != 2:
+        print("usage: make_test_station.py <out_dir>", file=sys.stderr)
         return 2
     out = os.path.abspath(sys.argv[1])
-    repo_out = None
-    if len(sys.argv) >= 4 and sys.argv[2] == "--repo-out":
-        repo_out = os.path.abspath(sys.argv[3])
     os.makedirs(out, exist_ok=True)
     os.makedirs(os.path.join(out, "plugin"), exist_ok=True)
     os.makedirs(os.path.join(out, "previews"), exist_ok=True)
-
-    if repo_out is not None:
-        tris = build_glb(os.path.join(repo_out, "station.glb"))
-        build_preview(os.path.join(repo_out, "preview.png"))
-        with open(os.path.join(repo_out, "credits.txt"), "w", encoding="utf-8") as f:
-            f.write("Stirling example station model and preview drawn in code for Open World Train Sim.\n"
-                    "Licence: CC0-1.0 (public domain dedication).\nNo third-party textures or models.\n")
-        manifest = {
-            "schema": 1,
-            "id": PLUGIN_ID,
-            "name": PLUGIN_NAME,
-            "author": AUTHOR,
-            "version": "1.0.0",
-            "licence": LICENCE,
-            "game_version": ">=0.6.0",
-            "description": "Example station building for Stirling: cream walls, teal gable roof, platform canopy wall. Replace with a realistic model for the real station.",
-            "stations": ["Stirling"],
-            "placement": {
-                "platform": "longest",
-                "offset_m": 5.0,
-                "along_m": 0.0,
-                "height_m": 0.0,
-                "follow_track": True,
-                "rotation_deg": 0.0,
-            },
-            "model": "station.glb",
-            "preview": "preview.png",
-            "credits": "credits.txt",
-        }
-        with open(os.path.join(repo_out, "station.json"), "w", encoding="utf-8") as f:
-            json.dump(manifest, f, indent=2)
-            f.write("\n")
-        print("[make_test_station] repo example: %s (%d triangles)" % (repo_out, tris))
-        return 0
 
     # --- plugin folders and zips ---
     d1 = os.path.join(out, "plugin", PLUGIN_ID)
