@@ -154,6 +154,13 @@ struct PlatformResult {
   double mapped_offset_m = 0.0;
   double mapped_width_m = 0.0;
   int carrier = 0;                     // 0 = driven line, 1.. = extra track index + 1
+  // Placement anchor for station plugins, in world metres (x east, y up,
+  // z south): the platform midpoint on the carrier track at platform top
+  // height, the unit tangent in the direction of travel and the unit lateral
+  // pointing from the track centre towards the platform side.
+  Vec3 anchor_world;
+  Vec3 tangent_world;
+  Vec3 lateral_world;
 };
 
 struct StationResult {
@@ -213,5 +220,11 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
 
 // Road width in metres from tags (0 if unknown).
 double road_width_m(const Road& road);
+
+// Station name key: lower case, punctuation and spacing ignored, and the
+// words "railway", "station" and "halt" dropped at the end. So "Stirling",
+// "STIRLING" and "Stirling Railway Station" share one key. The station plugin
+// matcher in the game uses the same rule.
+std::string normalize_station_name(const std::string& raw);
 
 }  // namespace ow

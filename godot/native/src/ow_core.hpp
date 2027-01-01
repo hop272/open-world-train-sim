@@ -103,6 +103,9 @@ struct WorldConfig {
     // overrides the data. Great Britain runs on the left, every other
     // country and an unknown country run on the right.
     std::string country;
+    // Station plugin names whose normal station building is replaced by a
+    // plugin model. Empty = draw every station the normal way.
+    std::vector<std::string> station_replace;
 };
 
 struct WorldStats {

@@ -458,6 +458,7 @@ void fill_scenery_output(const ow::SceneryScene &ss, Output &out) {
     add("buildings_skipped_track", k.buildings_skipped_track);
     add("buildings_skipped_road", k.buildings_skipped_road);
     add("buildings_skipped_bounds", k.buildings_skipped_bounds);
+    add("buildings_skipped_station", k.buildings_skipped_station);
     add("signals_osm", k.signals_osm);
     add("signals_placed", k.signals_placed);
     add("signals_skipped", k.signals_skipped);
@@ -637,6 +638,21 @@ bool build(const Input &in, Output &out) {
     // them back in to scenery_open().
     for (const auto &cr : sc.crossings)
         out.scen_excl.push_back({cr.world.x, cr.world.z, 16.0});
+    // Station plugins: for every station covered by an enabled plugin, leave out
+    // the normal OSM station building(s) within 150 m. The game draws the plugin
+    // model at the station; its platforms, boards and footbridges stay.
+    if (!in.replace_stations.empty()) {
+        for (const auto &st : sc.stations) {
+            if (st.name.empty()) continue;
+            std::string norm = ow::normalize_station_name(st.name);
+            for (const auto &rn : in.replace_stations) {
+                if (ow::normalize_station_name(rn) == norm) {
+                    out.station_excl.push_back({st.world.x, st.world.z, 150.0});
+                    break;
+                }
+            }
+        }
+    }
     {
         std::vector<std::unique_ptr<ow::DrivenLine>> clines;
         auto carrier_line = [&](int carrier) -> const ow::DrivenLine * {
@@ -701,6 +717,11 @@ bool build(const Input &in, Output &out) {
             }
             so.platforms.push_back(sp);
         }
+        for (const auto &e : out.station_excl) {
+            ow::StationExclusion ex;
+            ex.x = e[0]; ex.z = e[1]; ex.radius = e[2];
+            so.station_exclusions.push_back(ex);
+        }
         std::vector<ow::RailSpan> spans;
         for (const RailSpanInfo &s : in.spans) spans.push_back(ow::RailSpan{s.kind, s.s0, s.s1, std::string()});
         so.running_side = in.running_side;
@@ -746,6 +767,10 @@ bool build(const Input &in, Output &out) {
             pi.osm_id = pl.osm_id;
             pi.s0 = pl.s0; pi.s1 = pl.s1;
             pi.side = pl.side; pi.carrier = pl.carrier; pi.width = pl.width_m;
+            pi.edge = pl.edge_m; pi.length = pl.s1 - pl.s0;
+            pi.ax = pl.anchor_world.x; pi.ay = pl.anchor_world.y; pi.az = pl.anchor_world.z;
+            pi.tx = pl.tangent_world.x; pi.tz = pl.tangent_world.z;
+            pi.lx = pl.lateral_world.x; pi.lz = pl.lateral_world.z;
             si.platform_list.push_back(pi);
         }
         for (const auto &fb : s.footbridge_world) si.footbridges.push_back({fb.x, fb.y, fb.z});
@@ -879,6 +904,11 @@ SceneryState *scenery_open(const Input &in) {
             sp.y[k] = q[2 * k + 1];
         }
         st->base.platforms.push_back(sp);
+    }
+    for (const auto &e : in.station_excl) {
+        ow::StationExclusion ex;
+        ex.x = e[0]; ex.z = e[1]; ex.radius = e[2];
+        st->base.station_exclusions.push_back(ex);
     }
     // One-time per-feature route s ranges so each streamed tile builds only its
     // own stretch of scenery.

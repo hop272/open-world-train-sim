@@ -115,6 +115,13 @@ struct CrossingExclusion {
   double radius = 12.0;
 };
 
+// A station whose normal station building is replaced by a station plugin: OSM
+// buildings of station kind within radius of (x, z) are not drawn.
+struct StationExclusion {
+  double x = 0.0, z = 0.0;  // world (east, -north)
+  double radius = 150.0;
+};
+
 // A convex station platform footprint patch in world local coordinates (x east, y north),
 // corners in order. Every track's platforms are passed so signals and masts stay off them.
 struct SceneryPlatform {
@@ -141,6 +148,7 @@ struct SceneryOptions {
   // Roads within this radius of a level crossing are already drawn by the lineside
   // builder (deck, ramps and approaches), so the scenery roads skip them.
   std::vector<CrossingExclusion> crossing_exclusions;
+  std::vector<StationExclusion> station_exclusions;  // skip normal station buildings here
   std::vector<SceneryPlatform> platforms;  // keep signals and masts off platform tops
   // Running side: -1 = left-hand running (Great Britain), +1 = right-hand.
   // Signals stand on the driver's side of the driven line.
@@ -158,6 +166,7 @@ struct SceneryOptions {
 struct SceneryCounts {
   int buildings_osm = 0, buildings_placed = 0, buildings_flat = 0, buildings_pitched = 0;
   int buildings_skipped_track = 0, buildings_skipped_road = 0, buildings_skipped_bounds = 0;
+  int buildings_skipped_station = 0;  // normal station buildings replaced by a plugin
   int signals_osm = 0, signals_placed = 0, signals_skipped = 0;
   int masts_osm = 0, masts_placed = 0, masts_synthetic = 0, mast_wire_spans = 0;
   // Overhead line equipment over every electrified way in the loaded corridor.

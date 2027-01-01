@@ -219,6 +219,20 @@ void build_buildings(Ctx& c) {
       if (!bp.empty()) kind = bp;
     }
 
+    // --- station plugins: the normal station building of a covered station is
+    // not drawn; the plugin model takes its place.
+    if (in_set(kind, {"station", "train_station", "transportation"}) && !opt.station_exclusions.empty()) {
+      bool replaced = false;
+      for (const StationExclusion& ex : opt.station_exclusions) {
+        double dx = cen.x - ex.x, dz = -cen.y - ex.z;
+        if (dx * dx + dz * dz <= ex.radius * ex.radius) { replaced = true; break; }
+      }
+      if (replaced) {
+        cnt.buildings_skipped_station++;
+        continue;
+      }
+    }
+
     // --- track clearance: a building that touches the clearance zone is left out.
     bool blocked_track = false;
     double near_lim = R + clearance + 1.0;

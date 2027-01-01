@@ -60,6 +60,7 @@ var _train_idx := 1
 var _point_idx := 0
 const OwConditions = preload("res://core/ow_conditions.gd")
 const TrackSource = preload("res://trains/scripts/track_source.gd")
+const StationTab = preload("res://ui/station_tab.gd")
 var _time_h := 12.0
 var _weather_i := 0
 var _open_field := ""
@@ -75,6 +76,9 @@ var _options_open := false
 var options_only := false
 var _opt_row := 0
 var _opt_hover := ""
+var _opt_tab := 0
+var station_store = null
+var _station_tab = null
 var _browser_open := false
 var _browser_path := ""
 var _browser_entries: Array = []
@@ -101,6 +105,14 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	_regular = _load_font(FONT_REGULAR)
 	_bold = _load_font(FONT_BOLD)
+	if _station_tab == null:
+		_station_tab = StationTab.new()
+		_station_tab.name = "StationTab"
+		add_child(_station_tab)
+		_station_tab.setup(self, station_store)
+		_station_tab.back_requested.connect(close_options)
+		_station_tab.general_requested.connect(set_opt_tab.bind(0))
+		_station_tab.state_changed.connect(_on_station_state_changed)
 	if _core == null and ClassDB.class_exists("TrainCore"):
 		_core = ClassDB.instantiate("TrainCore")
 		_load_catalog()
@@ -181,6 +193,8 @@ func setup(core_obj, points: Array, route_points: Dictionary = {}, store_obj = n
 	_scan_openrails_folder()
 	_nwr_sync()
 	sync_from_store()
+	if _station_tab != null:
+		_station_tab.setup(self, station_store)
 	queue_redraw()
 
 
@@ -556,6 +570,9 @@ const OPT_OW_PRESETS := ["Live", "clear", "partly cloudy", "overcast", "rain", "
 
 func open_options() -> void:
 	_options_open = true
+	_opt_tab = 0
+	if _station_tab != null:
+		_station_tab.set_active(false)
 	_nwr_sync()
 	_opt_row = 0
 	_opt_hover = ""
@@ -567,8 +584,34 @@ func open_options() -> void:
 
 func close_options() -> void:
 	_options_open = false
+	_opt_tab = 0
 	_browser_open = false
+	if _station_tab != null:
+		_station_tab.set_active(false)
 	queue_redraw()
+
+
+func set_opt_tab(i: int) -> void:
+	_opt_tab = clampi(i, 0, 1)
+	_opt_hover = ""
+	_open_field = ""
+	_help_open = false
+	_browser_open = false
+	if _station_tab != null:
+		_station_tab.set_active(_opt_tab == 1)
+	queue_redraw()
+
+
+func _on_station_state_changed() -> void:
+	options_changed.emit()
+	queue_redraw()
+
+
+func _opt_tab_rects(p: Rect2) -> Array:
+	return [
+		Rect2(p.position.x + 18.0, p.position.y + 34.0, 110.0, 24.0),
+		Rect2(p.position.x + 18.0 + 114.0, p.position.y + 34.0, 110.0, 24.0),
+	]
 
 
 func _opt_value(key: String) -> String:
@@ -776,19 +819,19 @@ func _options_panel() -> Rect2:
 func _opt_geom() -> Dictionary:
 	var p := _options_panel()
 	var lx: float = p.position.x + 18.0
-	var top: float = p.position.y + 48.0
+	var top: float = p.position.y + 72.0
 	var lw := 520.0
 	var rx: float = lx + lw + 16.0
 	var rw: float = p.end.x - 18.0 - rx
 	var rows: Array = []
 	rows.resize(OPT_ROWS.size())
 	for i in range(OPT_LEFT_COUNT):
-		var y: float = top + float(i) * 25.0
+		var y: float = top + float(i) * 24.0
 		var plus := Rect2(lx + lw - 24.0, y + 2.0, 22.0, 21.0)
 		var val := Rect2(plus.position.x - 4.0 - 150.0, y + 0.0, 150.0, 25.0)
 		var minus := Rect2(val.position.x - 4.0 - 22.0, y + 2.0, 22.0, 21.0)
 		rows[i] = {"minus": minus, "value": val, "plus": plus, "row": Rect2(lx, y, lw, 25.0), "y": y, "caption_x": lx + 6.0}
-	var lb: float = top + float(OPT_LEFT_COUNT) * 25.0 + 3.0
+	var lb: float = top + float(OPT_LEFT_COUNT) * 24.0 + 3.0
 	var btns := {}
 	btns["folder_browse"] = Rect2(lx + lw - 70.0 - 4.0 - 70.0, lb + 4.0, 70.0, 22.0)
 	btns["folder_reload"] = Rect2(lx + lw - 70.0, lb + 4.0, 70.0, 22.0)
@@ -843,6 +886,11 @@ func _opt_hit(pos: Vector2) -> Dictionary:
 				return {"kind": "button", "id": k}
 		return {"kind": "panel"}
 	var g := _opt_geom()
+	if _opt_tab == 0:
+		var tabs := _opt_tab_rects(g["panel"])
+		for ti in range(tabs.size()):
+			if (tabs[ti] as Rect2).has_point(pos):
+				return {"kind": "opt_tab", "index": ti}
 	var rows: Array = g["rows"]
 	for i in range(rows.size()):
 		var rr: Dictionary = rows[i]
@@ -1070,6 +1118,8 @@ func _id_of(h: Dictionary) -> String:
 			return "button:" + str(h["id"])
 		"help":
 			return "help"
+		"opt_tab":
+			return "opt_tab:%d" % int(h["index"])
 	return ""
 
 
@@ -1097,6 +1147,8 @@ func _gui_input(event: InputEvent) -> void:
 					_opt_button(str(oh2["id"]))
 				"browser_row":
 					_browser_enter(int(oh2["index"]))
+				"opt_tab":
+					set_opt_tab(int(oh2["index"]))
 			accept_event()
 		return
 	if event is InputEventMouseMotion:
@@ -1186,6 +1238,10 @@ func _unhandled_key_input(event: InputEvent) -> void:
 					_browser_open = false
 			queue_redraw()
 			get_viewport().set_input_as_handled()
+			return
+		if _opt_tab == 1:
+			if _station_tab != null and _station_tab.handle_key(k):
+				get_viewport().set_input_as_handled()
 			return
 		match key:
 			KEY_UP:
@@ -1407,10 +1463,19 @@ func _draw() -> void:
 		draw_rect(Rect2(0, 0, _w, _h), Color(0.02, 0.03, 0.05, 1.0), true)
 	if _options_open:
 		draw_rect(Rect2(0, 0, _w, _h), Color(0, 0, 0, 0.32), true)
+		if _opt_tab == 1:
+			return
 		var g := _opt_geom()
 		var p: Rect2 = g["panel"]
 		_draw_control(p, BG, BORDER)
 		_text(fb, p.position.x + 18.0, p.position.y + 12.0, "Options", 17.0, TEXT_MAIN)
+		var opt_tabs := _opt_tab_rects(p)
+		for ti2 in range(opt_tabs.size()):
+			var tab_r: Rect2 = opt_tabs[ti2]
+			var tsel: bool = ti2 == _opt_tab
+			var thov: bool = _opt_hover == ("opt_tab:%d" % ti2)
+			_draw_control(tab_r, SELECTED if tsel else (BUTTON_HOVER if thov else BUTTON), BUTTON_BORDER)
+			_text(fb, tab_r.position.x, tab_r.position.y + (tab_r.size.y - fb.get_height(11.5)) * 0.5, "General" if ti2 == 0 else "Stations", 11.5, WHITE if tsel else TEXT_MAIN, tab_r.size.x, HORIZONTAL_ALIGNMENT_CENTER)
 		var rows: Array = g["rows"]
 		var btns: Dictionary = g["buttons"]
 		var lx: float = g["lx"]
@@ -1446,7 +1511,7 @@ func _draw() -> void:
 		_draw_control(osb, BUTTON, BUTTON_BORDER)
 		_text(fr, osb.position.x, osb.position.y + (osb.size.y - fr.get_height(10.5)) * 0.5, "Check maps data", 10.5, TEXT_MAIN, osb.size.x, HORIZONTAL_ALIGNMENT_CENTER)
 		_text(fr, lx + 6.0, lb + 104.0, _os_status, 10.5, TEXT_DIM, lw - 12.0)
-		_text(fr, lx + 6.0, lb + 136.0, "Help: every row changes the next drive and is saved in settings.ron.  Time (menu) and Weather (menu) set the Open World time and weather to Fixed or Preset.  While driving: F7 = 30 min back, F8 = 30 min on, Y = next weather preset.", 10.5, TEXT_DIM, lw - 12.0)
+		_text(fr, lx + 6.0, lb + 126.0, "Help: every row changes the next drive and is saved in settings.ron.  Time (menu) and Weather (menu) set the Open World time and weather to Fixed or Preset.  While driving: F7 = 30 min back, F8 = 30 min on, Y = next weather preset.", 10.5, TEXT_DIM, lw - 12.0)
 		var rt: float = g["rt"]
 		_text(fb, rx + 6.0, rt + 2.0, "Open World time", 13.5, TEXT_MAIN)
 		var tafter: float = g["tafter"]

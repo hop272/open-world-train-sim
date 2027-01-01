@@ -5959,6 +5959,7 @@ static void make_lineside_input(World &W, World::Impl &I, const WorldConfig &c,
         in.place_t_max = c.ground_half - 5.0;
     }
     in.running_side = I.run_side;
+    in.replace_stations = c.station_replace;
     // Every track in the corridor, with its rail-top heights, so platforms of
     // other tracks can be built at their real height and offset from their own track.
     for (const Track &tr : I.tracks) {
@@ -6013,6 +6014,7 @@ void World::build_lineside() {
     if (stream_) {
         in.cross_excl = out.scen_excl;
         in.platform_quads = out.scen_plat_quads;
+        in.station_excl = out.station_excl;
         const double sc0 = ow_now_ms();
         I.scenery = owx::scenery_open(in);
         if (std::getenv("OW_TIMING")) std::fprintf(stderr, "[ow_timing] scenery_open: %.0f ms\n", ow_now_ms() - sc0);
@@ -6782,6 +6784,7 @@ void World::apply_osm_tile_file(int index, const std::string &path, double lat0,
     if (lok) {
         in.cross_excl = out.scen_excl;
         in.platform_quads = out.scen_plat_quads;
+        in.station_excl = out.station_excl;
         const double sc0 = ow_now_ms();
         owx::SceneryState *sc = owx::scenery_open(in);
         if (tm_on)

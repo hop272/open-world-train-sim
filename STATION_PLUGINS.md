@@ -1,0 +1,201 @@
+# Station plugins
+
+Station plugins let players download realistic station buildings for real
+places as separate content. The game repository holds only the game: the
+loader, the Stations menu tab and the downloads. No station models are bundled
+with the game, and the game never depends on a second game repository. The
+station content lives in one separate repository (`hop272/owts-stations`); its
+ready-to-publish layout is in [`stations-repo/`](stations-repo/).
+
+Full design background: see `station-plugins.md` if it is present in the
+working folder; the rules below are what the code implements.
+
+## Plugin format
+
+A plugin is a folder or zip with four files at its top level:
+
+| File | Rule |
+| --- | --- |
+| `station.json` | Manifest, schema 1. Fields below. |
+| `station.glb` | Binary glTF 2.0 (`glTF` magic, version 2), at most 64 MiB. |
+| `preview.png` | PNG picture (8-byte PNG signature), at most 4 MiB. |
+| `credits.txt` | Must not be empty: sources and licence of model and textures. |
+
+Model and preview are embedded in the `.glb` / `.png`; loading is done at
+runtime (`GLTFDocument`), no editor import of downloaded files is needed.
+
+### station.json
+
+The JSON Schema is [`godot/station_plugins/station.schema.json`](godot/station_plugins/station.schema.json)
+(copy in `stations-repo/schema/station.schema.json`). Required fields:
+`schema` (1), `id` (lower-case `a-z0-9._-`, 2 to 64 characters, also the
+plugin folder name), `name`, `author`, `version` (X.Y.Z), `licence`,
+`game_version` (needed game version), `stations` (non-empty list of station
+names as written on the map) and `placement`. Optional: `description`,
+`model` (default `station.glb`), `preview` (default `preview.png`), `credits`
+(default `credits.txt`). Unknown fields are errors; file names must be plain
+names inside the plugin folder (no `/`, `\` or `..`).
+
+`game_version` is one or more comparators (`>=`, `<=`, `>`, `<`, `=`, `==`)
+with X.Y.Z, separated by spaces or commas, for example `>=0.6.0`,
+`>=0.6.0 <1.0.0` or `=0.6.0`. The game compares against
+`application/config/version` (currently 0.6.0). A plugin that does not match
+is shown as not compatible and cannot be installed or switched on.
+
+### placement
+
+Placement uses only station and platform data the world core builds from the
+map. No coordinates are typed in:
+
+| Field | Meaning |
+| --- | --- |
+| `platform` | Platform index (`0`, `1`, ...) or `"longest"` (default). |
+| `offset_m` | Metres outward from the platform back edge along the platform side. Distance from the platform carrier track centre = platform edge + platform width + `offset_m`. Negative moves onto the platform. Range -20 to 200. |
+| `along_m` | Shift along the platform in metres, positive in the direction of travel from the platform midpoint (default 0). |
+| `height_m` | Shift above the platform top in metres (default 0). |
+| `follow_track` | True (default): turn model +Z along the track direction. |
+| `rotation_deg` | Extra turn about vertical, clockwise seen from above (default 0; `180` faces a platform on the other side of the track). |
+
+Model frame: origin at the ground contact point on the platform top level,
++Y up, +Z along the direction of travel, +X to the left of travel (right
+handed, `Basis(x, y, z)` with `z = tangent`, `x = UP × z`).
+
+```
+anchor  = platform midpoint on the carrier track at platform top height
+pos     = anchor + lateral * (edge + width + offset_m)
+               + tangent * along_m
+               + UP * height_m
+basis   = follow_track ? Basis(UP × tangent, UP, tangent) : identity
+basis   = basis.rotated(UP, deg_to_rad(-rotation_deg))
+```
+
+### Validation errors
+
+`godot/station_plugins/station_plugin.gd` checks manifests, folders and zips
+and returns plain-word errors that start with the field path, for example:
+
+- `author: missing`
+- `version: '1.0' must be X.Y.Z (for example 1.0.0)`
+- `placement.offset_m: missing (metres out from the platform back edge)`
+- `station.glb: not a binary glTF (.glb) file (bad magic)`
+- `preview.png: not a PNG picture`
+- `credits.txt: file is empty; say where the model and textures came from`
+- `<zip>: unsafe path in zip: ../evil.txt`
+- `<zip>: station.json missing at the zip top level`
+
+Zips are checked for absolute paths, `..`, drive letters, more than 128 files
+and an unpacked size over 256 MiB before anything is written. `station.json`
+may sit at the zip top level or inside one top-level folder.
+
+`stations-repo/tools/validate_station.py` mirrors the same rules for the
+stations repository pull-request check.
+
+## Loader and user data folder
+
+Everything lives under the user data folder (never the game repository):
+
+```
+<user data>/stations/
+  state.json                enabled ids, extra index URLs, install records
+  plugins/<id>/             installed plugins (station.json, glb, png, credits)
+  <name>.zip                a plugin zip dropped in by hand (unpacked to cache/extracted)
+  <folder>/                 a plugin folder dropped in by hand (with station.json)
+  cache/downloads/          downloaded plugin zips, hash checked (sha256)
+  cache/indexes/            cached index.json replies, reused offline
+  cache/previews/           cached preview pictures for the cards
+  cache/extracted/          unpacked hand-dropped zips
+```
+
+`<user data>` is `$LINUX_TRAINSIM_OPENWORLD_DIR` when set, otherwise
+`$XDG_DATA_HOME/linux-trainsim/openworld` (`~/.local/share/...`).
+
+At route build the enabled, installed and compatible plugins give their
+station names to the world core as `opts.station_replace`. The world core
+skips the normal OSM `building=station|train_station|transportation` within
+150 m of each covered station (counted in `buildings_skipped_station`).
+Platforms, safety lines, station name boards and footbridges stay in both
+modes. `godot/station_plugins/station_world.gd` then loads the GLB and adds a
+`StationPlugin_<id>` node under the world at each matching station using the
+placement rule. With no plugin, or the plugin switched off, `station_replace`
+is empty, nothing is skipped and the normal station is drawn as before.
+Switching a plugin on or off takes effect on the next route load.
+
+## Index and downloads
+
+The Stations tab reads `index.json` from one fixed URL
+(`DEFAULT_INDEX_URL` in `godot/station_plugins/station_store.gd`, default
+`https://raw.githubusercontent.com/hop272/owts-stations/main/index.json`,
+overridable with `OW_STATION_INDEX_URL` for tests) plus any extra index URLs
+the player adds (stored in `state.json`). `file://` URLs and plain paths work.
+Index replies are cached in `cache/indexes/` and reused when offline.
+
+Index format: `{schema: 1, name, updated, plugins: [...]}`; each entry has
+`id`, `name`, `author`, `version`, `licence`, `game_version`, `stations`,
+`description` (optional), `zip`, `sha256`, `size`, `preview`. Relative `zip`
+and `preview` paths resolve against the index URL. Schema:
+[`godot/station_plugins/index.schema.json`](godot/station_plugins/index.schema.json).
+
+Station files are downloaded only on demand:
+
+- when the player presses **Install** (or **Update**) in Options > Stations;
+- when a route loads and an enabled plugin that covers a station of the route
+  is not installed yet. That download runs in the background on a worker
+  thread; the route load never waits for it, and the plugin is used on the
+  next route load.
+
+Downloads go to `cache/downloads/` first (`*.part` then rename); the SHA-256
+must match the index entry or the file is deleted and the install refused. The
+zip is validated and unpacked to `plugins/<id>/`. A file whose manifest id or
+version differs from the index entry is refused too.
+
+Cache bound: the whole `stations` folder is kept within 256 MB by default
+(`OW_STATION_CACHE_MB` overrides it). When over the limit, old downloads that
+are not the zip of an installed plugin and cached previews are dropped first,
+then installed plugins that are switched off (least recently used first).
+Switched-on plugins and hand-dropped folders/zips are never removed.
+
+## Stations menu tab
+
+Options (F2) now has two tabs: **General** (the existing options) and
+**Stations** (`godot/ui/station_tab.gd`). The Stations tab has:
+
+- a search box (name, station, author, id);
+- Refresh, Add URL (extra index URLs) and Clear extras;
+- a card per plugin with preview picture, name, author, version, licence,
+  stations covered, game version compatibility and state;
+- buttons **Install**, **Update** (installed version differs from the index),
+  **Switch on / Switch off** and **Remove**; incompatible entries have no
+  Install button;
+- skipped local folders/zips and index fetch notes shown as plain messages;
+- a cache line (size, limit, installed count, folder).
+
+A route started while a published plugin for one of its stations is not
+installed or switched off shows a short non-blocking note at the bottom left
+of the screen after loading, naming the plugins.
+
+## Stations repository content
+
+[`stations-repo/`](stations-repo/) is ready to become `hop272/owts-stations`:
+`index.json`, the example station `stations/stirling-test/` (made with
+`godot/tools/make_test_station.py --repo-out`, 534 triangles), `previews/`,
+copies of the schemas, `tools/validate_station.py`,
+`tools/package_station.py`, `.github/workflows/validate.yml`, `README.md` and
+`PUBLISHING.md`. No GitHub repository or release was created by this work.
+
+## Proof and tests
+
+`godot/tools/station_proof.sh <godot> <out_dir> <NWR_TrackModel.zip>` makes a
+temporary local test index and test station with
+`godot/tools/make_test_station.py`, runs the game on a temporary display
+(`tools/proof_display.sh`), and drives Options > Stations by simulated clicks:
+validation errors, bad hash refusal, game version check, extra index URL,
+install, switch on, cache bound, switch off, remove. Then it builds the real
+Stirling - Dunblane route (NWR only) with the plugin on, checks the plugin
+model at Stirling (`StationPlugin_stirling-test`, triangles, placement,
+`buildings_skipped_station >= 1`), saves frames, repeats with the plugin off
+and checks the normal drawing is back (`buildings_skipped_station == 0`, no
+plugin node, the same normal buildings and station boards; the OSM station
+building at Stirling falls back to the normal track-clearance rule, because
+its outline touches the station tracks in the normal game too).
+Output frames go to a gitignored folder; the test data, user folder and caches
+are deleted when the run ends.

@@ -31,6 +31,8 @@ const OwConditions = preload("res://core/ow_conditions.gd")
 const LoadingScreen = preload("res://ui/loading_screen.gd")
 const PauseMenu = preload("res://ui/pause_menu.gd")
 const RouteTileStream = preload("res://core/route_tile_stream.gd")
+const StationStore = preload("res://station_plugins/station_store.gd")
+const StationWorld = preload("res://station_plugins/station_world.gd")
 
 var core
 var session
@@ -61,6 +63,11 @@ var _tile_stream = null
 var _tile_label: Label = null
 var _tile_layer: CanvasLayer = null
 var _tile_done_logged := false
+var station_store = null
+var station_world = null
+var _station_layer: CanvasLayer = null
+var _station_note: Label = null
+var _station_note_t := 0.0
 
 
 func _ready() -> void:
@@ -74,7 +81,16 @@ func _ready() -> void:
 		return
 	core = ClassDB.instantiate("TrainCore")
 	store = AppStore.new()
+	station_store = StationStore.new()
+	station_store.setup(store)
+	station_world = StationWorld.new()
+	station_world.name = "StationWorld"
+	add_child(station_world)
 	_apply_fps_limit()
+	var station_dir := OS.get_environment("OW_STATION_PROOF").strip_edges()
+	if station_dir != "":
+		await load("res://core/station_proof.gd").new().run(self, station_dir)
+		return
 	var stream_dir := OS.get_environment("OW_STREAM_PROOF")
 	if stream_dir != "":
 		var proof = load("res://stream/stream_proof.gd").new()
@@ -199,7 +215,18 @@ func _ensure_env() -> void:
 		_env_done = true
 
 
+func _exit_tree() -> void:
+	if station_store != null:
+		station_store.shutdown()
+
+
 func _process(delta: float) -> void:
+	if station_store != null:
+		station_store.poll()
+	if _station_note != null and _station_note.visible:
+		_station_note_t -= delta
+		if _station_note_t <= 0.0:
+			_station_note.visible = false
 	# Conditions clock and weather while driving (not while paused or loading).
 	if session != null and _load_state == "done" and not _paused and not _menu_layer.visible and conditions != null and store != null:
 		if session.conditions == null:
@@ -271,6 +298,7 @@ func _open_menu() -> void:
 		menu = load("res://ui/start_menu.gd").new()
 		_menu_layer.add_child(menu)
 		menu.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		menu.station_store = station_store
 		menu.setup(core, TrackSource.all_points(), {}, store)
 		menu.start_requested.connect(_on_start_requested)
 		menu.back_requested.connect(_on_back_requested)
@@ -624,6 +652,10 @@ func _on_resume_requested() -> void:
 func _stop_drive() -> void:
 	_stop_fx()
 	_stop_tile_stream()
+	if station_world != null:
+		station_world.detach()
+	if _station_note != null:
+		_station_note.visible = false
 	if _paused:
 		_set_paused(false)
 	if _pause_menu != null:
@@ -849,6 +881,10 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 	point["opts"]["nwr_zip"] = str(store.settings.get("nwr_zip", "")) if store != null else ""
 	point["opts"]["map_source"] = map_source
 	point["opts"]["default_limit_kmh"] = float(point.get("limit_kmh", 160.0))
+	var replace_names: Array = station_store.replace_station_names() if station_store != null else []
+	point["opts"]["station_replace"] = PackedStringArray(replace_names)
+	if replace_names.size() > 0:
+		print("[stations] enabled plugins replace the normal station building at: %s" % ", ".join(replace_names))
 	# Lazy route data tiles: the start tile(s) are in the world config, the rest
 	# stream from the worker threads while driving.
 	var tp = point.get("_tile_plan", {})
@@ -949,6 +985,9 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 	_active_point = point
 	if world != null:
 		_dress_world(world)
+		if station_world != null:
+			station_world.setup(world, station_store)
+		_station_route_started(world)
 		var st: Dictionary = world.stats()
 		print("[game] world built in %d ms (%s): route %.0f m, tracks %.0f m, crossings=%d stations=%d platforms=%d boards=%d frogs=%d buffers=%d" % [
 			build_ms, str(point.get("name", "")), float(st.get("routes_last_s", 0.0)) - float(st.get("routes_first_s", 0.0)),
@@ -1037,6 +1076,81 @@ func _start_drive(point: Dictionary, train_index: int, load_save: Dictionary) ->
 	_load_note = ""
 	_pause_notice = ""
 	return {"ok": true, "note": ""}
+
+
+func _station_route_started(w: Node3D) -> void:
+	if w == null or station_store == null:
+		return
+	var info: Dictionary = w.lineside_info()
+	var names: Array = []
+	for st in info.get("stations", []):
+		if st is Dictionary:
+			var nm := str(st.get("name", ""))
+			if nm != "" and not names.has(nm):
+				names.append(nm)
+	# Enabled but not installed plugins that cover a station of this route are
+	# fetched in the background; the route load never waits for them.
+	station_store.fetch_for_stations(names)
+	if names.size() == 0:
+		return
+	var parts: Array = []
+	var seen := {}
+	for e in station_store.catalog:
+		var id := str(e.get("id", ""))
+		if seen.has(id):
+			continue
+		var covers := false
+		for sn in e.get("stations", []):
+			if names.has(str(sn)):
+				covers = true
+				break
+		if not covers:
+			continue
+		var installed: bool = station_store.local_plugins.has(id)
+		var enabled: bool = station_store.is_enabled(id)
+		if installed and enabled:
+			continue
+		seen[id] = true
+		if not bool(e.get("compatible", false)):
+			parts.append("%s (not compatible with this game)" % str(e.get("name", id)))
+		elif enabled and not installed:
+			parts.append("%s (downloading in the background)" % str(e.get("name", id)))
+		elif not installed:
+			parts.append("%s (not installed)" % str(e.get("name", id)))
+		else:
+			parts.append("%s (switched off)" % str(e.get("name", id)))
+	if parts.size() == 0:
+		return
+	_show_station_note("Station plugins for this route: " + ", ".join(parts) + ".  Open Options > Stations (F2) to install or switch on.")
+
+
+func _show_station_note(text: String) -> void:
+	if _station_layer == null:
+		_station_layer = CanvasLayer.new()
+		_station_layer.layer = 26
+		add_child(_station_layer)
+		_station_note = Label.new()
+		_station_note.add_theme_font_size_override("font_size", 13)
+		_station_note.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0))
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = Color(0.06, 0.09, 0.13, 0.82)
+		sb.set_corner_radius_all(4)
+		sb.content_margin_left = 10.0
+		sb.content_margin_right = 10.0
+		sb.content_margin_top = 6.0
+		sb.content_margin_bottom = 6.0
+		_station_note.add_theme_stylebox_override("normal", sb)
+		_station_note.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_station_layer.add_child(_station_note)
+		_station_note.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT)
+		_station_note.offset_left = 12.0
+		_station_note.offset_right = 760.0
+		_station_note.offset_top = -62.0
+		_station_note.offset_bottom = -26.0
+	_station_note.text = text
+	_station_note.visible = true
+	_station_note_t = 10.0
+	print("[stations] %s" % text)
 
 
 func _start_tile_stream(point: Dictionary) -> void:

@@ -516,6 +516,22 @@ public:
             CharString cs = String(opts["rail_osm_file"]).utf8();
             cfg.rail_osm_file = cs.get_data();
         }
+        if (opts.has("station_replace")) {
+            Variant v = opts["station_replace"];
+            if (v.get_type() == Variant::PACKED_STRING_ARRAY) {
+                PackedStringArray arr = v;
+                for (int i = 0; i < arr.size(); ++i) {
+                    CharString cs = arr[i].utf8();
+                    cfg.station_replace.emplace_back(cs.get_data());
+                }
+            } else if (v.get_type() == Variant::ARRAY) {
+                Array arr = v;
+                for (int i = 0; i < arr.size(); ++i) {
+                    CharString cs = String(arr[i]).utf8();
+                    cfg.station_replace.emplace_back(cs.get_data());
+                }
+            }
+        }
     }
 
     void begin_streaming() {
@@ -824,6 +840,10 @@ public:
                 pd["s0"] = pl.s0; pd["s1"] = pl.s1;
                 pd["side"] = pl.side; pd["carrier"] = pl.carrier;
                 pd["width"] = pl.width;
+                pd["edge"] = pl.edge; pd["length"] = pl.length;
+                pd["ax"] = pl.ax; pd["ay"] = pl.ay; pd["az"] = pl.az;
+                pd["tx"] = pl.tx; pd["tz"] = pl.tz;
+                pd["lx"] = pl.lx; pd["lz"] = pl.lz;
                 pls.append(pd);
             }
             o["platform_list"] = pls;

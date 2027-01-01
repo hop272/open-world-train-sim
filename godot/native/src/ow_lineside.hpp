@@ -49,7 +49,18 @@ struct StationInfo {
     double x = 0, y = 0, z = 0;
     int platforms = 0;
     struct P3 { double x = 0, y = 0, z = 0; };
-    struct Plat { long long osm_id = 0; double s0 = 0, s1 = 0; int side = 0; int carrier = 0; double width = 0; };
+    struct Plat {
+        long long osm_id = 0;
+        double s0 = 0, s1 = 0;
+        int side = 0, carrier = 0;
+        double width = 0, edge = 1.6, length = 0;
+        // Station plugin anchor (world metres): platform midpoint on the track
+        // at platform top height, unit tangent along travel, unit lateral from
+        // the track centre towards the platform side.
+        double ax = 0, ay = 0, az = 0;
+        double tx = 0, tz = -1;
+        double lx = 0, lz = 0;
+    };
     std::vector<Plat> platform_list;
     std::vector<P3> footbridges; // deck centres
 };
@@ -106,6 +117,11 @@ struct Input {
     // streamed world passes them back in for scenery_open().
     std::vector<std::array<double, 3>> cross_excl;     // level crossing centres: x, z, radius (world)
     std::vector<std::array<double, 8>> platform_quads; // platform footprints: 4 (x, north) corners
+    // Station plugins: station names whose normal station building is replaced
+    // by a plugin model, and the station building exclusion circles
+    // (x, z, radius in world metres) computed by build().
+    std::vector<std::string> replace_stations;
+    std::vector<std::array<double, 3>> station_excl;
 };
 
 struct Output {
@@ -126,6 +142,7 @@ struct Output {
     // Level crossing exclusions and platform footprints for the scenery (see Input).
     std::vector<std::array<double, 3>> scen_excl;
     std::vector<std::array<double, 8>> scen_plat_quads;
+    std::vector<std::array<double, 3>> station_excl;   // replaced station building circles: x, z, radius
     std::vector<Board> boards;
     std::vector<CrossInfo> cross_list;
     std::vector<StationInfo> station_list;

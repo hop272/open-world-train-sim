@@ -108,6 +108,8 @@ static std::string station_norm_name(const std::string& raw) {
 
 }  // namespace
 
+std::string normalize_station_name(const std::string& raw) { return station_norm_name(raw); }
+
 void build_stations(const CorridorData& data, const Projection& proj, const DrivenLine& line,
                     HeightFn /*rail_top_at*/, HeightFn ground_at, const LinesideOptions& opt,
                     LinesideScene& scene, const std::vector<ExtraRail>& extra_rails) {
@@ -534,6 +536,19 @@ void build_stations(const CorridorData& data, const Projection& proj, const Driv
       const ChainLine& line = chains[p.carrier];  // platform of its own track (chained)
       int side = p.side;
       double w = p.width_m;
+      // Placement anchor for station plugins: track centre at the platform
+      // midpoint, at platform top height, with the local track frame.
+      {
+        const double sm = 0.5 * (p.s0 + p.s1);
+        double ctx = 0.0, cty = 0.0;
+        LocalPoint acp = line.at(sm, &ctx, &cty);
+        double tl = std::sqrt(ctx * ctx + cty * cty);
+        if (tl > 1e-12) { ctx /= tl; cty /= tl; }
+        L2 anrm = left_normal({ctx, cty});
+        p.anchor_world = {acp.x, line.rail_top_at_s(sm) + opt.platform_height_m, -acp.north};
+        p.tangent_world = {ctx, 0.0, -cty};
+        p.lateral_world = {anrm.x * (double)p.side, 0.0, -anrm.n * (double)p.side};
+      }
       double top_min = 1e30, top_max = -1e30;
       const double step = 1.5;
       int n = std::max(2, static_cast<int>(std::ceil((p.s1 - p.s0) / step)) + 1);
