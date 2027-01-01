@@ -1297,13 +1297,11 @@ LatLon link_at(const Link& L, int seg, double t) {
             L.pts[seg].lon + (L.pts[seg + 1].lon - L.pts[seg].lon) * t};
 }
 
-Snap nearest_snap(const std::vector<Link>& links, LatLon p, double max_m) {
-    Snap best;
+std::vector<Snap> nearest_snaps(const std::vector<Link>& links, LatLon p, double max_m, double margin) {
+    std::vector<std::pair<double, Snap>> all;
     for (size_t li = 0; li < links.size(); ++li) {
         const Link& L = links[li];
-        double latm = 111132.92, lonm = 111412.84 * std::cos(rad(p.lat));
-        // Quick reject by bbox.
-        if (p.lat < L.pts[0].lat - 1 || p.lat > L.pts[0].lat + 1) {}
+        if (L.pts.size() < 2) continue;
         double dmin = 1e30;
         int bs = 0; double bt = 0; LatLon bp;
         for (size_t s = 0; s + 1 < L.pts.size(); ++s) {
@@ -1311,13 +1309,26 @@ Snap nearest_snap(const std::vector<Link>& links, LatLon p, double max_m) {
             double d = point_seg_m(p, L.pts[s], L.pts[s + 1], &q, &t);
             if (d < dmin) { dmin = d; bs = (int)s; bt = t; bp = q; }
         }
-        (void)latm; (void)lonm;
-        if (dmin < best.dist) {
-            best.link = (int)li; best.seg = bs; best.segt = bt; best.pos = bp; best.dist = dmin;
+        if (dmin <= max_m) {
+            Snap s; s.link = (int)li; s.seg = bs; s.segt = bt; s.pos = bp; s.dist = dmin;
+            all.push_back({dmin, s});
         }
     }
-    if (best.dist > max_m) { best.link = -1; }
-    return best;
+    std::sort(all.begin(), all.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<Snap> out;
+    if (all.empty()) return out;
+    double limit = all.front().first + margin;
+    for (const auto& e : all) {
+        if (e.first > limit || out.size() >= 8) break;
+        out.push_back(e.second);
+    }
+    return out;
+}
+
+Snap nearest_snap(const std::vector<Link>& links, LatLon p, double max_m) {
+    std::vector<Snap> s = nearest_snaps(links, p, max_m, 0.0);
+    if (s.empty()) { Snap none; none.link = -1; return none; }
+    return s.front();
 }
 
 std::vector<LatLon> link_sub(const Link& L, int seg0, double t0, int seg1, double t1) {
@@ -1439,8 +1450,15 @@ RoutePlan Store::plan(LatLon start, LatLon end) {
         b.east = std::max(start.lon, end.lon) + pad_m / lonm;
         links = links_in(b);
         if (links.size() < 2) continue;
-        Snap sa = nearest_snap(links, start, 4000.0);
-        Snap sb = nearest_snap(links, end, 4000.0);
+        // At a station or between parallel tracks the nearest link can be the
+        // wrong track, forcing the planner to reverse through a crossover.
+        // Keep every link within 2.5 m of the nearest one as a snap candidate.
+        std::vector<Snap> sa_cands = nearest_snaps(links, start, 4000.0, 2.5);
+        std::vector<Snap> sb_cands = nearest_snaps(links, end, 4000.0, 2.5);
+        Snap sa = sa_cands.empty() ? Snap{} : sa_cands.front();
+        Snap sb = sb_cands.empty() ? Snap{} : sb_cands.front();
+        if (sa_cands.empty()) sa.link = -1;
+        if (sb_cands.empty()) sb.link = -1;
         // Keep only links connected to a corridor between the two snapped links
         // (simple BFS on endpoints) to keep Dijkstra small on dense data.
         if (sa.link >= 0 && sb.link >= 0) {
@@ -1499,31 +1517,44 @@ RoutePlan Store::plan(LatLon start, LatLon end) {
             };
             // Vertex numbering: nodes first (0..nn-1), clusters after.
             int nn = (int)nodes.size();
-            std::vector<int> endv(links.size() * 2, -1);
-            std::unordered_map<uint64_t, int> cluster;
-            int next_v = nn;
-            auto cluster_v = [&](LatLon p) -> int {
-                int64_t cy = (int64_t)std::floor(p.lat / ncell);
-                int64_t cx = (int64_t)std::floor(p.lon / ncell);
-                for (int dy = -1; dy <= 1; ++dy)
-                    for (int dx = -1; dx <= 1; ++dx) {
-                        auto it = cluster.find(((uint64_t)(uint32_t)(cy + dy) << 32) | (uint32_t)(cx + dx));
-                        if (it != cluster.end()) return it->second;
-                    }
-                int id = next_v++;
-                cluster[((uint64_t)(uint32_t)cy << 32) | (uint32_t)cx] = id;
-                return id;
-            };
+			std::vector<int> endv(links.size() * 2, -1);
+			// Cluster only link ends that are actually within 6 m of each other.
+			// Two ends in a neighbouring grid cell can still be 20-30 m apart;
+			// merging them creates a jump across the gap and a fold in the route.
+			std::unordered_map<uint64_t, std::vector<int>> cluster;
+			std::vector<LatLon> cluster_pos;
+			int next_v = nn;
+			auto cluster_v = [&](LatLon p) -> int {
+				int64_t cy = (int64_t)std::floor(p.lat / ncell);
+				int64_t cx = (int64_t)std::floor(p.lon / ncell);
+				int best_ci = -1;
+				double bd = 6.0;
+				for (int dy = -1; dy <= 1; ++dy)
+					for (int dx = -1; dx <= 1; ++dx) {
+						auto it = cluster.find(((uint64_t)(uint32_t)(cy + dy) << 32) | (uint32_t)(cx + dx));
+						if (it == cluster.end()) continue;
+						for (int ci : it->second) {
+							double d = haversine_m(p, cluster_pos[(size_t)ci]);
+							if (d <= bd) { bd = d; best_ci = ci; }
+						}
+					}
+				if (best_ci >= 0) return nn + best_ci;
+				int ci = (int)cluster_pos.size();
+				cluster_pos.push_back(p);
+				cluster[((uint64_t)(uint32_t)cy << 32) | (uint32_t)cx].push_back(ci);
+				return nn + ci;
+			};
             for (size_t i = 0; i < links.size(); ++i) {
                 for (int side = 0; side < 2; ++side) {
                     LatLon p = side == 0 ? links[i].pts.front() : links[i].pts.back();
                     int v = find_node(p);
                     if (v < 0) v = cluster_v(p);
-                    endv[i * 2 + side] = v;
-                    if (v < nn) nodes[(size_t)v].degree++;
-                }
-            }
-            (void)endv;
+					endv[i * 2 + side] = v;
+					if (v < nn) nodes[(size_t)v].degree++;
+				}
+			}
+			(void)endv;
+			next_v = nn + (int)cluster_pos.size();
             // Adjacency: edges are links (both directions), plus start/end snap connectors.
             int Vs = next_v++;
             int Vt = next_v++;
@@ -1537,20 +1568,24 @@ RoutePlan Store::plan(LatLon start, LatLon end) {
                 double L = polyline_len(links[i].pts);
                 add_edge(endv[i * 2], endv[i * 2 + 1], L, (int)i, 1);
             }
-            const Link& Ls = links[(size_t)sa.link];
-            double sa_head = polyline_len(link_sub(Ls, 0, 0.0, sa.seg, sa.segt));
-            double sa_tail = polyline_len(link_sub(Ls, sa.seg, sa.segt, (int)Ls.pts.size() - 2, 1.0));
-            adj[(size_t)Vs].push_back({endv[sa.link * 2], sa_head, sa.link, 1});
-            adj[(size_t)Vs].push_back({endv[sa.link * 2 + 1], sa_tail, sa.link, -1});
-            adj[(size_t)endv[sa.link * 2]].push_back({Vs, sa_head, sa.link, -1});
-            adj[(size_t)endv[sa.link * 2 + 1]].push_back({Vs, sa_tail, sa.link, 1});
-            const Link& Lt = links[(size_t)sb.link];
-            double sb_head = polyline_len(link_sub(Lt, 0, 0.0, sb.seg, sb.segt));
-            double sb_tail = polyline_len(link_sub(Lt, sb.seg, sb.segt, (int)Lt.pts.size() - 2, 1.0));
-            adj[(size_t)Vt].push_back({endv[sb.link * 2], sb_head, sb.link, 1});
-            adj[(size_t)Vt].push_back({endv[sb.link * 2 + 1], sb_tail, sb.link, -1});
-            adj[(size_t)endv[sb.link * 2]].push_back({Vt, sb_head, sb.link, -1});
-            adj[(size_t)endv[sb.link * 2 + 1]].push_back({Vt, sb_tail, sb.link, 1});
+            for (const Snap& s : sa_cands) {
+                const Link& Ls = links[(size_t)s.link];
+                double head = polyline_len(link_sub(Ls, 0, 0.0, s.seg, s.segt));
+                double tail = polyline_len(link_sub(Ls, s.seg, s.segt, (int)Ls.pts.size() - 2, 1.0));
+                adj[(size_t)Vs].push_back({endv[s.link * 2], head, s.link, 1});
+                adj[(size_t)Vs].push_back({endv[s.link * 2 + 1], tail, s.link, -1});
+                adj[(size_t)endv[s.link * 2]].push_back({Vs, head, s.link, -1});
+                adj[(size_t)endv[s.link * 2 + 1]].push_back({Vs, tail, s.link, 1});
+            }
+            for (const Snap& s : sb_cands) {
+                const Link& Lt = links[(size_t)s.link];
+                double head = polyline_len(link_sub(Lt, 0, 0.0, s.seg, s.segt));
+                double tail = polyline_len(link_sub(Lt, s.seg, s.segt, (int)Lt.pts.size() - 2, 1.0));
+                adj[(size_t)Vt].push_back({endv[s.link * 2], head, s.link, 1});
+                adj[(size_t)Vt].push_back({endv[s.link * 2 + 1], tail, s.link, -1});
+                adj[(size_t)endv[s.link * 2]].push_back({Vt, head, s.link, -1});
+                adj[(size_t)endv[s.link * 2 + 1]].push_back({Vt, tail, s.link, 1});
+            }
             // Dijkstra (edge weights are metres; the graph is small enough without A*).
             std::vector<double> dist((size_t)next_v, 1e30);
             std::vector<int> prev_v((size_t)next_v, -1), prev_link((size_t)next_v, -1), prev_dir((size_t)next_v, 0);
@@ -1581,22 +1616,32 @@ RoutePlan Store::plan(LatLon start, LatLon end) {
                 if (v == Vs) break;
             }
             std::reverse(vpath.begin(), vpath.end());
-            std::vector<LatLon> pts;
-            auto append = [&](const std::vector<LatLon>& seg) {
-                for (const LatLon& p : seg) {
-                    if (pts.empty() || haversine_m(pts.back(), p) > 0.05) pts.push_back(p);
-                }
-            };
-            pts.push_back(sa.pos);
-            int used = 0;
-            // Start link from the snap to the end the route leaves by. This leg
-            // comes first: the interior loop below starts at the leave vertex.
-            int leave = vpath.size() >= 2 ? vpath[1] : -1;
-            {
+			// Find which snap candidates the chosen path actually used.
+			Snap sa_used = sa, sb_used = sb;
+			if (vpath.size() >= 2) {
+				int sl = prev_link[(size_t)vpath[1]];
+				for (const Snap& s : sa_cands) if (s.link == sl) { sa_used = s; break; }
+				int el = prev_link[(size_t)Vt];
+				for (const Snap& s : sb_cands) if (s.link == el) { sb_used = s; break; }
+			}
+			const Link& Ls = links[(size_t)sa_used.link];
+			const Link& Lt = links[(size_t)sb_used.link];
+			std::vector<LatLon> pts;
+			auto append = [&](const std::vector<LatLon>& seg) {
+				for (const LatLon& p : seg) {
+					if (pts.empty() || haversine_m(pts.back(), p) > 0.05) pts.push_back(p);
+				}
+			};
+			pts.push_back(sa_used.pos);
+			int used = 0;
+			// Start link from the snap to the end the route leaves by. This leg
+			// comes first: the interior loop below starts at the leave vertex.
+			int leave = vpath.size() >= 2 ? vpath[1] : -1;
+			{
             	std::vector<LatLon> seg;
-            	if (leave == endv[sa.link * 2]) seg = link_sub(Ls, 0, 0.0, sa.seg, sa.segt);
-            	else seg = link_sub(Ls, sa.seg, sa.segt, (int)Ls.pts.size() - 2, 1.0);
-            	if (leave == endv[sa.link * 2]) std::reverse(seg.begin(), seg.end());
+            	if (leave == endv[sa_used.link * 2]) seg = link_sub(Ls, 0, 0.0, sa_used.seg, sa_used.segt);
+            	else seg = link_sub(Ls, sa_used.seg, sa_used.segt, (int)Ls.pts.size() - 2, 1.0);
+            	if (leave == endv[sa_used.link * 2]) std::reverse(seg.begin(), seg.end());
             	append(seg);
             	++used;
             }
@@ -1615,18 +1660,18 @@ RoutePlan Store::plan(LatLon start, LatLon end) {
             int arrive = vpath.size() >= 2 ? vpath[vpath.size() - 2] : -1;
             {
                 std::vector<LatLon> seg;
-                if (arrive == endv[sb.link * 2]) seg = link_sub(Lt, 0, 0.0, sb.seg, sb.segt);
-                else seg = link_sub(Lt, sb.seg, sb.segt, (int)Lt.pts.size() - 2, 1.0);
-                if (arrive != endv[sb.link * 2]) std::reverse(seg.begin(), seg.end());
+                if (arrive == endv[sb_used.link * 2]) seg = link_sub(Lt, 0, 0.0, sb_used.seg, sb_used.segt);
+                else seg = link_sub(Lt, sb_used.seg, sb_used.segt, (int)Lt.pts.size() - 2, 1.0);
+                if (arrive != endv[sb_used.link * 2]) std::reverse(seg.begin(), seg.end());
                 append(seg);
                 ++used;
             }
-            append({sb.pos});
+            append({sb_used.pos});
             const int trip_n = (int)pts.size();
-            const int tail_dir = (arrive == endv[sb.link * 2]) ? 1 : -1;
+            const int tail_dir = (arrive == endv[sb_used.link * 2]) ? 1 : -1;
             res.trip_point_count = trip_n;
             res.length_m = polyline_len_n(pts, trip_n);
-            extend_route_tail(pts, links, sb.link, sb.seg, sb.segt, tail_dir, ROUTE_OVERRUN_M);
+            extend_route_tail(pts, links, sb_used.link, sb_used.seg, sb_used.segt, tail_dir, ROUTE_OVERRUN_M);
             res.route_length_m = polyline_len(pts);
             res.overrun_m = std::max(0.0, res.route_length_m - res.length_m);
             res.points = std::move(pts);
