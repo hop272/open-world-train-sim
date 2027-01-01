@@ -8,10 +8,12 @@
 #include "scenery_util.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <initializer_list>
 #include <string>
 #include <unordered_map>
@@ -394,6 +396,8 @@ void build_roads(Ctx& c) {
     if (clipped_water && count_way) cnt.roads_clipped_water++;
 
     // Mitered normals at every sample (from valid neighbours inside the run).
+    // A capped miter (at most 1.43 x the half width) keeps sharp bends from
+    // throwing the road edge far outside its bed.
     std::vector<V2> nrm(samples.size());
     std::vector<char> has_n(samples.size(), 0);
     for (size_t i = 0; i < samples.size(); ++i) {
@@ -407,25 +411,21 @@ void build_roads(Ctx& c) {
       V2 ref = hn ? n_next : n_prev;
       if (l < 0.05) { nrm[i] = ref; has_n[i] = (hp || hn); continue; }
       V2 nu = n / l;
-      double k = 1.0 / std::max(0.55, dot(nu, ref));
+      double k = 1.0 / std::max(0.70, dot(nu, ref));
       nrm[i] = nu * k;
       has_n[i] = 1;
     }
 
-    // Ground-draped cross-section helpers.
-    auto init_side = [&](const V2& p, const V2& n, double y[5]) {
-      for (int j = 0; j < 5; ++j) y[j] = c.ground(p + n * (LAT[j] * hw)) + lift;
-    };
-    auto clamp_sides = [&](const V2& p, const V2& n, double y[5]) {
-      for (int pass = 0; pass < 2; ++pass) {
-        for (int j = 0; j < 4; ++j) {
-          V2 mid = p + n * ((LAT[j] + LAT[j + 1]) * 0.5 * hw);
-          double gm = c.ground(mid) + lift + 0.03;
-          double need = gm - 0.5 * (y[j] + y[j + 1]);
-          if (need > 0.0) { y[j] += need; y[j + 1] += need; }
-        }
-      }
-    };
+    // Ground-draped cross-section: one height per lateral station per sample,
+    // taken exactly from the terrain the mesh draws, plus the small per-way
+    // lift. Neighbouring segments share these heights, so they cannot step or
+    // tear at a sample, and no point is raised away from the ground.
+    std::vector<std::array<double, 5>> lat_yv(samples.size());
+    for (size_t i = 0; i < samples.size(); ++i) {
+      if (!samples[i].valid) continue;
+      const V2 n = has_n[i] ? nrm[i] : samples[i].n0;
+      for (int j = 0; j < 5; ++j) lat_yv[i][(size_t)j] = c.ground(samples[i].p + n * (LAT[j] * hw)) + lift;
+    }
     auto lat_y = [&](const double y[5], double latval) -> double {
       if (hw < 1e-6) return y[2];
       double u = (hw - latval) / (0.5 * hw);
@@ -437,6 +437,9 @@ void build_roads(Ctx& c) {
     };
 
     bool any = false;
+    bool prev_seg = false;
+    V2 prev_b_p{0, 0};
+    double prev_slope = 0.0, prev_end_y = 0.0;
     for (size_t i = 0; i + 1 < samples.size(); ++i) {
       Sample& a = samples[i];
       Sample& b = samples[i + 1];
@@ -447,24 +450,56 @@ void build_roads(Ctx& c) {
       const double seg = len(b.p - a.p);
       if (seg < 1e-4) continue;
       double ya[5], yb[5];
-      init_side(a.p, na, ya);
-      init_side(b.p, nb, yb);
-      clamp_sides(a.p, na, ya);
-      clamp_sides(b.p, nb, yb);
-      // Keep every longitudinal chord above the terrain at each lateral station.
-      for (double f : {0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875}) {
-        V2 pm = a.p + (b.p - a.p) * f;
-        V2 nm = na + (nb - na) * f;
+      for (int j = 0; j < 5; ++j) {
+        ya[j] = lat_yv[i][(size_t)j];
+        yb[j] = lat_yv[i + 1][(size_t)j];
+      }
+
+      // Surface self-check (measurement only, geometry is unchanged): each
+      // carriageway vertex against the ground the terrain mesh draws there,
+      // and the lengthwise grade against the previous segment of this way.
+      for (int end = 0; end < 2; ++end) {
+        const V2& pp = end == 0 ? a.p : b.p;
+        const V2& nn = end == 0 ? na : nb;
+        const double* yy = end == 0 ? ya : yb;
+        const double ss = end == 0 ? a.s : b.s;
         for (int j = 0; j < 5; ++j) {
-          V2 q = pm + nm * (LAT[j] * hw);
-          double gm = c.ground(q) + lift + 0.03;
-          double chord = ya[j] + (yb[j] - ya[j]) * f;
-          double need = gm - chord;
-          if (need > 0.0) { ya[j] += need; yb[j] += need; }
+          V2 q = pp + nn * (LAT[j] * hw);
+          const double gap = yy[j] - c.ground(q);
+          const double err = std::fabs(gap);
+          cnt.road_surface_verts++;
+          if (err > cnt.road_ground_tol) cnt.road_off_ground++;
+          if (err > cnt.road_worst_height_err) {
+            cnt.road_worst_height_err = err;
+            cnt.road_worst_gap = gap;
+            cnt.road_worst_height_x = q.x;
+            cnt.road_worst_height_z = -q.y;
+            cnt.road_worst_height_s = ss;
+          }
         }
       }
-      clamp_sides(a.p, na, ya);
-      clamp_sides(b.p, nb, yb);
+      const double slope = (yb[2] - ya[2]) / seg;
+      if (std::fabs(slope) > cnt.road_worst_grade) cnt.road_worst_grade = std::fabs(slope);
+      if (prev_seg && len(a.p - prev_b_p) < 0.05) {
+        const double change = std::fabs(slope - prev_slope);
+        if (change > cnt.road_worst_grade_change) {
+          cnt.road_worst_grade_change = change;
+          cnt.road_worst_grade_x = a.p.x;
+          cnt.road_worst_grade_z = -a.p.y;
+          cnt.road_worst_grade_s = a.s;
+        }
+        const double step = std::fabs(ya[2] - prev_end_y);
+        if (step > cnt.road_worst_step) {
+          cnt.road_worst_step = step;
+          cnt.road_worst_step_x = a.p.x;
+          cnt.road_worst_step_z = -a.p.y;
+          cnt.road_worst_step_s = a.s;
+        }
+      }
+      prev_seg = true;
+      prev_b_p = b.p;
+      prev_slope = slope;
+      prev_end_y = yb[2];
 
       // Road surface: four lateral cells across the carriageway.
       for (int j = 0; j < 4; ++j) {
@@ -565,9 +600,7 @@ void build_roads(Ctx& c) {
       if (!start && !end) continue;
       if (!c.owned(samples[i].s)) continue;
       const V2 n = has_n[i] ? nrm[i] : samples[i].n0;
-      double y[5];
-      init_side(samples[i].p, n, y);
-      clamp_sides(samples[i].p, n, y);
+      const double* y = lat_yv[i].data();
       for (int j = 0; j < 4; ++j) {
         V2 pL = samples[i].p + n * (LAT[j] * hw);
         V2 pR = samples[i].p + n * (LAT[j + 1] * hw);

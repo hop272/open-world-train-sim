@@ -54,11 +54,25 @@ func _cost_line(world) -> String:
 	var ws: Dictionary = world.scenery_info()
 	var st: Dictionary = world.stream_stats()
 	var r: Dictionary = _rss()
-	return "road_ways=%d road_ways_osm=%d road_tris=%d road_build_ms=%d road_clipped=%d(%d/%d/%d/%d) scenery_tris=%d rss_mb=%.0f peak_rss_mb=%.0f tiles_built=%d" % [
+	return "road_ways=%d road_ways_osm=%d road_tris=%d road_build_ms=%d road_clipped=%d(%d/%d/%d/%d) road_check verts=%d off=%d tol=%.2f worst_err=%.2f gap=%.2f worst_grade=%.3f grade_change=%.3f step=%.2f scenery_tris=%d rss_mb=%.0f peak_rss_mb=%.0f tiles_built=%d" % [
 		int(ws.get("roads_placed", 0)), int(ws.get("roads_osm", 0)), int(ws.get("scenery_road_tris", 0)),
 		int(ws.get("roads_build_ms", 0)), int(ws.get("roads_clipped_track", 0)),
 		int(ws.get("roads_clipped_track", 0)), int(ws.get("roads_clipped_platform", 0)), int(ws.get("roads_clipped_building", 0)), int(ws.get("roads_clipped_water", 0)),
+		int(ws.get("road_surface_verts", 0)), int(ws.get("road_off_ground", 0)), float(ws.get("road_ground_tol", 0.35)),
+		float(ws.get("road_worst_height_err", 0.0)), float(ws.get("road_worst_gap", 0.0)),
+		float(ws.get("road_worst_grade", 0.0)), float(ws.get("road_worst_grade_change", 0.0)), float(ws.get("road_worst_step", 0.0)),
 		int(ws.get("scenery_tris", 0)), float(r["rss"]), float(r["peak"]), int(st.get("tiles_built_total", 0))]
+
+
+func _road_check_at(world, label: String) -> void:
+	var ws: Dictionary = world.scenery_info()
+	print("[ROAD_PROOF] ROAD_CHECK %s off=%d/%d tol=%.2f worst_err=%.2f gap=%.2f at=(%.1f,%.1f) s=%.0f | worst_grade=%.3f grade_change=%.3f at=(%.1f,%.1f) s=%.0f | worst_step=%.2f at=(%.1f,%.1f) s=%.0f" % [
+		label, int(ws.get("road_off_ground", 0)), int(ws.get("road_surface_verts", 0)), float(ws.get("road_ground_tol", 0.35)),
+		float(ws.get("road_worst_height_err", 0.0)), float(ws.get("road_worst_gap", 0.0)),
+		float(ws.get("road_worst_height_x", 0.0)), float(ws.get("road_worst_height_z", 0.0)), float(ws.get("road_worst_height_s", 0.0)),
+		float(ws.get("road_worst_grade", 0.0)), float(ws.get("road_worst_grade_change", 0.0)),
+		float(ws.get("road_worst_grade_x", 0.0)), float(ws.get("road_worst_grade_z", 0.0)), float(ws.get("road_worst_grade_s", 0.0)),
+		float(ws.get("road_worst_step", 0.0)), float(ws.get("road_worst_step_x", 0.0)), float(ws.get("road_worst_step_z", 0.0)), float(ws.get("road_worst_step_s", 0.0))])
 
 
 func _class_line(world) -> String:
@@ -218,6 +232,35 @@ func _shots_at(host, world, session, pname: String, st: Dictionary, want_cab: bo
 		var eye_u := Vector3(cen.x + 0.5, gy + 165.0, cen.z + 0.5)
 		var look_u := Vector3(cen.x, gy, cen.z)
 		await _view(host, pname.to_lower().replace(" ", "_") + "_above", eye_u, look_u, 56.0)
+
+
+func _spot_shots(host, world, session) -> void:
+	# OW_ROAD_SPOTS="x,z[,dx,dz,eye_h,look_h,fov];..." in world metres: a ground-
+	# level look at one place from a fixed offset, for before/after frames.
+	var spec := OS.get_environment("OW_ROAD_SPOTS").strip_edges()
+	if spec == "":
+		return
+	var idx := 0
+	for item in spec.split(";", false):
+		var p := item.split(",", false)
+		if p.size() < 2:
+			continue
+		var x := float(p[0])
+		var z := float(p[1])
+		var dx := float(p[2]) if p.size() > 2 else 12.0
+		var dz := float(p[3]) if p.size() > 3 else 16.0
+		var eh := float(p[4]) if p.size() > 4 else 6.0
+		var lh := float(p[5]) if p.size() > 5 else 1.0
+		var fov := float(p[6]) if p.size() > 6 else 55.0
+		var sps: float = host._path_s_near(x, z)
+		await _stream_to(host, world, session, sps)
+		var gy: float = float(world.ground_height(x, z))
+		var eye := Vector3(x + dx, gy + eh, z + dz)
+		var look := Vector3(x, gy + lh, z)
+		await _view(host, "spot_%d" % idx, eye, look, fov)
+		print("[ROAD_PROOF] SPOT %d at=(%.1f,%.1f) ground=%.2f eye=(%.1f,%.1f,%.1f) look=(%.1f,%.1f,%.1f) fov=%.0f" % [
+			idx, x, z, gy, eye.x, eye.y, eye.z, look.x, look.y, look.z, fov])
+		idx += 1
 
 
 func _walk_route(host, world, session) -> void:
@@ -385,10 +428,13 @@ func run(host, out_dir: String) -> void:
 			print("[ROAD_PROOF] station not found: %s" % pname)
 			continue
 		await _shots_at(host, world, session, pname, st, want_cab, want_above)
-	if OS.get_environment("OW_ROAD_ALL") == "1" or DisplayServer.get_name() == "headless":
+		_road_check_at(world, pname)
+	await _spot_shots(host, world, session)
+	if (OS.get_environment("OW_ROAD_ALL") == "1" and OS.get_environment("OW_ROAD_SPOTS").strip_edges() == "") or DisplayServer.get_name() == "headless":
 		await _walk_route(host, world, session)
 	var r: Dictionary = _rss()
 	print("[ROAD_PROOF] FINAL route=%s %s" % [("long" if is_long else "short"), _cost_line(world)])
+	_road_check_at(world, "FINAL")
 	if not failed:
 		print("[ROAD_PROOF] RESULT PASS frames=%d peak_rss_mb=%.0f" % [shots, float(r["peak"])])
 		host._stop_drive()

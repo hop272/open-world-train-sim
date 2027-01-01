@@ -185,6 +185,19 @@ struct SceneryCounts {
   int roads_osm = 0, roads_placed = 0, roads_skipped_structure = 0, roads_clipped_track = 0;
   int roads_clipped_platform = 0, roads_clipped_building = 0, roads_clipped_water = 0;
   int roads_build_ms = 0;
+  // Road surface self-check: every emitted carriageway vertex against the
+  // ground height the terrain mesh draws at that point. Off-ground means
+  // |vertex height - ground| > road_ground_tol (metres). Grade change is the
+  // change of lengthwise grade between two adjacent segments (m/m); step is
+  // the height jump at a sample shared by two adjacent segments (metres).
+  int road_surface_verts = 0, road_off_ground = 0;
+  double road_ground_tol = 0.35;
+  double road_worst_height_err = 0.0, road_worst_gap = 0.0;
+  double road_worst_height_x = 0.0, road_worst_height_z = 0.0, road_worst_height_s = 0.0;
+  double road_worst_grade = 0.0, road_worst_grade_change = 0.0;
+  double road_worst_grade_x = 0.0, road_worst_grade_z = 0.0, road_worst_grade_s = 0.0;
+  double road_worst_step = 0.0;
+  double road_worst_step_x = 0.0, road_worst_step_z = 0.0, road_worst_step_s = 0.0;
   // Road ways built per highway class (links have their own counter; paths are
   // footways, cycleways and the like).
   int road_class_motorway = 0, road_class_trunk = 0, road_class_primary = 0, road_class_secondary = 0,

@@ -135,6 +135,15 @@ struct Output {
     std::vector<TreeInstance> grass;    // placed grass tufts (instanced; proto 0 tuft, 1 clump)
     double bush_tris = 0.0, grass_tris = 0.0;  // full-detail triangle budgets
     std::vector<std::pair<std::string, int>> scenery_stats;
+    // Scenery road surface self-check (see godot/scenery/src/roads.cpp).
+    int road_surface_verts = 0, road_off_ground = 0;
+    double road_ground_tol = 0.35;
+    double road_worst_height_err = 0.0, road_worst_gap = 0.0;
+    double road_worst_height_x = 0.0, road_worst_height_z = 0.0, road_worst_height_s = 0.0;
+    double road_worst_grade = 0.0, road_worst_grade_change = 0.0;
+    double road_worst_grade_x = 0.0, road_worst_grade_z = 0.0, road_worst_grade_s = 0.0;
+    double road_worst_step = 0.0;
+    double road_worst_step_x = 0.0, road_worst_step_z = 0.0, road_worst_step_s = 0.0;
     std::vector<std::array<double, 3>> signal_marks, building_marks;  // world (x, y, z)
     std::vector<std::array<double, 3>> lamp_marks;                     // platform lamp heads (x, y, z)
     double scenery_tris = 0;
