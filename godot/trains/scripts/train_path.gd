@@ -284,6 +284,29 @@ func bogie_tilt(center_s: float, half_bogie_m: float) -> float:
 	return asin(clampf(fwd.y, -1.0, 1.0))
 
 
+# Track-aligned basis at the foot of a world point on the line. The start
+# guess is the vehicle centre distance along the line; a few projections onto
+# the local tangent find the nearest track point, so the heading is the track
+# tangent at the driver's eye rather than the vehicle chord at its centre.
+func track_basis_near(pos: Vector3, guess_s: float) -> Basis:
+	var s: float = clampf(guess_s, 0.0, length)
+	if s_arr.size() < 2:
+		return Basis()
+	for _i in range(3):
+		var smp := sample(s)
+		var p: Vector3 = smp["pos"]
+		var h: float = float(smp["heading"])
+		var t := Vector3(sin(h), 0.0, cos(h))
+		s = clampf(s + Vector3(pos.x - p.x, 0.0, pos.z - p.z).dot(t), 0.0, length)
+	var smp2 := sample(s)
+	var h2: float = float(smp2["heading"])
+	var g: float = float(smp2["grade"]) / 100.0
+	var fwd := Vector3(sin(h2), g, cos(h2)).normalized()
+	var side := Vector3.UP.cross(fwd).normalized()
+	var up := fwd.cross(side).normalized()
+	return Basis(side, up, fwd)
+
+
 # World transform of a vehicle whose centre is at distance s along the line.
 # Vehicle local +Z is forward, +Y up.
 func transform_at(s: float) -> Transform3D:

@@ -333,6 +333,22 @@ static void wheel_one(Rb& R, const VC& c, float side, float x, float radius, flo
     R.cyl(c.dark, radius * 0.78f, 0.10f, V3(side * (x + 0.025f), radius, z), rot);
     R.cyl(c.steel, radius * 0.34f, 0.18f, V3(side * (x + 0.10f), radius, z), rot);
     R.cyl(c.steel, radius * 0.14f, 0.05f, V3(side * (x + 0.19f), radius, z), rot);
+    // Wheel web ribs and a painted rotation mark sit on the rotating axle
+    // mesh, so the player can see the wheels turn (a plain disc looks still
+    // even while its pivot turns). The mark breaks the rotational symmetry.
+    float face_x = side * (x + 0.085f);
+    for (float a : {0.0f, 60.0f, 120.0f}) {
+        R.cub(c.steel, V3(0.035f, 2.0f * (radius - 0.04f), 0.075f), V3(face_x, radius, z), rot_x(a));
+    }
+    // Painted rim marks in the outer annulus, clear of the brake disc and
+    // bogie frame. Three marks 120 degrees apart keep one in the visible
+    // lower arc of the wheel at every point of the turn.
+    float mr = radius * 0.86f;
+    for (float ma : {30.0f, 150.0f, 270.0f}) {
+        float m_rad = ma * 3.14159265358979f / 180.0f;
+        R.cub(c.white, V3(0.05f, 0.13f, 0.13f),
+              V3(side * (x + 0.105f), radius + std::cos(m_rad) * mr, z + std::sin(m_rad) * mr), rot_x(ma));
+    }
 }
 
 void bogie(Rb& R, const VC& c, float z0, std::initializer_list<float> axles_in, float wheel_r, bool motor,
