@@ -1,8 +1,8 @@
 # Open World Train Sim - How to run (branch `main-rc-cpp`)
 
-One Godot 4 project (`godot/`) holds the real world (OpenStreetMap rails + Copernicus DEM),
-level crossings and stations, the five trains with cabs, the driving session, HUD,
-minimap, start menu and the scene lighting.
+One Godot 4 project (`godot/`) holds the real world (Network Rail Track Model and
+OpenStreetMap rails + Copernicus DEM), level crossings and stations, the five trains
+with cabs, the driving session, HUD, minimap, map screen and the scene lighting.
 
 ## 1. Build the C++ libraries (once)
 
@@ -31,8 +31,9 @@ godot --headless --path godot --import
 
 ## 2. Make a world data cache
 
-The core never touches the network; it reads cached Overpass OSM + Copernicus DEM files.
-`godot/tools/ow_fetch.py` downloads them:
+The world core reads cached Overpass OSM + Copernicus DEM files and does not use the
+network itself. The map screen and loading screen download missing data for the route,
+and `godot/tools/ow_fetch.py` can pre-fill the cache for offline work:
 
 ```sh
 # Stirling corridor (area "stirling"): Stirling station, 3 level crossings
@@ -55,12 +56,12 @@ and needs `OW_DEBUG_POINT=tuebingen` (or `all`) in the environment.
 OW_CACHE=/tmp/owcache godot --path godot
 ```
 
-The start menu opens. Pick a start point and a train, press **Start**. Menu keys:
-F1 key commands, F2 Options (quality, master volume, camera, FPS, mouse sensitivity,
-speed limit enforce), F9 resume from the save, Esc back. Driving keys: W/S throttle,
-D brake apply, A brake release, R reverser, Space horn, E emergency brake, H lights,
-C camera, 1 cab, 2 chase, 3 side, right mouse drag in the cab to look around, V reset
-the cab look to forward, F3 FPS counter, F12 hide HUD (see `godot/trains/README.md`).
+The map screen opens. Search or click to set the start and end, choose a train and
+press **START DRIVING**. Top bar buttons: Options, Key Commands, Quit; F9 resumes a
+save. Driving keys: W/S throttle, D brake apply, A brake release, R reverser,
+Space horn, E emergency brake, H bell, U headlights, C camera, 1 cab, 2 chase, 3 side,
+right mouse drag in the cab to look around, V reset the cab look to forward,
+F3 FPS counter, F12 hide HUD (see README.md for the full key table).
 Settings and saves go to these folders: `~/.config/linux-trainsim/settings.ron` and
 `save.ron`, and `~/.local/share/linux-trainsim/openworld/map/last_area.txt`
 (`LINUX_TRAINSIM_CONFIG_DIR` and `LINUX_TRAINSIM_OPENWORLD_DIR` override the roots).
@@ -78,7 +79,7 @@ OW_CACHE=/tmp/owcache OW_GAME_SHOTS=/tmp/gameshots \
   bash godot/tools/proof_linux.sh dist/open-world-train-sim-linux/open-world-train-sim
 ```
 
-With `OW_GAME_SHOTS=<dir>` the game saves 28 PNG frames and quits: 01 start menu; 01b
+With `OW_GAME_SHOTS=<dir>` the game saves 28 PNG frames and quits: 01 map screen; 01b
 Options dialog; 02/03 HST 43159 chase and side at Stirling; 04 HST at the platform; 05
 cab view with painted dials, HUD and minimap at about 60 km/h; 17 cab braking; 18 cab
 after a right-drag mouse look; 19 FPS counter on; 20 the Class 66, 158, 390 and 08 cabs;
@@ -113,21 +114,23 @@ Output `dist/open-world-train-sim-linux/`:
 
 Run it: `OW_CACHE=/tmp/owcache dist/open-world-train-sim-linux/open-world-train-sim`
 
-## 5. Windows zip (UNTESTED)
+## 5. Windows zip
+
+For a release package, use `packaging/release/build_release.sh` (see `RELEASE.md`).
+It cross-builds both Windows cores with mingw-w64 and makes a zip with the `.exe`,
+`.pck` and both DLLs:
 
 ```sh
-bash packaging/build_windows.sh
+GODOT_BIN=/path/to/Godot_v4.5-stable_linux.x86_64 bash packaging/release/build_release.sh windows
 ```
 
-Output `dist/open-world-train-sim-windows-UNTESTED.zip`. The zip has the project,
-`run-untested.bat` and `README-UNTESTED.txt`. **The Windows package is untested**: it
-was made on Linux, has never been run on Windows and contains no Windows DLLs
-(`libow_native.windows.*.dll`, `libtrain_core.windows.*.dll`). The readme inside the
-zip lists the steps to build those DLLs on Windows and finish the package.
+`bash packaging/build_windows.sh` also makes an older draft zip
+(`dist/open-world-train-sim-windows-UNTESTED.zip`) without DLLs for testing on
+Windows. That draft has not been run on Windows.
 
 ## Known limits
 
-- Windows package: untested, no DLLs.
+- Windows package: the release zip was started under Wine only, not on a real Windows machine; the older draft has no DLLs.
 - The world streams in 500 m tiles around the train from the start point's cached data;
   tiles ahead are built on worker threads and tiles far behind are unloaded. It does
   not fetch new OSM or DEM data from the network while driving.

@@ -42,8 +42,8 @@ Open Font License. The full licence text is in `godot/ui/fonts/OFL.txt`.
 The credit lines below are the exact text shown by the game where the data
 is used.
 
-- **Network Rail Track Model**: Contains Network Rail Track Model data © Network Rail (Open Government Licence v3.0), https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/. The player downloads the Shapefile zip from raildata.org.uk and picks it in Options, or puts it in `localdata/nwr/`. The game reads the zip read-only, never unpacks it, and does not ship it.
-- **OS Open Zoomstack**: Contains OS data © Crown copyright and database right. Licensed under the Open Government Licence v3.0, https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/. The player downloads the GeoPackage through Options, or puts it in `localdata/os/`. The game reads it read-only and does not ship it.
+- **Network Rail Track Model**: Contains Network Rail Track Model data © Network Rail (Open Government Licence v3.0), https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/. The player downloads the Track Model zip from raildata.org.uk and picks it in Options, or puts it in `localdata/nwr/`. The game reads the zip read-only, never unpacks it, and does not ship it.
+- **OS Open Zoomstack**: Contains OS data © Crown copyright and database right. Licensed under the Open Government Licence v3.0, https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/. The Godot C++ core does not read Zoomstack in this build. The game does not ship it.
 - **OpenStreetMap**: Map data © OpenStreetMap contributors, ODbL 1.0, https://opendatacommons.org/licenses/odbl/.
 - **Copernicus DEM GLO-30**: Elevation: Copernicus DEM GLO-30 © DLR e.V. 2010-2014, Airbus DS GmbH, ESA, https://doi.org/10.5270/ESA-c5d3d65.
 - **Natural Earth**: map background, public domain, https://www.naturalearthdata.com.
@@ -117,16 +117,15 @@ OpenStreetMap, elevation, model or texture data is stored in this repository.
   non-commercial use; the credit line is shown on the map screen and in the
   content report.
 - **OS Open Zoomstack** (https://osdatahub.os.uk/downloads/open/OpenZoomstack):
-  optional Great Britain rail, stations, roads, buildings, woodland, contours
-  and surface water. Contains OS data © Crown copyright and database right,
-  licensed under the Open Government Licence v3.0. The player downloads the
-  GeoPackage through Options or puts it in `localdata/os/`; the game reads it
-  read-only and does not ship it. Credit line: `Contains OS data © Crown
-  copyright and database right`.
+  Great Britain rail, stations, roads, buildings, woodland, contours and
+  surface water. Contains OS data © Crown copyright and database right,
+  licensed under the Open Government Licence v3.0. The Godot C++ core does not
+  read Zoomstack in this build, and the game does not ship it. Credit line:
+  `Contains OS data © Crown copyright and database right`.
 - **Network Rail Track Model** (https://raildata.org.uk): optional Great
   Britain Railway Links and Railway Nodes. Contains Network Rail Track Model
   data © Network Rail (Open Government Licence v3.0). The player downloads
-  the Shapefile zip and picks it in Options, or puts it in `localdata/nwr/`;
+  the Track Model zip and picks it in Options, or puts it in `localdata/nwr/`;
   the game reads the zip read-only, never unpacks it and does not ship it.
   Credit line: `Contains Network Rail Track Model data © Network Rail (Open
   Government Licence v3.0)`.
