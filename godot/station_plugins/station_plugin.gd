@@ -860,8 +860,43 @@ static func load_model(path: String) -> Node3D:
 	var node := doc.generate_scene(st)
 	if node == null:
 		return null
+	_fix_model_textures(node)
 	if node is Node3D:
 		return node as Node3D
 	var wrap := Node3D.new()
 	wrap.add_child(node)
 	return wrap
+
+
+# Runtime glTF loading keeps embedded textures without mip maps and with plain
+# linear filtering, so model textures shimmer and look pixelated at distance and
+# at grazing angles. Build the mip chain once and use anisotropic filtering.
+static func _fix_model_textures(node: Node) -> void:
+	if node is MeshInstance3D:
+		var mesh: Mesh = (node as MeshInstance3D).mesh
+		if mesh != null:
+			for s in range(mesh.get_surface_count()):
+				var mat = mesh.surface_get_material(s)
+				if mat is BaseMaterial3D:
+					var bm := mat as BaseMaterial3D
+					for slot in [BaseMaterial3D.TEXTURE_ALBEDO, BaseMaterial3D.TEXTURE_NORMAL, BaseMaterial3D.TEXTURE_ROUGHNESS,
+							BaseMaterial3D.TEXTURE_METALLIC, BaseMaterial3D.TEXTURE_EMISSION, BaseMaterial3D.TEXTURE_ORM]:
+						_mip_texture(bm, slot)
+					bm.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	for c in node.get_children():
+		_fix_model_textures(c)
+
+
+static func _mip_texture(mat: BaseMaterial3D, slot: int) -> void:
+	var tex: Texture2D = mat.get_texture(slot)
+	if tex == null:
+		return
+	var img: Image = tex.get_image()
+	if img == null:
+		return
+	if img.is_compressed():
+		img.decompress()
+	if img.has_mipmaps():
+		return
+	img.generate_mipmaps()
+	mat.set_texture(slot, ImageTexture.create_from_image(img))

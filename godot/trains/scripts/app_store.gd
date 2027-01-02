@@ -60,8 +60,8 @@ static func default_settings() -> Dictionary:
 	return {
 		"quality": "Medium",
 		"fsr": false,
-		"sharpen": true,
-		"sharpen_amount": 0.15,
+		"sharpen": false,
+		"sharpen_amount": 0.0,
 		"motion_blur": false,
 		"particles": "Full",
 		"film_look": true,
@@ -279,8 +279,8 @@ func _sanitize() -> void:
 	settings["master_volume"] = clampf(mv, 0.0, 1.0) if is_finite(mv) else 0.8
 	var ms: float = float(settings.get("mouse_sensitivity", 1.0))
 	settings["mouse_sensitivity"] = clampf(ms, 0.2, 4.0) if is_finite(ms) else 1.0
-	var sa: float = float(settings.get("sharpen_amount", 0.15))
-	settings["sharpen_amount"] = clampf(sa, 0.0, 1.0) if is_finite(sa) else 0.15
+	var sa: float = float(settings.get("sharpen_amount", 0.0))
+	settings["sharpen_amount"] = clampf(sa, 0.0, 1.0) if is_finite(sa) else 0.0
 	if not QUALITIES.has(str(settings.get("quality", "Medium"))):
 		settings["quality"] = "Medium"
 	if not CAMERAS.has(str(settings.get("camera_mode", "Chase"))):

@@ -1,6 +1,7 @@
 shader_type canvas_item;
 // Final grade for the 3D view: clean cool clear weather, greyer rain, warmer
-// dawn and dusk, plus a gentle vignette and film grain that can be turned off.
+// dawn and dusk, plus a gentle vignette that can be turned off. There is no
+// film grain by default (grain = 0 keeps the image clean and crisp).
 // Drawn on a canvas layer above the 3D view and sharpen, below the HUD.
 uniform sampler2D screen_tex : hint_screen_texture, filter_linear, repeat_disable;
 uniform float enabled = 1.0;
@@ -9,7 +10,7 @@ uniform vec3 lift = vec3(0.0);
 uniform float contrast = 1.05;
 uniform float saturation = 1.0;
 uniform float vignette = 0.20;
-uniform float grain = 0.028;
+uniform float grain = 0.0;
 uniform float time_s = 0.0;
 
 float hash12(vec2 p) {

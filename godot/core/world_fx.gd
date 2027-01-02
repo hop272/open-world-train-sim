@@ -2,8 +2,8 @@ extends Node
 # WorldFx: runtime photo-look effects for the Open World scene.
 #  * planar reflection (mirror camera into a SubViewport, used by water and by
 #    wet ground puddles);
-#  * final colour grade, gentle vignette and film grain (canvas layer under the
-#    HUD, above the sharpen layer);
+#  * final colour grade and gentle vignette (canvas layer under the HUD,
+#    above the sharpen layer); no film grain;
 #  * light motion blur at speed and on camera swing (compute pass in the 3D
 #    pass before tonemapping, below the grade and HUD layers; off by default;
 #    depth-limited to nearby lineside pixels);
@@ -61,8 +61,8 @@ var _part_total := 0
 var _soft_tex_cache: ImageTexture
 var _sharpen_layer: CanvasLayer
 var _sharpen_mat: ShaderMaterial
-var sharpen_on := true
-var sharpen_amount := 0.15
+var sharpen_on := false
+var sharpen_amount := 0.0
 var _grade_layer: CanvasLayer
 var _grade_mat: ShaderMaterial
 var grade_on := true
@@ -127,14 +127,14 @@ func setup(owner_node: Node, w: Node3D, sess, env_nodes: Dictionary, look_mats: 
 			_apply_wetness(true)
 
 
-# Options: sharpening, motion blur, film look (vignette and grain), particles
+# Options: sharpening, motion blur, film look (vignette), particles
 # (Full / Reduced / Off) and light shafts, plus the quality preset.
 func apply_options() -> void:
 	if main == null or main.store == null:
 		return
 	var s: Dictionary = main.store.settings
-	sharpen_on = bool(s.get("sharpen", true))
-	sharpen_amount = clampf(float(s.get("sharpen_amount", 0.15)), 0.0, 1.0)
+	sharpen_on = bool(s.get("sharpen", false))
+	sharpen_amount = clampf(float(s.get("sharpen_amount", 0.0)), 0.0, 1.0)
 	if _sharpen_mat != null:
 		_sharpen_mat.set_shader_parameter("strength", sharpen_amount if sharpen_on else 0.0)
 	if _sharpen_layer != null:
@@ -256,7 +256,7 @@ func _build_grade() -> void:
 	_grade_mat.shader = load(GRADE_SHADER)
 	_grade_mat.set_shader_parameter("enabled", 1.0)
 	_grade_mat.set_shader_parameter("vignette", 0.20)
-	_grade_mat.set_shader_parameter("grain", 0.028)
+	_grade_mat.set_shader_parameter("grain", 0.0)
 	rect.material = _grade_mat
 	_grade_layer.add_child(rect)
 	_grade_layer.visible = false
@@ -882,8 +882,9 @@ func _update_blur(delta: float) -> void:
 			_blur_fx.cam_near = cam.near
 
 
-# Final grade: colour follows time and weather, vignette and grain follow the
-# Film look option. Off on Low, when the master proof switch is on, or OW_FX_OFF.
+# Final grade: colour follows time and weather, the vignette follows the
+# Film look option. No film grain (grain is always 0). Off on Low, when the
+# master proof switch is on, or OW_FX_OFF.
 func _update_grade(_delta: float) -> void:
 	if _grade_mat == null or _grade_layer == null:
 		return
@@ -899,7 +900,7 @@ func _update_grade(_delta: float) -> void:
 	_grade_mat.set_shader_parameter("contrast", float(g["contrast"]))
 	_grade_mat.set_shader_parameter("saturation", float(g["saturation"]))
 	_grade_mat.set_shader_parameter("vignette", float(g["vignette"]) if film else 0.0)
-	_grade_mat.set_shader_parameter("grain", float(g["grain"]) if film else 0.0)
+	_grade_mat.set_shader_parameter("grain", 0.0)
 	_grade_mat.set_shader_parameter("time_s", fposmod(float(Time.get_ticks_msec()) / 1000.0, 100.0))
 	_grade_layer.visible = en
 

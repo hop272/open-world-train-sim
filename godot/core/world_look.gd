@@ -7,7 +7,7 @@ extends RefCounted
 #  * HDRI panorama sky (float HDR, generated in code), sun and sky light that
 #    follow the time of day;
 #  * soft sun shadows, SSAO, SSR, volumetric fog, glow, ACES tone mapping and a
-#    filmic colour grade;
+#    clean colour grade with a gentle vignette (no film grain);
 #  * quality presets Low / Medium / High. Medium is the default look.
 # The menu, HUD, cab and controls are not touched by this file.
 
@@ -23,7 +23,7 @@ const SLEEPER_SHADER := "res://core/shaders/sleeper.gdshader"
 const TRAIN_SHADER := "res://core/shaders/train_surface.gdshader"
 const SKY_SHADER := "res://core/shaders/sky.gdshader"
 
-const TEX_SIZE := 128
+const TEX_SIZE := 256
 const TEX_CHANNELS := 3
 const MAPS_PER_MATERIAL := 3
 
@@ -281,27 +281,20 @@ static func _gen_maps(key: String, sp: Dictionary) -> Dictionary:
 		else:
 			n.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
 			n.fractal_type = FastNoiseLite.FRACTAL_FBM
-		# Tileable map: blend the four quadrants of a 2S x 2S noise sample.
-		var ss: int = size * 2
-		var im: Image = n.get_image(ss, ss)
+		# Tileable map: FastNoiseLite builds the seamless image in native code at
+		# the target size, so the noise is crisp and quick to generate.
+		var im: Image = n.get_seamless_image(size, size)
 		if im == null:
 			continue
 		if im.get_format() != Image.FORMAT_L8:
 			im.convert(Image.FORMAT_L8)
 		var vals: PackedByteArray = im.get_data()
 		var inv: bool = bool(L[5])
-		for y in range(size):
-			var fy: float = float(y) / float(size)
-			for x in range(size):
-				var fx: float = float(x) / float(size)
-				var a00: float = float(vals[y * ss + x])
-				var a10: float = float(vals[y * ss + x + size])
-				var a01: float = float(vals[(y + size) * ss + x])
-				var a11: float = float(vals[(y + size) * ss + x + size])
-				var v: float = (a00 * (1.0 - fx) * (1.0 - fy) + a10 * fx * (1.0 - fy) + a01 * (1.0 - fx) * fy + a11 * fx * fy) / 255.0
-				if inv:
-					v = 1.0 - v
-				h[y * size + x] += v * wt
+		for i in range(size * size):
+			var v: float = float(vals[i]) / 255.0
+			if inv:
+				v = 1.0 - v
+			h[i] += v * wt
 	if wsum <= 0.0:
 		wsum = 1.0
 	for i in range(size * size):
@@ -1010,8 +1003,9 @@ static func shadow_report(nodes: Dictionary) -> Dictionary:
 
 
 # Final colour grade for the 3D view. Clear weather is crisp and slightly
-# cool; rain and fog turn greyer; dawn and dusk turn warmer. Vignette and film
-# grain are separate so the user can turn them off.
+# cool; rain and fog turn greyer; dawn and dusk turn warmer. The vignette is
+# separate so the user can turn it off. There is no film grain: the old
+# per-pixel noise looked grainy on flat walls, ground and station surfaces.
 static func grade_for(hour: float, weather = null, quality: String = "Medium") -> Dictionary:
 	var st: Dictionary = state(hour, weather)
 	var wv: Dictionary = weather if weather is Dictionary else {}
@@ -1043,7 +1037,7 @@ static func grade_for(hour: float, weather = null, quality: String = "Medium") -
 		contrast = lerpf(contrast, 0.98, night_mix)
 		gain = gain.lerp(Vector3(0.96, 0.98, 1.05), night_mix * 0.6)
 	return {"gain": gain, "lift": lift, "contrast": contrast, "saturation": sat, "warm": warm, "wet": wet, "night": night_mix,
-		"vignette": 0.20, "grain": 0.028, "quality": quality}
+		"vignette": 0.20, "grain": 0.0, "quality": quality}
 
 
 static func light_report(hour: float, weather = null, nodes: Dictionary = {}) -> Dictionary:

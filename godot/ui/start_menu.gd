@@ -544,7 +544,7 @@ const OPT_ROWS := [
 	{"key": "sharpen_amount", "caption": "Sharpen strength"},
 	{"key": "motion_blur", "caption": "Motion blur"},
 	{"key": "particles", "caption": "Particles (smoke, spray, rain)"},
-	{"key": "film_look", "caption": "Vignette & film grain"},
+	{"key": "film_look", "caption": "Vignette"},
 	{"key": "light_shafts", "caption": "Light shafts & lamp beams"},
 	{"key": "master_volume", "caption": "Sound volume"},
 	{"key": "mouse_sensitivity", "caption": "Mouse sensitivity"},
@@ -625,9 +625,9 @@ func _opt_value(key: String) -> String:
 		"fsr":
 			return "On" if bool(s.get("fsr", false)) else "Off"
 		"sharpen":
-			return "On" if bool(s.get("sharpen", true)) else "Off"
+			return "On" if bool(s.get("sharpen", false)) else "Off"
 		"sharpen_amount":
-			return "%.2f" % float(s.get("sharpen_amount", 0.15))
+			return "%.2f" % float(s.get("sharpen_amount", 0.0))
 		"motion_blur":
 			return "On" if bool(s.get("motion_blur", false)) else "Off"
 		"particles":
@@ -716,7 +716,7 @@ func _opt_step(row: int, delta: int) -> void:
 		"sharpen":
 			s["sharpen"] = not bool(s.get("sharpen", true))
 		"sharpen_amount":
-			var sa: float = snappedf(float(s.get("sharpen_amount", 0.15)) + 0.05 * float(delta), 0.01)
+			var sa: float = snappedf(float(s.get("sharpen_amount", 0.0)) + 0.05 * float(delta), 0.01)
 			s["sharpen_amount"] = clampf(sa, 0.0, 1.0)
 		"motion_blur":
 			s["motion_blur"] = not bool(s.get("motion_blur", false))
