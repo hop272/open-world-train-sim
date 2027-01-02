@@ -1,6 +1,7 @@
 extends Control
 
-# Open World start menu and Options dialog.
+# Options dialog (General and Stations tabs). The legacy launcher is kept
+# hidden behind the map screen, which is the start screen.
 # Signals: start_requested(train_index: int, point_id: String), back_requested,
 #          options_changed, resume_requested
 # API:     setup(core, points, route_points, store), select_train(i), select_point(i),
@@ -48,7 +49,7 @@ const ROW_ORDER := ["route", "activity", "train", "start", "heading", "time", "w
 const WEATHERS := ["Clear", "Overcast, rain", "Fog", "Snow"]
 const WEATHER_KEYS := ["Clear", "Rain", "Fog", "Snow"]
 const HINT := "Click a box to open its list.  Up/Down: move.  Enter: pick.  Esc: close.  Type a letter: jump.  Left/Right: route.  M: activity.  [ / ]: start.  V: direction."
-const FOOTER := "Enter: Start   F2: Options   F1: Key Commands   F9: Resume/ Replay...   Esc: Quit"
+const FOOTER := "Options: Left/Right change a row   Esc closes (F2 on General)   Stations: install and switch on"
 
 var _regular: Font = null
 var _bold: Font = null
@@ -1456,7 +1457,7 @@ func _draw() -> void:
 		var hr := Rect2((_w - hw) * 0.5, maxf(8.0, (_h - hh) * 0.5), hw, hh)
 		_draw_control(hr, BG, BORDER)
 		_text(fb, hr.position.x + 14.0, hr.position.y + 10.0, "Key Commands", 14.0, TEXT_MAIN)
-		var help := "DRIVING  W / Up throttle up   S / Down throttle down   D / Right brake apply   A / Left brake release\n         R reverser   Space horn   H bell (hold)   O mute   - / = volume   F4 sound list\n         X cancel AWS warning *   G switch points *   Z electric override *\n         F6 save   F9 load   F3 FPS   F7 / F8 time -/+ 30 min   Y next weather\n         E emergency brake (Godot extra)   U headlights (Godot extra)   V cab look reset\nVIEWS    1 Cab   2 Chase   3 Side   4 Overhead   5 Trackside   6 Free   C cab / chase\n         B snap chase behind   T next trackside spot (Trackside view)   Right mouse look / orbit\n         Mouse wheel: zoom chase, move free camera\nFREE     I / K along line   J / L strafe   Q / E lower / raise   Shift faster   N station   M speed limit\nCAB      Hold right mouse button to look around;  V look ahead.\nPAUSE    Esc / Enter continue   F6 save   F9 load   F1 Key Commands   F10 content report\n         Backspace restart   F12 hide HUD\nMENU     Enter Start   F2 Options   F1 Key Commands   F9 Resume   Left/Right route   Up/Down train\n         Click a box to open its list; Up/Down move, Enter pick, Esc close\nNOTES    * G, X and Z do nothing harmful yet: this build has no switch branch data, no\n         signal aspect model and no electric supply warning source; they log and change nothing.\n         In Free view E raises the camera and L strafes (not brake / headlights).\nClick anywhere to close."
+		var help := "DRIVING  W / Up throttle up   S / Down throttle down   D / Right brake apply   A / Left brake release\n         R reverser   Space horn   H bell (hold)   O mute   - / = volume   F4 sound list\n         X cancel AWS warning *   G switch points *   Z electric override *\n         F6 save   F9 load   F3 FPS   F7 / F8 time -/+ 30 min   Y next weather\n         E emergency brake (Godot extra)   U headlights (Godot extra)   V cab look reset\nVIEWS    1 Cab   2 Chase   3 Side   4 Overhead   5 Trackside   6 Free   C cab / chase\n         B snap chase behind   T next trackside spot (Trackside view)   Right mouse look / orbit\n         Mouse wheel: zoom chase, move free camera\nFREE     I / K along line   J / L strafe   Q / E lower / raise   Shift faster   N station   M speed limit\nCAB      Hold right mouse button to look around;  V look ahead.\nPAUSE    Esc / Enter continue   F6 save   F9 load   F1 Key Commands   F10 content report\n         Backspace restart   F12 hide HUD\nMAP      Click map or search to set start and end   Click a train   START DRIVING\n         Top bar: Options (Esc closes; F2 on General; Tab not bound), Key Commands, Quit\nNOTES    * G, X and Z do nothing harmful yet: this build has no switch branch data, no\n         signal aspect model and no electric supply warning source; they log and change nothing.\n         In Free view E raises the camera and L strafes (not brake / headlights).\nClick anywhere to close."
 		draw_multiline_string(fr, Vector2(hr.position.x + 14.0, hr.position.y + 38.0 + fr.get_ascent(12.0)), help, HORIZONTAL_ALIGNMENT_LEFT, hw - 28.0, 12.0, -1, TEXT_MAIN)
 
 	if options_only:

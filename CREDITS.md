@@ -42,7 +42,7 @@ Open Font License. The full licence text is in `godot/ui/fonts/OFL.txt`.
 The credit lines below are the exact text shown by the game where the data
 is used.
 
-- **Network Rail Track Model**: Contains Network Rail Track Model data © Network Rail (Open Government Licence v3.0), https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/. The player downloads the Track Model zip from raildata.org.uk and picks it in Options, or puts it in `localdata/nwr/`. The game reads the zip read-only, never unpacks it, and does not ship it.
+- **Network Rail Track Model**: Contains Network Rail Track Model data © Network Rail (Open Government Licence v3.0), https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/. The repository tracks Track Model ZIP files in `localdata/nwr/`. Release packages do not include them. The player can download a Track Model zip from raildata.org.uk and pick it in Options. The game reads the chosen zip read-only and never unpacks it.
 - **OS Open Zoomstack**: Contains OS data © Crown copyright and database right. Licensed under the Open Government Licence v3.0, https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/. The Godot C++ core does not read Zoomstack in this build. The game does not ship it.
 - **OpenStreetMap**: Map data © OpenStreetMap contributors, ODbL 1.0, https://opendatacommons.org/licenses/odbl/.
 - **Copernicus DEM GLO-30**: Elevation: Copernicus DEM GLO-30 © DLR e.V. 2010-2014, Airbus DS GmbH, ESA, https://doi.org/10.5270/ESA-c5d3d65.
@@ -124,9 +124,10 @@ OpenStreetMap, elevation, model or texture data is stored in this repository.
   `Contains OS data © Crown copyright and database right`.
 - **Network Rail Track Model** (https://raildata.org.uk): optional Great
   Britain Railway Links and Railway Nodes. Contains Network Rail Track Model
-  data © Network Rail (Open Government Licence v3.0). The player downloads
-  the Track Model zip and picks it in Options, or puts it in `localdata/nwr/`;
-  the game reads the zip read-only, never unpacks it and does not ship it.
+  data © Network Rail (Open Government Licence v3.0). The repository tracks
+  Track Model ZIP files in `localdata/nwr/`; release packages do not include
+  them. The player can download a Track Model zip and pick it in Options. The
+  game reads the chosen zip read-only and never unpacks it.
   Credit line: `Contains Network Rail Track Model data © Network Rail (Open
   Government Licence v3.0)`.
 - **Open World PBR textures**: all Open World albedo, normal and roughness maps and the foliage and grass alpha cards are our own work. The world core generates them at load time from our own periodic noise and pattern code, so no texture image files are shipped. No third-party texture packs, photo scans or GPL assets are used and no textures.com content is used.

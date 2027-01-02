@@ -158,8 +158,9 @@ Switched-on plugins and hand-dropped folders/zips are never removed.
 
 ## Stations menu tab
 
-Options (F2) now has two tabs: **General** (the existing options) and
-**Stations** (`godot/ui/station_tab.gd`). The Stations tab has:
+Options (open it with the **Options** button on the map screen; `Esc` closes
+it and `F2` closes it from the General tab) has two tabs: **General** (the
+existing options) and **Stations** (`godot/ui/station_tab.gd`). The Stations tab has:
 
 - a search box (name, station, author, id);
 - Refresh, Add URL (extra index URLs) and Clear extras;
@@ -187,6 +188,9 @@ copies of the schemas in `schema/`, `tools/validate_station.py`,
 `PUBLISHING.md` and `TILES.md`. The game repository holds none of these files;
 it holds only the loaders, tools, docs and schema copies. Editable tiles are
 documented in `TILES.md` and their code is in `godot/tiles/`.
+
+The release sizes and hashes below are as published in `owts-stations`; the
+assets live there, so they were not re-checked in this repository.
 
 Release `v1.0.0` holds `stirling-test-1.0.0.zip` (8532 bytes, sha256
 `cf15b7d79edc169abce7505797184fed97c7833b25ccc135bad73f966f70e4cc`). Release

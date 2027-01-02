@@ -1,16 +1,18 @@
 extends Node3D
 ## Open World Train Sim - Godot 4 game entry scene.
 ##
-## One project: the start menu (res://ui/start_menu.gd) picks a train and a real
-## start point; TrackSource.build() loads the real line through the world core
-## (OWWorld: OSM rail ways, roads, platforms, stations + Copernicus DEM) and the
-## driving session (res://trains/scripts/train_session.gd) drives the train
-## along those tracks with HUD, minimap, cab view and camera views.
+## One project: the map screen (res://ui/open_world_map.gd) is the start screen
+## and picks the start and end points and the train; the Options dialog lives in
+## res://ui/start_menu.gd. TrackSource.build() loads the real line through the
+## world core (OWWorld: OSM rail ways, roads, platforms, stations + Copernicus
+## DEM) and the driving session (res://trains/scripts/train_session.gd) drives
+## the train along those tracks with HUD, minimap, cab view and camera views.
 ##
 ## Keys after START DRIVING: W/S throttle, D/A brake, R reverser, Space horn,
-## E emergency, H lights, C camera, 1 cab, 2 chase, 3 side, F3 FPS counter,
-## F12 hide HUD. In the cab: hold right mouse button to look around, V looks
-## straight ahead again.
+## E emergency, H bell (hold), U headlights, O mute, C camera, 1 to 6 views,
+## F3 FPS counter, F11 minimap, F12 hide HUD. Esc pauses; the pause menu has
+## F1 Key Commands and F10 Content report. In the cab: hold right mouse button
+## to look around, V looks straight ahead again.
 ##
 ## Settings and saves (res://trains/scripts/app_store.gd): settings.ron and
 ## save.ron in the same user config folder as the Rust mode
@@ -19,9 +21,9 @@ extends Node3D
 ##
 ## Proof run (saves PNG frames and quits):
 ##   OW_CACHE=<cache> OW_GAME_SHOTS=<dir> godot --path godot
-## takes the start menu, the HST 43159 exterior and cab view with HUD and
-## minimap on the real line at Stirling, a level crossing deck and a station
-## name board, and the junctions of the Tübingen yard.
+## takes the map screen and Options dialog, the HST 43159 exterior and cab view
+## with HUD and minimap on the real line at Stirling, a level crossing deck and
+## a station name board, and the junctions of the Tübingen yard.
 
 const TrainEnv = preload("res://trains/scripts/train_env.gd")
 const TrackSource = preload("res://trains/scripts/track_source.gd")
@@ -1159,7 +1161,7 @@ func _station_route_started(w: Node3D) -> void:
 			parts.append("%s (switched off)" % str(e.get("name", id)))
 	if parts.size() == 0:
 		return
-	_show_station_note("Station plugins for this route: " + ", ".join(parts) + ".  Open Options > Stations (F2) to install or switch on.")
+	_show_station_note("Station plugins for this route: " + ", ".join(parts) + ".  Open Options > Stations from the map screen to install or switch on.")
 
 
 func _tile_route_started(w: Node3D) -> void:
@@ -1503,7 +1505,8 @@ func _unhandled_input(event: InputEvent) -> void:
 	var k: InputEventKey = event
 	if not k.pressed or k.echo:
 		return
-	# Map overlays: close Options and Key Commands with Esc/F1/F2.
+	# Map Key Commands overlay: close with Esc, F1 or Enter. Options handles
+	# its own closing keys in start_menu.gd.
 	if _pause_menu != null and _pause_menu._help_overlay and _pause_menu.visible:
 		if k.keycode == KEY_ESCAPE or k.keycode == KEY_F1 or k.keycode == KEY_ENTER or k.keycode == KEY_KP_ENTER:
 			_pause_menu.close_help_overlay()
@@ -2254,8 +2257,8 @@ func _path_s_near(x: float, z: float) -> float:
 	return bs
 
 
-# Open World Mode map proof (OW_MAP_SHOTS=<dir>): the start menu, the Open
-# World map opened with a real mouse click, a station searched with the real
+# Open World Mode map proof (OW_MAP_SHOTS=<dir>): the map screen opened with
+# a real mouse click, a station searched with the real
 # search field, the Stirling - Dunblane shortcut with its route preview,
 # Set end with the searched station, START DRIVING and a cab frame after a
 # short drive. Prints the map route length against the built line length.
@@ -2753,7 +2756,7 @@ func _run_proof(dir: String) -> void:
 	await _save(dir, "01_start_menu.png")
 	print("[proof] menu: train=%d point=%s; menu points=%s" % [menu.get_selected_train(), str(menu.get_selected_point().get("name", "")), str(TrackSource.all_points().map(func(p): return p["id"]))])
 
-	# ---- Settings (Options dialog, F2): change, save to settings.ron, frame ----
+	# ---- Settings (Options dialog from the map screen): change, save and frame ----
 	menu.open_options()
 	await _frames(2)
 	menu._opt_step(4, 1)  # Sound volume 80 % -> 85 %

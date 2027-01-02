@@ -12,14 +12,15 @@ buildings, roads, walls and fences, street lamps, platforms, signals,
 catenary and water. A chunk stays in memory for a while after the train
 passes it.
 
-In Britain, the Network Rail Track Model provides the route first.
-OpenStreetMap railway data fills gaps. The OS Open Zoomstack layer is not
-read in this build. The loading screen downloads the data for the route
-before driving; later areas are read in the background ahead of the train.
-A missing or empty Overpass reply does not prevent the drive from starting.
-The full NWR graph is released after route planning. NWR line features are
-then read in nearby windows, and map features and chunks well behind the
-train are dropped.
+In Britain, the Network Rail Track Model provides the route first when a
+Track Model zip is chosen in Options. OpenStreetMap railway data fills gaps.
+The OS Open Zoomstack layer is not read in this build. The loading screen
+downloads the start-area map data and DEM tiles before driving. The other
+route tiles are fetched on worker threads while driving, ahead of the train,
+and are saved to the tile cache. A missing or empty Overpass reply does not
+prevent the drive from starting. The full NWR graph is released after route
+planning. NWR line features are then read in nearby windows, and map features
+and chunks well behind the train are dropped.
 
 ## Start a drive
 
@@ -34,11 +35,12 @@ train are dropped.
    **Swap** swaps the two points; **Clear** removes them.
 5. Pick a train from the list under the map. All trains in the game catalog
    can be used on any route.
-6. Choose **Start Driving**. The game fetches the map and elevation data it
-   needs (saved in a local cache), builds the first chunks and starts the
-   session. The loading screen shows download progress, completed NWR
-   records, route ground samples and initial chunks. Its spinner keeps moving
-   while work runs.
+6. Choose **Start Driving**. The game fetches the start-area map data and
+   elevation data it needs (saved in a local cache), builds the first chunks
+   and starts the session. The other route tiles are fetched while driving.
+   The loading screen shows download progress, completed NWR records, route
+   ground samples and initial chunks. Its spinner keeps moving while work
+   runs.
 
 Data sources: Network Rail Track Model in Britain;
 OpenStreetMap (Overpass API) for other railway data and remaining gaps;
@@ -58,7 +60,11 @@ The normal driving and camera keys work in Open World mode:
   key list (`F1`). `F12` hides or shows the on-screen display.
 
 Map screen: mouse drag pans, wheel zooms, click sets the point that is
-being picked; `Enter` in the search box runs the search.
+being picked; `Enter` in the search box runs the search. The top bar has
+**Options**, **Key Commands** and **Quit**. Options has **General** and
+**Stations** tabs. `Esc` closes Options (on the Stations tab, a focused text
+box takes the first `Esc`). `F2` closes it from the General tab. `Tab` is not
+bound.
 
 ## Settings
 
@@ -66,10 +72,11 @@ being picked; `Enter` in the search box runs the search.
   sky, shadows and ambient light follow it.
 - **FPS counter**: `F3` turns the frame counter on or off.
 - **Reflections**: planar water and glass reflections run when the renderer
-  can draw the mirror pass. The Options menu (`G`) quality level is the
-  switch: in Open World the reflection pass is off at Low and on at Medium
-  and High; it reads the level when a drive starts, so start the drive again
-  after a change. With the pass off the water uses a plain sky reflection.
+  can draw the mirror pass. The **Graphics quality** row in Options is the
+  switch: the reflection pass is off at Low and on at Medium and High; it
+  reads the level when a drive starts, so start the drive again after a
+  change. `OW_REFL_OFF=1` turns the mirror pass off. With the pass off the
+  water uses a plain sky reflection.
 - **Weather**: live weather comes from Open-Meteo for the place and time
   you drive. `Y` cycles live, clear, cloudy, rain, fog, snow, then back to
   live. A manual state blends in over 8 seconds, as does a new live report.
@@ -115,9 +122,16 @@ being picked; `Enter` in the search box runs the search.
   Test hooks: `OW_WEATHER=clear|cloudy|drizzle|rain|showers|thunder|fog|snow`
   injects a fixed state and skips the network; `OW_WEATHER_OFFLINE=1` skips
   the network and keeps the last cached report.
-- **Graphics quality**: Options menu, `G`; sharpening `S`, strength `Z`/`X`.
+- **Graphics quality**: the **Graphics quality** row in Options on the map
+  screen (Low, Medium, High). FSR upscaling, RCAS sharpening and Sharpen
+  strength are also rows in Options.
 
-Other environment variables: `LINUX_TRAINSIM_OPENWORLD_DIR` moves the cache folder.
+Other environment variables: `OW_CACHE` sets the world cache.
+`LINUX_TRAINSIM_OPENWORLD_DIR` sets the user data root and the world cache
+fallback. `OW_TILES_OFF=1` switches editable tiles off. `OW_TILE_CACHE_MB`
+and `OW_STATION_CACHE_MB` set the tile and station cache limits (default
+256 MB each). `OW_TILE_INDEX_URL` and `OW_STATION_INDEX_URL` replace the
+default `owts-stations` index URLs.
 
 ## Graphics features
 
@@ -243,15 +257,31 @@ See `CREDITS.md` for the libraries, shaders and fonts.
 
 See [README.md](README.md) for the Godot 4 and C++ build steps.
 
-The cache lives in `$OW_CACHE` when set, else
-`$XDG_DATA_HOME/open-world-train-sim/cache` or
-`~/.local/share/open-world-train-sim/cache`: rail data, corridor data, DEM
-tiles and the last route area. Nothing is written into the repository.
+World cache: `$OW_CACHE` when set, else `$LINUX_TRAINSIM_OPENWORLD_DIR`,
+else `$XDG_DATA_HOME/open-world-train-sim/cache` or
+`~/.local/share/open-world-train-sim/cache`: corridor data, route tiles, DEM
+tiles and the NWR index.
+
+Map cache: `$XDG_CACHE_HOME/linux-trainsim/openworld/map` (usually
+`~/.cache/linux-trainsim/openworld/map`), with
+`$XDG_DATA_HOME/linux-trainsim/openworld/map` as fallback: map rail tiles,
+the station index, search results and the map rail cache.
+
+User data: `$LINUX_TRAINSIM_OPENWORLD_DIR`, else
+`$XDG_DATA_HOME/linux-trainsim/openworld`: `stations/`, `tiles/` and
+`map/last_area.txt`. Settings and saves go to `$LINUX_TRAINSIM_CONFIG_DIR`,
+else `$XDG_CONFIG_HOME/linux-trainsim`.
+
+Nothing is written into the repository.
 
 ## Limits
 
-- The world is built within about 240 m of the line and the terrain within
-  about 360 m; beyond that only fog and sky remain.
+The measured times and counts below come from earlier proof runs. The rules
+were checked against the code; the measurements were not re-run.
+
+- The world core builds track and scenery within `track_half` (default
+  330 m; 340 m for the Stirling scenario) and terrain within `ground_half`
+  (default 420 m) each side of the line; beyond that only fog and sky remain.
 - In dense woodland and dense city the DEM can sit at canopy or roof
   height. The 3 x 3 opening cuts single-cell canopy and roof spikes back
   toward the true ground, but a wide clump of tall trees can still lift a
@@ -303,9 +333,12 @@ tiles and the last route area. Nothing is written into the repository.
 - Start screen load: the rail data is fetched in tiles of 0.25 degrees
   (about 28 x 17 km), one tile around the centre of the map view and the
   tile(s) that hold the chosen route. The same place always maps to the
-  same tile, so each tile is one small JSON file in the user cache folder
-  (`~/.cache/linux-trainsim/openworld/map/rail`); the basemap and the DEM
-  cache stay where they were. The map and the route preview ask for the
+  same tile, so each tile is stored as small JSON files in the map cache
+  folder (`$XDG_CACHE_HOME/linux-trainsim/openworld/map/rail`, usually
+  `~/.cache/linux-trainsim/openworld/map/rail`; fallback below
+  `$XDG_DATA_HOME/linux-trainsim/openworld/map/rail`), with the map rail
+  cache in `rail_cache.owmc` beside it; the basemap and the DEM cache stay
+  where they were. The map and the route preview ask for the
   same tile, so a route inside the view needs no second fetch, and the
   preview/route job runs on a high lane ahead of map tiles. The route
   preview is planned as soon as its tiles are in the merged rail data, and
@@ -393,74 +426,65 @@ tiles and the last route area. Nothing is written into the repository.
   Stirling (5 tiles) 0.88 s; Luzern tile cold (1.17 MB, mirror 1) rails
   on the map at 1.53 s, route ready 1.63 s; cold Perth to Stirling 21 s
   on a run where mirror 1 said "at capacity" and mirror 2 timed out.
-- Bridges, tunnels, cuttings and embankments come from the tags on the rail
-  ways, everywhere (no place names): a way is a bridge when `bridge=yes`,
-  `viaduct` or `aqueduct`, or `man_made=bridge`, is set and `layer` is not
-  below 0; a tunnel when `tunnel=yes`, `building_passage` or `covered`, or
-  `covered=yes`, is set and `layer` is not above 0. `cutting=yes` and
-  `embankment=yes` mark cuts and banks. Dead lines with these tags never
-  load (shared dead-line filter). `height` or `bridge:height` (metres or
-  feet) sets the deck clearance, clamped to 2.5-60 m. The route builder
-  (`route_build::apply_structures`) finds the runs of tagged ways under the
-  route and sets the rail level straight from end to end across each bridge
-  and tunnel (so the line spans the valley or goes under the hill instead
-  of following the ground), lifts a bridge to at least its tagged height
-  above the lowest ground under the span, and ramps the approach at 2.5%
-  into it. A tunnel runs from portal to portal where the hill covers the
-  bore (rail + 6.9 m); the open ends of the way are a cutting. The terrain
-  (`mesh::terrain_height`) keeps the raw DEM under a bridge and over a
-  tunnel (no embankment cone under a bridge, no trench over a tunnel,
-  buildings above a tunnel stay where they are) and gives a cutting or an
-  embankment steeper side slopes. The chunk builder (`build_structures`)
-  adds the geometry: a concrete deck under the rails with parapets, an
-  abutment at each end and piers where the span is over 2 m above the
-  ground; a dark arched bore (6.6 m high over the rail, walls +-2.9 m)
-  with a stone portal ring, reveal and wing walls at each end; no masts
-  inside a tunnel. The map paints a dark casing under a rail across a
-  bridge and a darker dashed line for a tunnel (`map::dashed_polyline`).
-  Real OSM data, Perth to Stirling (53.07 km corridor, 17.23 km Luzern to
-  Kussnacht): 42 structures on Perth to Stirling (40 bridges, 2 tunnels:
-  Moncrieffe Tunnel 740 m at 2.14-2.88 km and Kippenross Tunnel at
-  46.14-46.22 km; the tallest viaduct 7.3 m at 22.44-22.60 km, the
-  longest bridge 13.2 m at 46.34-46.42 km over water) and 20 structures on
-  Luzern to Kussnacht (bridges up to 14.3 m high and 3 tunnels up to
-  1.84 km). Geometry cost, measured: the
-  structure builder adds 1520 triangles for the water bridge and 1400 for
-  the viaduct chunk, 2480-3600 for tunnel chunks with portals (of 42k-91k
-  triangles in the chunk) and takes 0 ms (under 1 ms) per chunk. Frame
-  average in the software renderer (lavapipe, 1280x720, reflections off):
-  670-850 ms, the same range as chunks without structures; that is the
-  software renderer, not the geometry. The corridor cache read limit went
-  from 64 MB to 256 MB: a 53 km corridor reply is about 80 MB as plain
-  JSON, so the cache hit failed and the game fetched it again. Warm runs:
-  Perth to Stirling with the corridor and tiles cached starts shots in
-  36-51 s (including software-rendered frames); a cold corridor fetch
-  took 13.8 s when mirror 1 answered.
+- Bridges and tunnels come from the tags on the rail ways, everywhere (no
+  place names): a rail way is a bridge when its `bridge` tag is set (any
+  value other than `no`, `false` or `0`), and a tunnel when its `tunnel`
+  tag is set (any value other than `no`, `false` or `0`) or `covered` is
+  `yes`, `true` or `1`. A lower `layer` alone does not make a tunnel. Cuts
+  and banks come from the graded terrain between natural ground and rail
+  level; `cutting` and `embankment` tags are not read in this build. Dead
+  lines with these tags never load (shared dead-line filter). Only standard
+  gauge rail ways (or ways with no gauge tag) become structures.
+  The structure finder (`find_structures` / `find_rail_spans`) finds the
+  runs of tagged ways along the driven line. A rail bridge is kept when its
+  median rail top is at least 2.5 m above natural ground and no road above
+  it takes the crossing; its span runs from end to end of the tagged way.
+  A tunnel runs from portal to portal over the whole tagged stretch, and
+  its rail profile is locked to a straight chord between the ends. The
+  terrain keeps the raw DEM under a bridge and raises the hill cover over a
+  tunnel; an open tunnel mouth is left through the ground at each portal.
+  The scenery builder adds the geometry: a concrete deck under the rails
+  with parapets, an abutment at each end and piers where the span is clear
+  of the ground; a dark arched bore with a stone portal ring, reveal and
+  wing walls at each end; no masts inside a tunnel. The map paints a dark
+  casing under a rail across a bridge and a darker dashed line for a
+  tunnel (`map::dashed_polyline`).
+  Real OSM data used for the proof runs, Perth to Stirling (53.07 km
+  corridor, 17.23 km Luzern to Kussnacht): 42 structures on Perth to
+  Stirling (40 bridges, 2 tunnels: Moncrieffe Tunnel 740 m at 2.14-2.88 km
+  and Kippenross Tunnel at 46.14-46.22 km; the tallest viaduct 7.3 m at
+  22.44-22.60 km, the longest bridge 13.2 m at 46.34-46.42 km over water)
+  and 20 structures on Luzern to Kussnacht (bridges up to 14.3 m high and
+  3 tunnels up to 1.84 km). These counts and the frame-cost numbers below
+  were recorded during proof runs and were not re-measured in this documentation
+  pass. Frame average in the software renderer (lavapipe, 1280x720,
+  reflections off): 670-850 ms, the same range as chunks without structures;
+  that is the software renderer, not the geometry.
 - Tunnels in the C++ world core follow the map data, everywhere (no place
   names). A rail way is a tunnel when `tunnel` is set (including
-  `building_passage`), `covered=yes`, or `layer` is below 0, unless
-  `tunnel=no`. Parallel OSM tunnel ways on each track merge into one span.
-  The DEM no longer gates a tunnel: a tunnel runs from portal to portal over
-  the whole tagged stretch, and the rail profile is locked to a straight
-  chord between the ends. The bore width is measured from every corridor
-  track that runs through at the bore rail level: single track keeps the
-  3.2 m half width, two or more tracks widen it to `max |offset| + 3.2 m`
-  (at most 14 m) and the arch becomes a half circle of radius = half width,
-  so walls, roof, overhead line gear and train keep clearance. The ground
-  field raises the hill cover to `rail + 3.7 + half + 0.9 m` over the full
-  cover width, lowers the terrain underside below the tunnel floor, opens
-  the ground only across the mouth at each portal, and the bore cuts
-  through the hill. Portals have a stone headwall ring, projecting arch
-  ring with keystone, coping course, reveal, sill and splayed wing walls
-  with coping. The lining, floor, ballast, sleepers and rails inside the
-  bore are a separate unshaded dark mesh (`sc_tunnel`), so no sun or
-  ambient light leaks inside. Open-air track, sleepers, masts, wires,
-  signals, barriers, buildings and trees stay out of the bore; water is
-  clipped out of the bore footprint; roads over a tunnel stay on the hill
+  `building_passage`), or `covered` is `yes`, `true` or `1`, unless
+  `tunnel=no`; a lower `layer` alone does not make a tunnel. Parallel OSM
+  tunnel ways on each track merge into one span. The DEM does not gate a
+  tunnel: a tunnel runs from portal to portal over the whole tagged stretch,
+  and the rail profile is locked to a straight chord between the ends. The
+  bore width is measured from every corridor track that runs through at
+  the bore rail level: single track keeps the 3.2 m half width, two or
+  more tracks widen it to `max |offset| + 3.2 m` (at most 14 m) and the arch
+  becomes a half circle of radius = half width, so walls, roof, overhead
+  line gear and train keep clearance. The ground field raises the hill
+  cover over the full cover width, lowers the terrain underside below the
+  tunnel floor, opens the ground only across the mouth at each portal, and
+  the bore cuts through the hill. Portals have a stone headwall ring,
+  projecting arch ring with keystone, coping course, reveal, sill and
+  splayed wing walls with coping. The lining, floor, ballast, sleepers and
+  rails inside the bore are a separate unshaded dark mesh (`sc_tunnel`), so
+  no sun or ambient light leaks inside. Open-air track, sleepers, masts,
+  wires, signals, barriers, buildings and trees stay out of the bore; water
+  is clipped out of the bore footprint; roads over a tunnel stay on the hill
   surface. Checked on the real NWR Stirling - Dunblane route: Kippenross
   Tunnel is one 577 m span with 2 tracks, half width 8.59 m, 2 portals
   and 31.7k tunnel lining triangles; the surrounding streamed tiles carry
-  the hill and track without a gap.
+  the hill and track without a gap (recorded during a proof run).
 - Bridge width and road/rail layering follow the map data, everywhere (no
   place names). A rail bridge deck is measured from the tracks that share
   its level: driven and other tracks within the span (+-1 m), within 12 m
@@ -506,9 +530,11 @@ tiles and the last route area. Nothing is written into the repository.
   the Paris Nord to La Plaine corridor planned (4.71 km, 6 stations) but
   the Overpass feature fetch failed with HTTP 504 (gateway timeout), and
   no retry or London run fit in the remaining time.
-- The ray tracing pass only reflects the screen scene in coarse tiles on
-  the graphics card; the CPU software renderer used for the proof shots
-  cannot run it, so the shots show the plain sky reflection.
+- Planar reflections (water and wet or glass surfaces) use a mirror camera
+  rendered into a SubViewport. The Graphics quality row controls them: off
+  at Low and with `OW_REFL_OFF=1`, on at Medium and High; `OW_LOOK_NOPLANAR=1`
+  also turns the mirror pass off. No graphics card was tested, so the pass
+  is not verified on a GPU; the proof shots used software Vulkan.
 - Live weather limits: Open-Meteo gives forecast model data on a grid
   (about 11 km), not a station observation. `visibility` is an hourly field,
   not a current field, and Open-Meteo has no `fog` field: fog is worked out
