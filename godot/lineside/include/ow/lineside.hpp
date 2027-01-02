@@ -161,6 +161,14 @@ struct PlatformResult {
   Vec3 anchor_world;
   Vec3 tangent_world;
   Vec3 lateral_world;
+  // Carrier track centreline samples for station plugins that follow the
+  // track curve. Each sample is five floats: world x, platform top y, world z,
+  // unit world tangent x, unit world tangent z. u = 0 is the platform midpoint
+  // (s = 0.5 * (s0 + s1) on the carrier track); samples sit at
+  // curve_u0 + i * curve_step metres along the track.
+  double curve_u0 = 0.0;
+  double curve_step = 1.0;
+  std::vector<float> curve;
 };
 
 struct StationResult {

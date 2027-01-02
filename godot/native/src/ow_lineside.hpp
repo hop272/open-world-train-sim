@@ -60,6 +60,11 @@ struct StationInfo {
         double ax = 0, ay = 0, az = 0;
         double tx = 0, tz = -1;
         double lx = 0, lz = 0;
+        // Carrier track centreline samples for curved station plugin placement
+        // (five floats each: world x, platform top y, world z, tangent x, z;
+        // u = 0 at the platform midpoint, sample i at curve_u0 + i * curve_step).
+        double curve_u0 = 0.0, curve_step = 1.0;
+        std::vector<float> curve;
     };
     std::vector<Plat> platform_list;
     std::vector<P3> footbridges; // deck centres
