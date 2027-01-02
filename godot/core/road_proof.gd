@@ -54,11 +54,11 @@ func _cost_line(world) -> String:
 	var ws: Dictionary = world.scenery_info()
 	var st: Dictionary = world.stream_stats()
 	var r: Dictionary = _rss()
-	return "road_ways=%d road_ways_osm=%d road_tris=%d road_build_ms=%d road_clipped=%d(%d/%d/%d/%d) road_check verts=%d off=%d tol=%.2f worst_err=%.2f gap=%.2f worst_grade=%.3f grade_change=%.3f step=%.2f scenery_tris=%d rss_mb=%.0f peak_rss_mb=%.0f tiles_built=%d" % [
+	return "road_ways=%d road_ways_osm=%d road_tris=%d road_build_ms=%d road_clipped=%d(%d/%d/%d/%d) road_check verts=%d off=%d off02=%d tol=%.2f worst_err=%.2f gap=%.2f worst_grade=%.3f grade_change=%.3f step=%.2f scenery_tris=%d rss_mb=%.0f peak_rss_mb=%.0f tiles_built=%d" % [
 		int(ws.get("roads_placed", 0)), int(ws.get("roads_osm", 0)), int(ws.get("scenery_road_tris", 0)),
 		int(ws.get("roads_build_ms", 0)), int(ws.get("roads_clipped_track", 0)),
 		int(ws.get("roads_clipped_track", 0)), int(ws.get("roads_clipped_platform", 0)), int(ws.get("roads_clipped_building", 0)), int(ws.get("roads_clipped_water", 0)),
-		int(ws.get("road_surface_verts", 0)), int(ws.get("road_off_ground", 0)), float(ws.get("road_ground_tol", 0.35)),
+		int(ws.get("road_surface_verts", 0)), int(ws.get("road_off_ground", 0)), int(ws.get("road_off_02", 0)), float(ws.get("road_ground_tol", 0.35)),
 		float(ws.get("road_worst_height_err", 0.0)), float(ws.get("road_worst_gap", 0.0)),
 		float(ws.get("road_worst_grade", 0.0)), float(ws.get("road_worst_grade_change", 0.0)), float(ws.get("road_worst_step", 0.0)),
 		int(ws.get("scenery_tris", 0)), float(r["rss"]), float(r["peak"]), int(st.get("tiles_built_total", 0))]
@@ -66,8 +66,8 @@ func _cost_line(world) -> String:
 
 func _road_check_at(world, label: String) -> void:
 	var ws: Dictionary = world.scenery_info()
-	print("[ROAD_PROOF] ROAD_CHECK %s off=%d/%d tol=%.2f worst_err=%.2f gap=%.2f at=(%.1f,%.1f) s=%.0f | worst_grade=%.3f grade_change=%.3f at=(%.1f,%.1f) s=%.0f | worst_step=%.2f at=(%.1f,%.1f) s=%.0f" % [
-		label, int(ws.get("road_off_ground", 0)), int(ws.get("road_surface_verts", 0)), float(ws.get("road_ground_tol", 0.35)),
+	print("[ROAD_PROOF] ROAD_CHECK %s off=%d/%d off02=%d tol=%.2f worst_err=%.2f gap=%.2f at=(%.1f,%.1f) s=%.0f | worst_grade=%.3f grade_change=%.3f at=(%.1f,%.1f) s=%.0f | worst_step=%.2f at=(%.1f,%.1f) s=%.0f" % [
+		label, int(ws.get("road_off_ground", 0)), int(ws.get("road_surface_verts", 0)), int(ws.get("road_off_02", 0)), float(ws.get("road_ground_tol", 0.35)),
 		float(ws.get("road_worst_height_err", 0.0)), float(ws.get("road_worst_gap", 0.0)),
 		float(ws.get("road_worst_height_x", 0.0)), float(ws.get("road_worst_height_z", 0.0)), float(ws.get("road_worst_height_s", 0.0)),
 		float(ws.get("road_worst_grade", 0.0)), float(ws.get("road_worst_grade_change", 0.0)),

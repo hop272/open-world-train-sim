@@ -164,7 +164,7 @@ struct TileGeom {
     double bush_tris = 0.0, grass_tris = 0.0; // full-detail triangle budgets
     std::vector<std::pair<std::string, int>> scenery_stats;  // this tile's scenery counts
     // Scenery road surface self-check of this tile (worst values and location).
-    int road_surface_verts = 0, road_off_ground = 0;
+    int road_surface_verts = 0, road_off_ground = 0, road_off_02 = 0;
     double road_ground_tol = 0.35;
     double road_worst_height_err = 0.0, road_worst_gap = 0.0;
     double road_worst_height_x = 0.0, road_worst_height_z = 0.0, road_worst_height_s = 0.0;
@@ -206,7 +206,7 @@ public:
     std::vector<std::pair<std::string, int>> scenery_stats;  // counts per source dataset
     // Whole-corridor scenery road surface self-check (sums of vertex counts and
     // off-ground counts, worst error / grade / step with the place they occur).
-    int road_surface_verts = 0, road_off_ground = 0;
+    int road_surface_verts = 0, road_off_ground = 0, road_off_02 = 0;
     double road_ground_tol = 0.35;
     double road_worst_height_err = 0.0, road_worst_gap = 0.0;
     double road_worst_height_x = 0.0, road_worst_height_z = 0.0, road_worst_height_s = 0.0;

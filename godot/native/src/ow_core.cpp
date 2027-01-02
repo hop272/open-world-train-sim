@@ -5043,8 +5043,81 @@ void World::pad_check(int *out_count, double *out_worst, double *out_x, double *
     *out_count = count; *out_worst = worst; *out_x = wx; *out_z = wz;
 }
 
-double World::ground_height(double x, double z) const {
-    const Impl &I = *impl_;
+// A route-aligned ground cell is only usable when its four corners form a
+// convex quad with the grid's orientation and normal ground spacing. Where the
+// route doubles back (or turns tighter than the lateral offset), rows fan out,
+// invert or stretch by hundreds of metres; such cells do not describe the
+// ground under the points projected into them.
+static bool ground_cell_geom_ok(const World::Impl &I, int i, int j) {
+    const int nt = I.nt;
+    if (i < 0 || j < 0 || i + 1 >= I.ns || j + 1 >= nt) return false;
+    const size_t a = (size_t)i * nt + j, b = (size_t)(i + 1) * nt + j;
+    const size_t c = (size_t)(i + 1) * nt + j + 1, d = (size_t)i * nt + j + 1;
+    const double ax = I.g_wx[a], az = I.g_wz[a], bx = I.g_wx[b], bz = I.g_wz[b];
+    const double cx = I.g_wx[c], cz = I.g_wz[c], dx = I.g_wx[d], dz = I.g_wz[d];
+    if (!(std::isfinite(ax) && std::isfinite(az) && std::isfinite(bx) && std::isfinite(bz) &&
+          std::isfinite(cx) && std::isfinite(cz) && std::isfinite(dx) && std::isfinite(dz) &&
+          std::isfinite(I.gh[a]) && std::isfinite(I.gh[b]) && std::isfinite(I.gh[c]) && std::isfinite(I.gh[d])))
+        return false;
+    const double ds = I.scols[(size_t)i + 1] - I.scols[(size_t)i];
+    const double dt = I.tcols[(size_t)j + 1] - I.tcols[(size_t)j];
+    if (!(ds > 1e-6) || !(dt > 1e-6)) return false;
+    auto cr = [](double x0, double z0, double x1, double z1, double x2, double z2) {
+        return (x1 - x0) * (z2 - z0) - (z1 - z0) * (x2 - x0);
+    };
+    const double sgn = I.g_ref_sign;
+    const double nominal = ds * dt;
+    if (cr(ax, az, bx, bz, dx, dz) * sgn <= 0.08 * nominal) return false;
+    // All four corners must turn the same way (rejects bow-ties and folds).
+    if (cr(ax, az, bx, bz, cx, cz) * sgn <= 0.0) return false;
+    if (cr(bx, bz, cx, cz, dx, dz) * sgn <= 0.0) return false;
+    if (cr(cx, cz, dx, dz, ax, az) * sgn <= 0.0) return false;
+    if (cr(dx, dz, ax, az, bx, bz) * sgn <= 0.0) return false;
+    // A fold can keep a convex outline while one pair of opposite edges turns
+    // round (the rows fan out with their lateral directions swapped). Require
+    // both lateral edges and both longitudinal edges to point the same way.
+    if ((dx - ax) * (cx - bx) + (dz - az) * (cz - bz) <= 0.0) return false;
+    if ((bx - ax) * (cx - dx) + (bz - az) * (cz - dz) <= 0.0) return false;
+    // Lateral edges stay at their nominal width; a stretched lateral edge is a
+    // bad cell even when its corners still turn the right way.
+    const double et0 = std::hypot(dx - ax, dz - az) / dt;
+    const double et1 = std::hypot(cx - bx, cz - bz) / dt;
+    if (et0 > 3.0 || et1 > 3.0 || et0 < 0.25 || et1 < 0.25) return false;
+    return true;
+}
+
+// Height of the rendered ground mesh triangles in one valid cell, using the
+// same split as ground_height: a-b-c when us >= ut, a-d-c otherwise.
+static bool ground_cell_tri_y(const World::Impl &I, int i, int j, double x, double z,
+                              double *out_y, double *out_margin) {
+    const int nt = I.nt;
+    const size_t ia = (size_t)i * nt + j, ib = (size_t)(i + 1) * nt + j;
+    const size_t ic = (size_t)(i + 1) * nt + j + 1, id = (size_t)i * nt + j + 1;
+    auto solve = [&](size_t p0, size_t p1, size_t p2, double &y, double &m) {
+        const double x0 = I.g_wx[p0], z0 = I.g_wz[p0], h0 = I.gh[p0];
+        const double x1 = I.g_wx[p1], z1 = I.g_wz[p1], h1 = I.gh[p1];
+        const double x2 = I.g_wx[p2], z2 = I.g_wz[p2], h2 = I.gh[p2];
+        const double den = (z1 - z2) * (x0 - x2) + (x2 - x1) * (z0 - z2);
+        if (std::fabs(den) < 1e-12) return false;
+        const double w0 = ((z1 - z2) * (x - x2) + (x2 - x1) * (z - z2)) / den;
+        const double w1 = ((z2 - z0) * (x - x2) + (x0 - x2) * (z - z2)) / den;
+        const double w2 = 1.0 - w0 - w1;
+        m = std::min(w0, std::min(w1, w2));
+        if (m < -1e-9) return false;
+        y = w0 * h0 + w1 * h1 + w2 * h2;
+        return true;
+    };
+    double y = 0.0, m = 0.0;
+    if (solve(ia, ib, ic, y, m) || solve(ia, id, ic, y, m)) {
+        *out_y = y; *out_margin = m;
+        return true;
+    }
+    return false;
+}
+
+static double ground_rule_impl(const World::Impl &I, const WorldConfig &cfg, double x, double z);
+
+static double ground_height_impl(const World::Impl &I, const WorldConfig &cfg, double x, double z) {
     if (I.ns > 1 && I.nt > 1 && (int)I.scols.size() == I.ns) {
         double t = 0;
         double s = I.s_of_point({x, z}, &t);
@@ -5054,24 +5127,50 @@ double World::ground_height(double x, double z) const {
             double us = (s - I.scols[i]) / (I.scols[i + 1] - I.scols[i]);
             auto it = std::upper_bound(I.tcols.begin(), I.tcols.end(), t);
             int j = std::min(I.nt - 2, std::max(0, (int)(it - I.tcols.begin()) - 1));
-            if ((int)I.g_row_done.size() == I.ns && (!I.g_row_done[(size_t)i] || !I.g_row_done[(size_t)i + 1]))
-                return ground_rule(x, z);
-            double ut = (t - I.tcols[j]) / (I.tcols[j + 1] - I.tcols[j]);
-            auto H = [&](int a, int b) { return I.gh[(size_t)a * I.nt + b]; };
-            // Interpolate on the same triangles the ground mesh uses (quad split
-            // along the diagonal a(i,j) - c(i+1,j+1)), so anything placed on
-            // ground_height() sits exactly on the rendered terrain.
-            if (us >= ut) return H(i, j) + (H(i + 1, j) - H(i, j)) * us + (H(i + 1, j + 1) - H(i + 1, j)) * ut;
-            return H(i, j) + (H(i + 1, j + 1) - H(i, j + 1)) * us + (H(i, j + 1) - H(i, j)) * ut;
+            const bool rows_known = ((int)I.g_row_done.size() == I.ns);
+            if (rows_known && (!I.g_row_done[(size_t)i] || !I.g_row_done[(size_t)i + 1]))
+                return ground_rule_impl(I, cfg, x, z);
+            if (ground_cell_geom_ok(I, i, j)) {
+                double ut = (t - I.tcols[j]) / (I.tcols[j + 1] - I.tcols[j]);
+                auto H = [&](int a, int b) { return I.gh[(size_t)a * I.nt + b]; };
+                // Interpolate on the same triangles the ground mesh uses (quad split
+                // along the diagonal a(i,j) - c(i+1,j+1)), so anything placed on
+                // ground_height() sits exactly on the rendered terrain.
+                if (us >= ut) return H(i, j) + (H(i + 1, j) - H(i, j)) * us + (H(i + 1, j + 1) - H(i + 1, j)) * ut;
+                return H(i, j) + (H(i + 1, j + 1) - H(i, j + 1)) * us + (H(i, j + 1) - H(i, j)) * ut;
+            }
+            // The projected cell is folded or stretched. A point near a tight
+            // turn can also lie under a valid neighbouring sheet (the grid rows
+            // just after or before the turn overlap here); use the nearest valid
+            // cell that really covers the point, else the point ground rule.
+            double best_y = 0.0, best_margin = -1.0;
+            int best_d = 1 << 30;
+            for (int di = -12; di <= 12; ++di) {
+                for (int dj = -24; dj <= 24; ++dj) {
+                    if (di == 0 && dj == 0) continue;
+                    const int ci = i + di, cj = j + dj;
+                    if (ci < 0 || cj < 0 || ci + 1 >= I.ns || cj + 1 >= I.nt) continue;
+                    if (rows_known && (!I.g_row_done[(size_t)ci] || !I.g_row_done[(size_t)ci + 1])) continue;
+                    if (!ground_cell_geom_ok(I, ci, cj)) continue;
+                    double cy = 0.0, cm = 0.0;
+                    if (!ground_cell_tri_y(I, ci, cj, x, z, &cy, &cm)) continue;
+                    const int d = std::max(std::abs(di), std::abs(dj));
+                    if (d < best_d || (d == best_d && cm > best_margin)) {
+                        best_d = d; best_margin = cm; best_y = cy;
+                    }
+                }
+            }
+            if (best_margin >= -1e-9) return best_y;
         }
     }
-    return ground_rule(x, z);
+    return ground_rule_impl(I, cfg, x, z);
 }
 
-double World::ground_rule(double x, double z) const {
-    // Point rule with the same DEM filter and feature carves as the mesh.
-    const Impl &I = *impl_;
-    const WorldConfig &cfg = this->cfg;
+double World::ground_height(double x, double z) const {
+    return ground_height_impl(*impl_, cfg, x, z);
+}
+
+static double ground_rule_impl(const World::Impl &I, const WorldConfig &cfg, double x, double z) {
     double nat = I.dem_ground_xy(x, z);
     double g = ground_rule_point(I, cfg, x, z, nat);
     double pad_y = g;
@@ -5096,6 +5195,11 @@ double World::ground_rule(double x, double z) const {
     // so the road ribbon and the terrain mesh under it agree.
     g = carve_road_at(I, x, z, g, nat);
     return g;
+}
+
+double World::ground_rule(double x, double z) const {
+    // Point rule with the same DEM filter and feature carves as the mesh.
+    return ground_rule_impl(*impl_, cfg, x, z);
 }
 
 // Global terrain height field: formation strip, 1:2.5 side slopes, DEM blend.
@@ -5530,19 +5634,11 @@ static void emit_ground_rows(const World::Impl &I, const WorldConfig &cfg, int i
         Vec3 slope{dir.x * dhds + lat.x * dhdt, 0, dir.z * dhds + lat.z * dhdt};
         return norm3(Vec3{0, 1, 0} - slope);
     };
-    // Fold guard: where a route-aligned lateral row folds over itself on the inside of a curve
-    // (columns cross), skip the folded quads so the terrain has no overlapping sheets.
-    auto quad_area = [&](int i, int j) {
-        size_t id00 = (size_t)i * nt + j, id10 = (size_t)(i + 1) * nt + j,
-               id01 = (size_t)i * nt + j + 1;
-        double ax = wx[id10] - wx[id00], az = wz[id10] - wz[id00];
-        double bx = wx[id01] - wx[id00], bz = wz[id01] - wz[id00];
-        return ax * bz - az * bx;
-    };
+    // Fold guard: where a route-aligned lateral row folds over itself or fans
+    // out into long stretched sheets, skip the bad quads. Use the same cell
+    // check as ground_height() so sampling and the rendered mesh agree.
     auto quad_ok = [&](int i, int j) {
-        double ar = quad_area(i, j) * I.g_ref_sign;
-        double nominal = (I.scols[i + 1] - I.scols[i]) * (I.tcols[j + 1] - I.tcols[j]);
-        return ar > 0.08 * nominal;
+        return ground_cell_geom_ok(I, i, j);
     };
     // Tunnel portals: the thin quad between the two portal columns is left open
     // across the mouth (|t| <= 4.6 m); the stone headwall closes it from outside.
@@ -5568,6 +5664,57 @@ static void emit_ground_rows(const World::Impl &I, const WorldConfig &cfg, int i
             m.add_color(I.g_land[id * 4], I.g_land[id * 4 + 1], I.g_land[id * 4 + 2], I.g_land[id * 4 + 3]);
         else
             m.add_color(0.94f, 0.06f, 0.0f, 0.0f);
+    };
+    // World-space fill grid for gaps left by folded route-grid cells. The
+    // route-aligned grid folds over itself on tight curves and station turns;
+    // valid quads are kept as they are and only uncovered corridor cells are
+    // filled from the same ground lookup, so roads and scenery still sit on
+    // the rendered ground. Streamed tiles only (the global debug mesh skips it).
+    const double fb_cell = 2.5;
+    bool have_fb = false;
+    double fb_minx = 0.0, fb_minz = 0.0;
+    int fb_nx = 0, fb_nz = 0;
+    std::vector<unsigned char> fb_cov;
+    if (st_out == nullptr && i1 > i0) {
+        double x0 = 1e30, x1 = -1e30, z0 = 1e30, z1 = -1e30;
+        for (int i = i0; i <= i1; ++i) {
+            for (int j = 0; j < nt; ++j) {
+                const size_t id = (size_t)i * nt + j;
+                x0 = std::min(x0, wx[id]); x1 = std::max(x1, wx[id]);
+                z0 = std::min(z0, wz[id]); z1 = std::max(z1, wz[id]);
+            }
+        }
+        if (x1 > x0 && z1 > z0) {
+            fb_minx = x0 - fb_cell; fb_minz = z0 - fb_cell;
+            fb_nx = (int)std::ceil((x1 - x0 + 2.0 * fb_cell) / fb_cell) + 1;
+            fb_nz = (int)std::ceil((z1 - z0 + 2.0 * fb_cell) / fb_cell) + 1;
+            const double cells = (double)fb_nx * (double)fb_nz;
+            if (cells > 0.0 && cells <= 4.0e6) {
+                fb_cov.assign((size_t)fb_nx * (size_t)fb_nz, 0);
+                have_fb = true;
+            }
+        }
+    }
+    auto fb_mark_tri = [&](double ax, double az, double bx, double bz, double cx, double cz) {
+        if (!have_fb) return;
+        const double mnx = std::min(ax, std::min(bx, cx)), mxx = std::max(ax, std::max(bx, cx));
+        const double mnz = std::min(az, std::min(bz, cz)), mxz = std::max(az, std::max(bz, cz));
+        int cx0 = std::max(0, (int)std::floor((mnx - fb_minx) / fb_cell - 0.5));
+        int cx1 = std::min(fb_nx - 1, (int)std::ceil((mxx - fb_minx) / fb_cell - 0.5));
+        int cz0 = std::max(0, (int)std::floor((mnz - fb_minz) / fb_cell - 0.5));
+        int cz1 = std::min(fb_nz - 1, (int)std::ceil((mxz - fb_minz) / fb_cell - 0.5));
+        for (int cz2 = cz0; cz2 <= cz1; ++cz2) {
+            const double pz = fb_minz + ((double)cz2 + 0.5) * fb_cell;
+            for (int cx2 = cx0; cx2 <= cx1; ++cx2) {
+                const double px = fb_minx + ((double)cx2 + 0.5) * fb_cell;
+                const double d0 = (bx - ax) * (pz - az) - (bz - az) * (px - ax);
+                const double d1 = (cx - bx) * (pz - bz) - (cz - bz) * (px - bx);
+                const double d2 = (ax - cx) * (pz - cz) - (az - cz) * (px - cx);
+                const bool pos = d0 >= 0.0 && d1 >= 0.0 && d2 >= 0.0;
+                const bool neg = d0 <= 0.0 && d1 <= 0.0 && d2 <= 0.0;
+                if (pos || neg) fb_cov[(size_t)cz2 * (size_t)fb_nx + (size_t)cx2] = 1;
+            }
+        }
     };
     // top surface
     std::vector<uint32_t> top_id((size_t)nr * nt);
@@ -5595,7 +5742,7 @@ static void emit_ground_rows(const World::Impl &I, const WorldConfig &cfg, int i
     };
     for (int i = i0; i < i1; ++i) {
         for (int j = 0; j + 1 < nt; ++j) {
-            if (!quad_ok(i, j)) { ++skipped; continue; }  // folded / collapsed inside a curve
+            if (!quad_ok(i, j)) { ++skipped; continue; }
             if (portal_open(i, j)) continue;              // open tunnel mouth
             size_t la = (size_t)(i - i0) * nt + j, lb = (size_t)(i + 1 - i0) * nt + j,
                    lc = (size_t)(i + 1 - i0) * nt + j + 1, ld = (size_t)(i - i0) * nt + j + 1;
@@ -5603,6 +5750,12 @@ static void emit_ground_rows(const World::Impl &I, const WorldConfig &cfg, int i
             // Godot front faces wind clockwise: a,b,c,d is up-facing for this grid orientation.
             g.add_tri(a, c, b);
             g.add_tri(a, d, c);
+            if (have_fb) {
+                const size_t ia = (size_t)i * nt + j, ib = (size_t)(i + 1) * nt + j;
+                const size_t ic = (size_t)(i + 1) * nt + j + 1, idp = (size_t)i * nt + j + 1;
+                fb_mark_tri(wx[ia], wz[ia], wx[ic], wz[ic], wx[ib], wz[ib]);
+                fb_mark_tri(wx[ia], wz[ia], wx[idp], wz[idp], wx[ic], wz[ic]);
+            }
             if (st_out) {
                 tri_slope((size_t)i * nt + j, (size_t)(i + 1) * nt + j + 1, (size_t)(i + 1) * nt + j, i, j);
                 tri_slope((size_t)i * nt + j, (size_t)i * nt + j + 1, (size_t)(i + 1) * nt + j + 1, i, j);
@@ -5612,6 +5765,60 @@ static void emit_ground_rows(const World::Impl &I, const WorldConfig &cfg, int i
     if (st_out) {
         st_out->ground_slope_max = slope_max;
         st_out->ground_quads_skipped = skipped;
+    }
+    if (st_out == nullptr && skipped > 0 && have_fb) {
+        std::vector<double> fh((size_t)(fb_nx + 1) * (size_t)(fb_nz + 1), NAN);
+        auto node_h = [&](int cx, int cz) -> double {
+            const double x = fb_minx + (double)cx * fb_cell, z = fb_minz + (double)cz * fb_cell;
+            if (cx < 0 || cz < 0 || cx > fb_nx || cz > fb_nz) return ground_rule_impl(I, cfg, x, z);
+            double &v = fh[(size_t)cx * (size_t)(fb_nz + 1) + (size_t)cz];
+            if (std::isnan(v)) v = ground_rule_impl(I, cfg, x, z);
+            return v;
+        };
+        std::vector<int> vid((size_t)(fb_nx + 1) * (size_t)(fb_nz + 1), -1);
+        auto add_fb_vert = [&](int cx, int cz) -> uint32_t {
+            int &vi = vid[(size_t)cx * (size_t)(fb_nz + 1) + (size_t)cz];
+            if (vi >= 0) return (uint32_t)vi;
+            const double x = fb_minx + (double)cx * fb_cell, z = fb_minz + (double)cz * fb_cell;
+            const double h = node_h(cx, cz);
+            const double gx = (node_h(cx + 1, cz) - node_h(cx - 1, cz)) / (2.0 * fb_cell);
+            const double gz = (node_h(cx, cz + 1) - node_h(cx, cz - 1)) / (2.0 * fb_cell);
+            const Vec3 n = norm3(Vec3{-gx, 1.0, -gz});
+            vi = (int)g.vert_count();
+            g.add_vertex(V3(x, h - 0.02, z), n, (float)(x / 7.0), (float)(z / 7.0));
+            float w[4] = {0.94f, 0.06f, 0.0f, 0.0f};
+            auto it = I.land_cells.find(grid_key((int)std::floor(x / 128.0), (int)std::floor(z / 128.0)));
+            if (it != I.land_cells.end()) {
+                V2 p{x, z};
+                for (int ai : it->second) {
+                    const LandArea &a = I.land_areas[(size_t)ai];
+                    if (x < a.x0 || x > a.x1 || z < a.z0 || z > a.z1) continue;
+                    if (!point_in_area(p, a.outer, a.holes)) continue;
+                    for (int k = 0; k < 4; ++k) w[k] = a.w[k];
+                }
+            }
+            g.add_color(w[0], w[1], w[2], w[3]);
+            return (uint32_t)vi;
+        };
+        const bool last_tile = (i1 >= I.ns - 1);
+        for (int cz = 0; cz < fb_nz; ++cz) {
+            const double z0 = fb_minz + (double)cz * fb_cell, zs = z0 + fb_cell;
+            for (int cx = 0; cx < fb_nx; ++cx) {
+                if (fb_cov[(size_t)cz * (size_t)fb_nx + (size_t)cx]) continue;
+                const double px = fb_minx + ((double)cx + 0.5) * fb_cell;
+                const double pz = fb_minz + ((double)cz + 0.5) * fb_cell;
+                double tproj = 0.0;
+                const double sproj = I.s_of_point({px, pz}, &tproj);
+                if (sproj < I.scols[(size_t)i0] || (last_tile ? sproj > I.scols.back() : sproj >= I.scols[(size_t)i1])) continue;
+                if (tproj < I.tcols.front() || tproj > I.tcols.back()) continue;
+                const double x0 = fb_minx + (double)cx * fb_cell;
+                // Same corner order and winding as the route-grid top triangles.
+                const uint32_t a = add_fb_vert(cx + 1, cz + 1), b = add_fb_vert(cx + 1, cz);
+                const uint32_t c = add_fb_vert(cx, cz), d = add_fb_vert(cx, cz + 1);
+                g.add_tri(a, c, b);
+                g.add_tri(a, d, c);
+            }
+        }
     }
     // underside at natural ground minus a few metres, following the real terrain
     std::vector<uint32_t> bot_id((size_t)nr * nt);
@@ -6080,6 +6287,7 @@ void World::build_lineside() {
     scenery_stats = std::move(out.scenery_stats);
     road_surface_verts = out.road_surface_verts;
     road_off_ground = out.road_off_ground;
+    road_off_02 = out.road_off_02;
     road_ground_tol = out.road_ground_tol;
     road_worst_height_err = out.road_worst_height_err;
     road_worst_gap = out.road_worst_gap;
@@ -7032,7 +7240,7 @@ bool World::prepare_stream(const WorldConfig &c) {
         // and the other tiles add theirs while driving.
         s_mesh_tris = {};
         scenery_tris = 0.0; grass_tris = 0.0;
-        road_surface_verts = road_off_ground = 0;
+        road_surface_verts = road_off_ground = road_off_02 = 0;
         road_worst_height_err = road_worst_gap = road_worst_grade = road_worst_grade_change = road_worst_step = 0.0;
         road_worst_height_x = road_worst_height_z = road_worst_height_s = 0.0;
         road_worst_grade_x = road_worst_grade_z = road_worst_grade_s = 0.0;
@@ -7298,6 +7506,7 @@ void World::build_tile_geom(int k, TileGeom &out) const {
             out.scenery_stats = std::move(so.scenery_stats);
             out.road_surface_verts = so.road_surface_verts;
             out.road_off_ground = so.road_off_ground;
+            out.road_off_02 = so.road_off_02;
             out.road_ground_tol = so.road_ground_tol;
             out.road_worst_height_err = so.road_worst_height_err;
             out.road_worst_gap = so.road_worst_gap;
@@ -7330,6 +7539,7 @@ void World::build_tile_geom(int k, TileGeom &out) const {
         out.s_road = owx::MeshData();
         out.road_surface_verts = 0;
         out.road_off_ground = 0;
+        out.road_off_02 = 0;
     }
     if (omask & 8) {
         out.s_structure = owx::MeshData();
@@ -7379,6 +7589,7 @@ void World::build_tile_geom(int k, TileGeom &out) const {
             }
             self->road_surface_verts += out.road_surface_verts;
             self->road_off_ground += out.road_off_ground;
+            self->road_off_02 += out.road_off_02;
             self->road_ground_tol = out.road_ground_tol;
             if (out.road_worst_height_err > self->road_worst_height_err) {
                 self->road_worst_height_err = out.road_worst_height_err;
