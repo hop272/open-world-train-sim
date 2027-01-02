@@ -55,7 +55,7 @@ map. No coordinates are typed in:
 | `offset_m` | Metres outward from the platform back edge along the platform side. Distance from the platform carrier track centre = platform edge + platform width + `offset_m`. Negative moves onto the platform. Range -20 to 200. |
 | `along_m` | Shift along the platform in metres, positive in the direction of travel from the platform midpoint (default 0). |
 | `height_m` | Shift above the platform top in metres (default 0). |
-| `follow_track` | True (default): turn model +Z along the track direction. |
+| `follow_track` | True (default): turn model +Z along the track direction and bend the model along the platform carrier track curve over its placed length, so platform edges stay parallel to curved rails with one constant gap and heights follow the rails. Long model triangles are split along the track before the bend, so roofs, columns and small parts keep their shape. False keeps the model straight and axis aligned. |
 | `rotation_deg` | Extra turn about vertical, clockwise seen from above (default 0; `180` faces a platform on the other side of the track). |
 
 Model frame: origin at the ground contact point on the platform top level,
@@ -70,6 +70,17 @@ pos     = anchor + lateral * (edge + width + offset_m)
 basis   = follow_track ? Basis(UP × tangent, UP, tangent) : identity
 basis   = basis.rotated(UP, deg_to_rad(-rotation_deg))
 ```
+
+With `follow_track` on, the engine also samples the platform carrier track
+centreline every 1 m from the platform midpoint over the placed station length
+(at most 150 m either side of the midpoint; `OWWorld::station_curve`). The
+graphics side bends the placed model through one shared path
+(`StationPlugin.bend_model`) along that curve: model +Z becomes distance along
+the curve, model +X becomes lateral distance from the track centre, and model
++Y stays height above the platform top, where the platform top follows the
+rail height. The node keeps the placement transform above. When the curve is
+not available (for example a test station without route samples), the model
+uses the straight placement transform only.
 
 ### Validation errors
 

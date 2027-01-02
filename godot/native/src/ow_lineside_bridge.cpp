@@ -687,15 +687,58 @@ bool build(const Input &in, Output &out) {
             while (clines.size() <= idx) clines.emplace_back();
             if (!clines[idx]) {
                 const ow::ExtraRail &er = extra[idx];
-                auto fn = [](ow::LatLon) { return 0.0; };  // only x/z are read here
+                // Carrier rail top height for the plugin's curved placement path.
+                std::vector<ow::LocalPoint> lp(er.points.size());
+                for (size_t k = 0; k < er.points.size(); ++k) lp[k] = proj.to_local(er.points[k]);
+                std::vector<double> top = er.rail_y;
+                auto fn = [lp, top, &proj](ow::LatLon p) -> double {
+                    ow::LocalPoint q = proj.to_local(p);
+                    double best = 1e30, y = top.empty() ? 0.0 : top[0];
+                    for (size_t k = 0; k + 1 < lp.size(); ++k) {
+                        double dx = lp[k + 1].x - lp[k].x, dn = lp[k + 1].north - lp[k].north;
+                        double l2 = dx * dx + dn * dn;
+                        double t = l2 > 1e-12 ? std::clamp(((q.x - lp[k].x) * dx + (q.north - lp[k].north) * dn) / l2, 0.0, 1.0) : 0.0;
+                        double fx = lp[k].x + dx * t - q.x, fn2 = lp[k].north + dn * t - q.north;
+                        double dd = fx * fx + fn2 * fn2;
+                        if (dd < best) { best = dd; y = top[k] + (top[k + 1] - top[k]) * t; }
+                    }
+                    return y;
+                };
                 clines[idx] = std::make_unique<ow::DrivenLine>(er.points, proj, fn);
             }
             return clines[idx].get();
         };
-        for (const auto &st : sc.stations)
-            for (const auto &pl : st.platforms) {
+        for (auto &st : sc.stations)
+            for (auto &pl : st.platforms) {
                 const ow::DrivenLine *cl = carrier_line(pl.carrier);
                 if (!cl) continue;
+                // Curved placement path: carrier track centreline from 150 m
+                // before to 150 m after the platform midpoint, every 1 m, at
+                // platform top height (rail top + platform height).
+                {
+                    double sm = 0.5 * (pl.s0 + pl.s1);
+                    double len = cl->length();
+                    double u_lo = std::max(-150.0, -sm);
+                    double u_hi = std::min(150.0, len - sm);
+                    if (u_hi > u_lo + 2.0) {
+                        pl.curve_u0 = u_lo;
+                        pl.curve_step = 1.0;
+                        pl.curve.clear();
+                        int ns = (int)std::floor((u_hi - u_lo) / pl.curve_step + 1e-9) + 1;
+                        for (int k = 0; k < ns; ++k) {
+                            double u = u_lo + k * pl.curve_step;
+                            double tx = 0.0, ty = 1.0;
+                            ow::LocalPoint q = cl->at(sm + u, &tx, &ty);
+                            double tl = std::sqrt(tx * tx + ty * ty);
+                            if (tl < 1e-9) { tx = 0.0; ty = 1.0; } else { tx /= tl; ty /= tl; }
+                            pl.curve.push_back((float)q.x);
+                            pl.curve.push_back((float)(cl->rail_top_at_s(sm + u) + opt.platform_height_m));
+                            pl.curve.push_back((float)(-q.north));
+                            pl.curve.push_back((float)tx);
+                            pl.curve.push_back((float)(-ty));
+                        }
+                    }
+                }
                 double a = pl.edge_m, b = pl.edge_m + pl.width_m;
                 int n = std::max(1, (int)std::ceil((pl.s1 - pl.s0) / 8.0));
                 for (int k = 0; k < n; ++k) {
@@ -796,6 +839,7 @@ bool build(const Input &in, Output &out) {
             pi.ax = pl.anchor_world.x; pi.ay = pl.anchor_world.y; pi.az = pl.anchor_world.z;
             pi.tx = pl.tangent_world.x; pi.tz = pl.tangent_world.z;
             pi.lx = pl.lateral_world.x; pi.lz = pl.lateral_world.z;
+            pi.curve_u0 = pl.curve_u0; pi.curve_step = pl.curve_step; pi.curve = pl.curve;
             si.platform_list.push_back(pi);
         }
         for (const auto &fb : s.footbridge_world) si.footbridges.push_back({fb.x, fb.y, fb.z});

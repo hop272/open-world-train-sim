@@ -885,7 +885,12 @@ public:
         }
         d["crossings"] = cr;
         Array st;
-        for (const owx::StationInfo &s : world_.station_list) st.append(station_info_dict(s));
+        int st_index = 0;
+        for (const owx::StationInfo &s : world_.station_list) {
+            Dictionary o = station_info_dict(s);
+            o["index"] = st_index++;
+            st.append(o);
+        }
         d["stations"] = st;
         Array bd;
         for (const owx::Board &b : world_.boards) {
@@ -897,6 +902,30 @@ public:
         }
         d["boards"] = bd;
         d["note"] = String(world_.lineside_note.c_str());
+        return d;
+    }
+
+    // Carrier track centreline samples for one platform of a station (curved
+    // station plugin placement path). Returns {ok, u0, step, samples} where
+    // samples holds five floats per metre: world x, platform top y, world z,
+    // unit tangent x, unit tangent z. u = 0 is the platform midpoint.
+    Dictionary station_curve(int station_index, int platform_index) const {
+        Dictionary d;
+        d["ok"] = false;
+        d["u0"] = 0.0;
+        d["step"] = 1.0;
+        d["samples"] = PackedFloat32Array();
+        if (station_index < 0 || station_index >= (int)world_.station_list.size()) return d;
+        const owx::StationInfo &s = world_.station_list[(size_t)station_index];
+        if (platform_index < 0 || platform_index >= (int)s.platform_list.size()) return d;
+        const owx::StationInfo::Plat &pl = s.platform_list[(size_t)platform_index];
+        PackedFloat32Array arr;
+        arr.resize((int)pl.curve.size());
+        for (int i = 0; i < (int)pl.curve.size(); ++i) arr.set(i, pl.curve[(size_t)i]);
+        d["ok"] = pl.curve.size() >= 10;
+        d["u0"] = pl.curve_u0;
+        d["step"] = pl.curve_step;
+        d["samples"] = arr;
         return d;
     }
 
@@ -1397,6 +1426,7 @@ protected:
         ClassDB::bind_method(D_METHOD("lineside_note"), &OWWorld::lineside_note);
         ClassDB::bind_method(D_METHOD("lineside_info"), &OWWorld::lineside_info);
         ClassDB::bind_method(D_METHOD("stations_snapshot"), &OWWorld::stations_snapshot);
+        ClassDB::bind_method(D_METHOD("station_curve", "station_index", "platform_index"), &OWWorld::station_curve);
         ClassDB::bind_method(D_METHOD("start_platform"), &OWWorld::start_platform);
         ClassDB::bind_method(D_METHOD("scenery_info"), &OWWorld::scenery_info);
         ClassDB::bind_method(D_METHOD("stats"), &OWWorld::stats);

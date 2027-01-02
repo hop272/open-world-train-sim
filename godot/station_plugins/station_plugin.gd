@@ -557,7 +557,294 @@ static func placement_transform(plugin: Dictionary, station: Dictionary) -> Dict
 		"ok": true, "error": "", "transform": Transform3D(basis, pos), "platform_index": pi,
 		"anchor": anchor, "tangent": tangent, "lateral": lateral,
 		"side": int(p.get("side", 0)), "track": int(p.get("carrier", 0)),
+		"lat_m": edge + width + offset_m, "along_m": along_m, "height_m": height_m,
+		"rot_deg": rot_deg, "follow_track": follow,
 	}
+
+
+# Bend an already placed station model along its track curve. root holds the
+# straight anchor transform from placement_transform(); model is a child of
+# root with mesh nodes inside. curve comes from station_curve() in the world
+# core: the carrier track centreline at platform top height, sampled every
+# step metre from u0 (u = 0 at the platform midpoint). Every vertex moves to
+# the point at its along-track position u, at its lateral distance from that
+# track centre and at the platform-height offset of the rails there. Roofs,
+# walls, columns and small parts keep their shape: only the track frame
+# changes along the length. Returns the number of bent mesh vertices.
+static func bend_model(root: Node3D, model: Node3D, tr_res: Dictionary, curve: Dictionary) -> int:
+	if not bool(curve.get("ok", false)):
+		return 0
+	var raw: PackedFloat32Array = curve.get("samples", PackedFloat32Array())
+	var n := raw.size() / 5
+	if n < 2:
+		return 0
+	var u0 := float(curve.get("u0", 0.0))
+	var step := float(curve.get("step", 1.0))
+	if step <= 0.001:
+		step = 1.0
+	var cp := PackedVector3Array()
+	var ct := PackedVector3Array()
+	cp.resize(n)
+	ct.resize(n)
+	for i in range(n):
+		var b := i * 5
+		cp[i] = Vector3(raw[b], raw[b + 1], raw[b + 2])
+		ct[i] = Vector3(raw[b + 3], 0.0, raw[b + 4])
+	var T: Transform3D = root.transform
+	var Tinv := T.affine_inverse()
+	var Tb_inv := T.basis.inverse()
+	var lat_m := float(tr_res.get("lat_m", 0.0))
+	var along_m := float(tr_res.get("along_m", 0.0))
+	var height_m := float(tr_res.get("height_m", 0.0))
+	var rot_rad := deg_to_rad(float(tr_res.get("rot_deg", 0.0)))
+	var side := float(tr_res.get("side", 1))
+	var sgn := 1.0 if side >= 0.0 else -1.0
+	var R := Basis(Vector3.UP, -rot_rad)
+	var u_last := u0 + float(n - 1) * step
+	var inv_step := 1.0 / step
+	# Long model triangles are split along the track every 1.5 m before the
+	# bend, so a 100 m platform slab follows the curve instead of its chord.
+	var max_du := 1.5
+	var stack: Array = [[model, model.transform]]
+	var bent_verts := 0
+	while not stack.is_empty():
+		var item: Array = stack.pop_back()
+		var node: Node = item[0]
+		var M: Transform3D = item[1]
+		for c in node.get_children():
+			if c is Node3D:
+				stack.append([c, M * (c as Node3D).transform])
+		if not (node is MeshInstance3D):
+			continue
+		var mi := node as MeshInstance3D
+		if mi.mesh == null or not (mi.mesh is ArrayMesh):
+			continue
+		var old_mesh := mi.mesh as ArrayMesh
+		var Minv := M.affine_inverse()
+		var Mb_inv := M.basis.inverse()
+		var new_mesh := ArrayMesh.new()
+		for s in range(old_mesh.get_surface_count()):
+			var arrays: Array = old_mesh.surface_get_arrays(s)
+			if arrays.is_empty():
+				continue
+			var prim := old_mesh.surface_get_primitive_type(s)
+			if prim != Mesh.PRIMITIVE_TRIANGLES:
+				new_mesh.add_surface_from_arrays(prim, arrays)
+				new_mesh.surface_set_material(s, old_mesh.surface_get_material(s))
+				new_mesh.surface_set_name(s, old_mesh.surface_get_name(s))
+				continue
+			var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+			var raw_n = arrays[Mesh.ARRAY_NORMAL]
+			var raw_uv = arrays[Mesh.ARRAY_TEX_UV]
+			var raw_uv2 = arrays[Mesh.ARRAY_TEX_UV2]
+			var raw_col = arrays[Mesh.ARRAY_COLOR]
+			var raw_tan = arrays[Mesh.ARRAY_TANGENT]
+			var has_n: bool = raw_n is PackedVector3Array
+			var has_uv: bool = raw_uv is PackedVector2Array
+			var has_uv2: bool = raw_uv2 is PackedVector2Array
+			var has_col: bool = raw_col is PackedColorArray
+			var has_tan: bool = raw_tan is PackedFloat32Array
+			var norms: PackedVector3Array = raw_n if has_n else PackedVector3Array()
+			var uvs: PackedVector2Array = raw_uv if has_uv else PackedVector2Array()
+			var uvs2: PackedVector2Array = raw_uv2 if has_uv2 else PackedVector2Array()
+			var cols: PackedColorArray = raw_col if has_col else PackedColorArray()
+			var tans: PackedFloat32Array = raw_tan if has_tan else PackedFloat32Array()
+			var idx: PackedInt32Array = PackedInt32Array()
+			if arrays[Mesh.ARRAY_INDEX] is PackedInt32Array:
+				idx = arrays[Mesh.ARRAY_INDEX]
+			var tri_count: int = idx.size() / 3 if idx.size() > 0 else verts.size() / 3
+			# Model-space (anchor straight frame) positions/normals of all vertices.
+			var mv := PackedVector3Array()
+			var mn := PackedVector3Array()
+			mv.resize(verts.size())
+			if has_n:
+				mn.resize(verts.size())
+			for k in range(verts.size()):
+				mv[k] = M * verts[k]
+				if has_n:
+					mn[k] = M.basis * norms[k]
+			# Output arrays (expanded: one vertex per emitted triangle corner).
+			var ov := PackedVector3Array()
+			var on := PackedVector3Array()
+			var ouv := PackedVector2Array()
+			var ouv2 := PackedVector2Array()
+			var ocol := PackedColorArray()
+			var otan := PackedFloat32Array()
+			var r3: Vector3 = R.z
+			for t in range(tri_count):
+				var ia: int = idx[t * 3] if idx.size() > 0 else t * 3
+				var ib: int = idx[t * 3 + 1] if idx.size() > 0 else t * 3 + 1
+				var ic: int = idx[t * 3 + 2] if idx.size() > 0 else t * 3 + 2
+				var va: Vector3 = mv[ia]
+				var vb: Vector3 = mv[ib]
+				var vc: Vector3 = mv[ic]
+				var ua: float = along_m + va.dot(r3)
+				var ub: float = along_m + vb.dot(r3)
+				var uc: float = along_m + vc.dot(r3)
+				var umin: float = minf(ua, minf(ub, uc))
+				var umax: float = maxf(ua, maxf(ub, uc))
+				if umax - umin <= max_du:
+					# Short triangle: bend its three corners directly.
+					for corner in [[ia, va], [ib, vb], [ic, vc]]:
+						var ii: int = corner[0]
+						var vv: Vector3 = corner[1]
+						var rr: Vector3 = R * vv
+						var u: float = along_m + rr.z
+						var cpos := Vector3.ZERO
+						var ctan := Vector3.FORWARD
+						if u <= u0:
+							ctan = ct[0]
+							cpos = cp[0] + ctan * (u - u0)
+						elif u >= u_last:
+							ctan = ct[n - 1]
+							cpos = cp[n - 1] + ctan * (u - u_last)
+						else:
+							var f: float = (u - u0) * inv_step
+							var i0: int = clampi(int(floor(f)), 0, n - 2)
+							cpos = cp[i0].lerp(cp[i0 + 1], f - float(i0))
+							ctan = ct[i0].lerp(ct[i0 + 1], f - float(i0)).normalized()
+						var nleft := Vector3(ctan.z, 0.0, -ctan.x)
+						var latdist: float = sgn * lat_m + rr.x
+						var wb: Vector3 = cpos + nleft * latdist + Vector3(0.0, height_m + rr.y, 0.0)
+						ov.append(Minv * (Tinv * wb))
+						if has_n:
+							var rn: Vector3 = R * mn[ii]
+							var wn: Vector3 = nleft * rn.x + Vector3.UP * rn.y + ctan * rn.z
+							on.append((Mb_inv * (Tb_inv * wn)).normalized())
+						if has_uv:
+							ouv.append(uvs[ii])
+						if has_uv2:
+							ouv2.append(uvs2[ii])
+						if has_col:
+							ocol.append(cols[ii])
+						if has_tan:
+							otan.append_array(PackedFloat32Array([tans[ii * 4], tans[ii * 4 + 1], tans[ii * 4 + 2], tans[ii * 4 + 3]]))
+					continue
+				# Long triangle: split by planes of constant u. A record holds
+				# [v, n, uv, uv2, color, tangent, u].
+				var poly: Array = [
+					[va, mn[ia] if has_n else Vector3.ZERO, uvs[ia] if has_uv else Vector2.ZERO, uvs2[ia] if has_uv2 else Vector2.ZERO, cols[ia] if has_col else Color.WHITE, tans.slice(ia * 4, ia * 4 + 4) if has_tan else PackedFloat32Array(), ua],
+					[vb, mn[ib] if has_n else Vector3.ZERO, uvs[ib] if has_uv else Vector2.ZERO, uvs2[ib] if has_uv2 else Vector2.ZERO, cols[ib] if has_col else Color.WHITE, tans.slice(ib * 4, ib * 4 + 4) if has_tan else PackedFloat32Array(), ub],
+					[vc, mn[ic] if has_n else Vector3.ZERO, uvs[ic] if has_uv else Vector2.ZERO, uvs2[ic] if has_uv2 else Vector2.ZERO, cols[ic] if has_col else Color.WHITE, tans.slice(ic * 4, ic * 4 + 4) if has_tan else PackedFloat32Array(), uc],
+				]
+				var kplane: int = int(floor(umin / max_du)) + 1
+				while kplane * max_du < umax - 1e-6:
+					var cp_u: float = float(kplane) * max_du
+					if cp_u > umin + 1e-6:
+						var low: Array = []
+						var high: Array = []
+						var plen: int = poly.size()
+						for pi in range(plen):
+							var a_rec: Array = poly[pi]
+							var b_rec: Array = poly[(pi + 1) % plen]
+							var da: float = float(a_rec[6]) - cp_u
+							var db: float = float(b_rec[6]) - cp_u
+							var a_in: bool = da <= 0.0
+							var b_in: bool = db <= 0.0
+							if a_in:
+								low.append(a_rec)
+							if a_in != b_in:
+								low.append(_clip_rec(a_rec, b_rec, da, db))
+							var a_hi: bool = da >= 0.0
+							var b_hi: bool = db >= 0.0
+							if a_hi:
+								high.append(a_rec)
+							if a_hi != b_hi:
+								high.append(_clip_rec(a_rec, b_rec, da, db))
+						if low.size() >= 3:
+							for j in range(1, low.size() - 1):
+								_emit_bent(low[0], low[j], low[j + 1], R, Tb_inv, Mb_inv, Tinv, Minv, cp, ct, n, u0, u_last, inv_step, lat_m, height_m, sgn, along_m, has_n, has_uv, has_uv2, has_col, has_tan, ov, on, ouv, ouv2, ocol, otan)
+						if high.size() < 3:
+							poly = []
+							break
+						poly = high
+					kplane += 1
+				if poly.size() >= 3:
+					for j in range(1, poly.size() - 1):
+						_emit_bent(poly[0], poly[j], poly[j + 1], R, Tb_inv, Mb_inv, Tinv, Minv, cp, ct, n, u0, u_last, inv_step, lat_m, height_m, sgn, along_m, has_n, has_uv, has_uv2, has_col, has_tan, ov, on, ouv, ouv2, ocol, otan)
+			var out_arrays: Array = []
+			out_arrays.resize(Mesh.ARRAY_MAX)
+			out_arrays[Mesh.ARRAY_VERTEX] = ov
+			if has_n:
+				out_arrays[Mesh.ARRAY_NORMAL] = on
+			if has_uv:
+				out_arrays[Mesh.ARRAY_TEX_UV] = ouv
+			if has_uv2:
+				out_arrays[Mesh.ARRAY_TEX_UV2] = ouv2
+			if has_col:
+				out_arrays[Mesh.ARRAY_COLOR] = ocol
+			if has_tan:
+				out_arrays[Mesh.ARRAY_TANGENT] = otan
+			new_mesh.add_surface_from_arrays(prim, out_arrays)
+			new_mesh.surface_set_material(s, old_mesh.surface_get_material(s))
+			new_mesh.surface_set_name(s, old_mesh.surface_get_name(s))
+			bent_verts += ov.size()
+		mi.mesh = new_mesh
+	return bent_verts
+
+
+static func _clip_rec(a_rec: Array, b_rec: Array, da: float, db: float) -> Array:
+	var t: float = da / (da - db) if absf(da - db) > 1e-12 else 0.0
+	var out: Array = [
+		(a_rec[0] as Vector3).lerp(b_rec[0], t),
+		(a_rec[1] as Vector3).lerp(b_rec[1], t),
+		(a_rec[2] as Vector2).lerp(b_rec[2], t),
+		(a_rec[3] as Vector2).lerp(b_rec[3], t),
+		(a_rec[4] as Color).lerp(b_rec[4], t),
+		PackedFloat32Array(),
+		(a_rec[6] as float) + ((b_rec[6] as float) - (a_rec[6] as float)) * t,
+	]
+	var ta: PackedFloat32Array = a_rec[5]
+	var tb: PackedFloat32Array = b_rec[5]
+	if ta.size() >= 4 and tb.size() >= 4:
+		out[5] = PackedFloat32Array([
+			ta[0] + (tb[0] - ta[0]) * t, ta[1] + (tb[1] - ta[1]) * t,
+			ta[2] + (tb[2] - ta[2]) * t, ta[3] + (tb[3] - ta[3]) * t])
+	return out
+
+
+static func _emit_bent(v0: Array, v1: Array, v2: Array, R: Basis, Tb_inv: Basis, Mb_inv: Basis,
+		Tinv: Transform3D, Minv: Transform3D, cp: PackedVector3Array, ct: PackedVector3Array,
+		n: int, u0: float, u_last: float, inv_step: float, lat_m: float, height_m: float,
+		sgn: float, along_m: float, has_n: bool, has_uv: bool, has_uv2: bool, has_col: bool,
+		has_tan: bool, ov: PackedVector3Array, on: PackedVector3Array, ouv: PackedVector2Array,
+		ouv2: PackedVector2Array, ocol: PackedColorArray, otan: PackedFloat32Array) -> void:
+	for rec in [v0, v1, v2]:
+		var rr: Vector3 = R * (rec[0] as Vector3)
+		var u: float = along_m + rr.z
+		var cpos := Vector3.ZERO
+		var ctan := Vector3.FORWARD
+		if u <= u0:
+			ctan = ct[0]
+			cpos = cp[0] + ctan * (u - u0)
+		elif u >= u_last:
+			ctan = ct[n - 1]
+			cpos = cp[n - 1] + ctan * (u - u_last)
+		else:
+			var f: float = (u - u0) * inv_step
+			var i0: int = clampi(int(floor(f)), 0, n - 2)
+			cpos = cp[i0].lerp(cp[i0 + 1], f - float(i0))
+			ctan = ct[i0].lerp(ct[i0 + 1], f - float(i0)).normalized()
+		var nleft := Vector3(ctan.z, 0.0, -ctan.x)
+		var latdist: float = sgn * lat_m + rr.x
+		var wb: Vector3 = cpos + nleft * latdist + Vector3(0.0, height_m + rr.y, 0.0)
+		ov.append(Minv * (Tinv * wb))
+		if has_n:
+			var rn: Vector3 = R * (rec[1] as Vector3)
+			var wn: Vector3 = nleft * rn.x + Vector3.UP * rn.y + ctan * rn.z
+			on.append((Mb_inv * (Tb_inv * wn)).normalized())
+		if has_uv:
+			ouv.append(rec[2])
+		if has_uv2:
+			ouv2.append(rec[3])
+		if has_col:
+			ocol.append(rec[4])
+		if has_tan:
+			var tt: PackedFloat32Array = rec[5]
+			if tt.size() >= 4:
+				otan.append_array(tt)
+			else:
+				otan.append_array(PackedFloat32Array([0.0, 0.0, 0.0, 1.0]))
 
 
 # Read a .glb model at runtime (embedded textures; no editor import needed).
