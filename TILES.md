@@ -6,7 +6,7 @@ An editable tile is one 500 m chunk along a route, the same streaming tile unit 
 
 - When a route loads, the tile store reads `https://raw.githubusercontent.com/hop272/owts-stations/main/tiles/index.json` (override with `OW_TILE_INDEX_URL`).
 - It keeps only the catalog tiles whose `world_position` is within 600 m of the loaded route, maps each to its 500 m stream tile index, and downloads only the tile zip for the current route.
-- Zips are SHA-256 checked, unpacked under `<user data>/tiles/installed/<id>/`, and cached zips stay under `<user data>/tiles/cache/downloads/`. The index reply is cached under `<user data>/tiles/cache/indexes/` for offline repeat routes. Repeat routes reuse installed tiles without a download.
+- Zips are SHA-256 checked, unpacked under `<user data>/tiles/installed/<id>/`, and cached zips stay under `<user data>/tiles/cache/downloads/`. The index reply is cached under `<user data>/tiles/cache/indexes/` for offline repeat routes. Repeat routes reuse installed tiles without a download. `<user data>` is `$LINUX_TRAINSIM_OPENWORLD_DIR` when set, otherwise `$XDG_DATA_HOME/linux-trainsim/openworld` (`~/.local/share/linux-trainsim/openworld`).
 - Each tile is placed at its `world_position` (x east, y up, z south, game metres). A `station` entry keeps the existing station plugin placement rule from its own `station.json` (station name and platform from map data; no typed coordinates).
 - For every layer entry present in the tile, the world core skips the generated layer for that 500 m tile and draws the tile entry instead. Layers without an entry keep generated map content from map data. A missing, invalid or offline tile never breaks the generated world; the normal generated content is drawn.
 - `OW_TILES_OFF=1` switches editable tiles off for tests. `OW_TILE_CACHE_MB` bounds cached downloads (default 256 MB).
@@ -54,6 +54,9 @@ Each entry: `id`, `name`, `author`, `version`, `licence`, `game_version`, option
 The Stirling tile (`stirling` 1.0.0, `tiles/stirling/` in owts-stations, release `v1.2.0` asset `stirling-tile-1.0.0.zip`) has a `station` entry with the fixed Stirling station model (station plugin version 1.1.0; the repeated hanging "Stirling" canopy signs are removed, game platform name boards stay). Its `world_position` is `(-71.59, 14.40, -53.53)` on the Stirling–Dunblane route. Ground, roads, buildings, walls, track detail and scenery around the station remain generated map content because no entries exist for those layers yet; no unverified detail was invented. Credits for the station model and reference photos (Geof Sheppard CC BY-SA 4.0 and others) are in the tile's `credits.txt`.
 
 ## Proof
+
+The proof results and tile contents below are from the `owts-stations`
+releases and earlier proof runs; they were not re-run in this documentation pass.
 
 `bash godot/tools/tile_online_proof.sh /path/to/godot OUT_DIR /path/to/NWR_TrackModel.zip` proves the Stirling tile end to end in two passes, each with a fresh temporary user data folder (removed on exit):
 

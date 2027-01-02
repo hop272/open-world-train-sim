@@ -36,17 +36,20 @@ two `.dll` files.
   If the window stays black or the game does not start, update the graphics
   driver first.
 - **Internet for map data.** The game does not ship map data. On the loading
-  screen it downloads OpenStreetMap rail and scenery data and Copernicus DEM
-  elevation data for the chosen route, then keeps them in the cache folder
+  screen it downloads the start-area OpenStreetMap data and Copernicus DEM
+  elevation tiles for the chosen route. The other route tiles are downloaded
+  while driving when missing. The data is kept in the cache folder
   (`$XDG_DATA_HOME/open-world-train-sim/cache`, usually
   `~/.local/share/open-world-train-sim/cache` on Linux, and
-  `%LOCALAPPDATA%\open-world-train-sim\cache` on Windows). Later runs of the
-  same route work offline.
+  `%LOCALAPPDATA%\open-world-train-sim\cache` on Windows). Later runs of a
+  fully cached route work offline. The Windows cache path was not checked on a
+  real Windows machine.
 - **Network Rail Track Model ZIP is not included.** It is Crown copyright data
-  with its own licence and is never shipped. The player downloads it from
-  raildata.org.uk and adds it in **Options** on the map screen. Without it,
-  Britain uses OpenStreetMap rail. The Track Model is read in place; it is not
-  unpacked or copied into the package.
+  with its own licence and release packages do not include it. The repository
+  tracks Track Model ZIP files under `localdata/nwr/`. The player downloads a
+  zip from raildata.org.uk and adds it in **Options** on the map screen.
+  Without it, Britain uses OpenStreetMap rail. The Track Model is read in
+  place; it is not unpacked or copied into the package.
 - **No saves or settings are baked in.** Saves and settings go to the user's
   own home folder (`~/.config/linux-trainsim` on Linux, `%APPDATA%` on
   Windows).
@@ -88,6 +91,9 @@ committed. The packages contain no `.cache`, build folders, proof frames, saves,
 localdata or other user files.
 
 ## Checks done for a release
+
+These results were recorded for earlier releases and were not re-run in this
+documentation pass.
 
 - The Linux AppImage was started from an empty folder with software Vulkan
   (Mesa llvmpipe) under Xvfb: it opened the map, planned Stirling to Dunblane

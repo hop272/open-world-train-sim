@@ -5,11 +5,11 @@ Open World Train Sim is a train driving simulation in Godot 4 with a C++ core. I
 ## What it does
 
 - **Open World driving from real map data.** The map screen is the start screen. Search for a station or click the map to set a start and end, choose a train and press **START DRIVING**. The map also shows a route preview with length and track count.
-- **Data sources.** Network Rail (NWR) Track Model ZIP, OpenStreetMap and Copernicus DEM GLO-30 terrain. NWR is imported in Options. The Map source option has All, NWR only and OSM only. The Godot C++ core does not read Zoomstack (see Data).
-- **Real speed limits and gradients.** The driven line uses real line speed limits and gradients. The first source is the Network Rail Track Model speed and gradient tables (inside the Track Model ZIP or beside it as `.dbf`, `.csv` or `.txt` files). Where a table has no entry, OpenStreetMap `maxspeed` and `incline`/`gradient` tags on the railway way are used. Where neither has data, the speed limit falls back to the default limit and the gradient falls back to the terrain profile. The Content report (`F10`) lists every source and every gap.
+- **Data sources.** Network Rail (NWR) Track Model ZIP (chosen in Options), OpenStreetMap and Copernicus DEM GLO-30 terrain. The Map source option has All, NWR only and OSM only. The Godot C++ core does not read Zoomstack (see Data).
+- **Real speed limits and gradients.** The driven line uses real line speed limits and gradients. The first source is the Network Rail Track Model speed and gradient tables (inside the Track Model ZIP or beside it as `.zip`, `.dbf`, `.csv` or `.txt` files). Where a table has no entry, OpenStreetMap `maxspeed` and `gradient`/`incline` tags on the railway way are used. Where neither has data, the speed limit falls back to the default limit (160 km/h) and the gradient falls back to the terrain profile. The Content report (`F10`) lists every source and every gap.
 - **Left-hand running.** In Great Britain the route runs on the left-hand line. Everywhere else, including an unknown country, it runs on the right-hand line. The country comes from the route data: the NWR Track Model means Great Britain, and elsewhere the OpenStreetMap country or operator tags are used. The route moves onto the parallel running line on that side and never moves on single track.
-- **Scenery from OpenStreetMap.** Stations, platforms, signals, bridges, tunnels, roads and buildings are built from OSM data.
-- **Map screen, loading screen and cache.** The map screen picks the start and end. The loading screen downloads missing data for the route and shows progress. Map data, OSM data, DEM data, the NWR index and the world cache live on disk and are reused.
+- **Scenery from OpenStreetMap.** Stations, platforms, signals, bridges, tunnels, roads, buildings and scenery are built from OSM data. Bridges and tunnels follow the `bridge`, `tunnel` and `covered` tags on the rail ways; a lower `layer` alone does not make a tunnel (see [OPEN_WORLD.md](OPEN_WORLD.md)).
+- **Map screen, loading screen and cache.** The map screen picks the start and end. The loading screen downloads the start-area map data and DEM tiles before driving. Other route tiles are downloaded while driving when they are not in the cache. Map data, OSM data, DEM data, the NWR index and the world cache live on disk and are reused.
 - **Five built-in trains with cabs.** GBRf Class 66 66752 with eight HOA hoppers; InterCity 125 HST 43159 and 43160; Northern Class 158 two-car DMU; Avanti Class 390 Pendolino nine-car; BR Class 08 shunter 08627.
 - **Per-car physics.** Each vehicle has its own mass, speed, Davis resistance, gravity and brake cylinder. Couplers carry draft and buff force with slack. Brake pipe pressure travels from the front car to the rear. Bogie placement follows the rails on gradients and curves.
 - **Weather, time and display.** Live or preset weather, live, fixed or running time of day, sky and lighting driven by time and weather, HUD and minimap.
@@ -17,7 +17,9 @@ Open World Train Sim is a train driving simulation in Godot 4 with a C++ core. I
 
 ## Controls
 
-### Map screen and start menu
+### Map screen
+
+The map screen is the start screen. There is no separate launcher behind it.
 
 | Input | Action |
 | --- | --- |
@@ -27,7 +29,8 @@ Open World Train Sim is a train driving simulation in Godot 4 with a C++ core. I
 | Train buttons | Choose one of the five built-in trains |
 | START DRIVING | Start the drive |
 | Options, Key Commands, Quit | Top bar buttons |
-| F2 or Tab | Options in the start menu (on the map screen, click Options) |
+
+Options opens with the **Options** button on the map screen. The Options dialog has **General** and **Stations** tabs. `Esc` closes the Options dialog (on the Stations tab, a focused text box takes the first `Esc`). `F2` closes the dialog from the General tab. `Tab` is not bound.
 
 ### Driving
 
@@ -42,22 +45,21 @@ Open World Train Sim is a train driving simulation in Godot 4 with a C++ core. I
 | `U` | Headlights |
 | `O` | Mute sound |
 | `-` / `=` | Volume down / up |
-| `F2` or `Tab` | Options in the start menu (on the map screen, click Options) |
 | `F3` | FPS counter |
 | `F6` | Save session |
-| `F9` | Resume a save from the start menu, or load the saved session while driving or paused |
+| `F9` | Load the saved session while driving or paused |
 | `F7` / `F8` | Time back / forward 30 minutes |
 | `Y` | Next weather |
 | `F11` | Minimap off / small / large |
 | `F12` | Hide / show HUD and minimap |
 | `Esc` | Pause. In the pause menu, Esc or Enter continues |
-| `F1` | Key Commands |
+| `F1` | Key Commands (pause menu) |
 | `F4` | Sound list panel |
 | `F10` | Content report (pause menu) |
 | `Backspace` | Restart the route (pause menu) |
 | `G`, `X`, `Z` | Hooks only. G has no switch branch data, X has no AWS warning source, Z toggles a log flag |
 
-The pause menu has Continue, Save your game, Load saved session, Key Commands, Content report, Restart, Main menu and Quit.
+The pause menu has Continue, Save your game, Load saved session, Key Commands, Content report, Restart, Main menu (returns to the map screen) and Quit. The map screen's **Key Commands** button opens the same key list.
 
 ### Cameras
 
@@ -82,7 +84,7 @@ Ready-made packages are on the GitHub Releases page: a Linux AppImage and a Wind
 
 ## Build and run on Linux
 
-Needs Linux x86-64, a C and C++17 compiler, CMake, make, git, Python 3, pkg-config and a Vulkan driver. `tools/run.sh` checks all build tools in one pass and prints one install command for Debian/Ubuntu/Mint (`sudo apt install`), Arch/CachyOS (`sudo pacman -S`), Fedora/RHEL (`sudo dnf install`) or openSUSE (`sudo zypper install`). Run `./tools/run.sh --install-deps` to let the script install missing build tools with that command. The train core uses `template_debug` by default.
+Needs Linux x86-64, a C and C++17 compiler, CMake, make, git, Python 3, pkg-config and a Vulkan driver. `tools/run.sh` checks all build tools in one pass and prints one install command for Debian/Ubuntu/Mint (`sudo apt install`), Arch/CachyOS (`sudo pacman -S`), Fedora/RHEL (`sudo dnf install`) or openSUSE (`sudo zypper install`). Run `./tools/run.sh --install-deps` to let the script install missing build tools with that command. `tools/run.sh` builds the train core for `template_debug` and `template_release` when needed. `godot/trains/native/build.sh` builds the `template_debug` target by default.
 
 To build both cores and start the game, run this single command from the repository root:
 
@@ -122,16 +124,22 @@ env GODOT_CPP=$HOME/godot-cpp bash godot/trains/native/build.sh
 
 ## Data
 
-- **NWR Track Model ZIP.** Not bundled and not in the repo. Add it in Options: click Options on the map screen, then Choose Track Model zip (or press F2 or Tab in the start menu). The game reads the zip in place and writes its index to the cache folder. Without it, Britain uses OpenStreetMap rail.
-- **OpenStreetMap and Copernicus DEM GLO-30.** Missing route data is downloaded on the loading screen. The map screen downloads rail tiles and station search data. All of it is cached on disk.
-- **Cache folder.** Set `OW_CACHE` to choose it. Without `OW_CACHE`, `LINUX_TRAINSIM_OPENWORLD_DIR` is used, then `$XDG_DATA_HOME/open-world-train-sim/cache` or `~/.local/share/open-world-train-sim/cache`. Rail, OSM, DEM and NWR index files go there.
-- **OS Open Zoomstack.** The Godot C++ core does not read Zoomstack; its source report says "OS Open Zoomstack has no rail layer in this build". The OS maps data button in Options reports that its download hook is not done. Use NWR or OSM rail for this build.
+- **NWR Track Model ZIP.** The repository tracks Track Model ZIP files in `localdata/nwr/`. Release packages do not include them. Choose a zip in Options: click Options on the map screen, then Choose Track Model zip. The game reads the chosen zip in place and writes its index to the cache folder. Without it, Britain uses OpenStreetMap rail.
+- **OpenStreetMap and Copernicus DEM GLO-30.** The loading screen downloads the start-area map data and DEM tiles. The map screen downloads rail tiles and station search data. Remaining route tiles are downloaded while driving when missing. All of it is cached on disk.
+- **Cache and user folders.**
+  - World cache (`OW_CACHE`, else `LINUX_TRAINSIM_OPENWORLD_DIR`, else `$XDG_DATA_HOME/open-world-train-sim/cache` or `~/.local/share/open-world-train-sim/cache`): corridor OSM, route tiles, DEM and NWR index files.
+  - Map cache (`$XDG_CACHE_HOME/linux-trainsim/openworld/map`, usually `~/.cache/linux-trainsim/openworld/map`, with `$XDG_DATA_HOME/linux-trainsim/openworld/map` as fallback): map rail tiles and station search data.
+  - User data (`LINUX_TRAINSIM_OPENWORLD_DIR`, else `$XDG_DATA_HOME/linux-trainsim/openworld`): `stations/`, `tiles/` and `map/last_area.txt`.
+  - Settings and saves (`LINUX_TRAINSIM_CONFIG_DIR`, else `$XDG_CONFIG_HOME/linux-trainsim`): `settings.ron` and `save.ron`.
+- **OS Open Zoomstack.** The Godot C++ core does not read Zoomstack; its source report says "OS Open Zoomstack has no rail layer in this build". The Check maps data button in Options reports that its download hook is not done. Use NWR or OSM rail for this build.
 
 ## Options and quality
 
-Options is available from the map screen's Options button, or with F2 or Tab in the start menu. Rows include Graphics quality (Low, Medium, High), FSR upscaling (On, Off), RCAS sharpening, Sharpen strength, Motion blur, Particles, Vignette and film grain, Light shafts and lamp beams, Sound volume, Mouse sensitivity, Speed units, Speed limit assist, AWS signal warning, Time of day, Weather, Use OSM in Open World, Map source (All, NWR only, OSM only) and the Open World time and weather controls.
+Options opens with the **Options** button on the map screen. The dialog has two tabs: **General** and **Stations**. The Stations tab lists station plugins from the `owts-stations` index (see [STATION_PLUGINS.md](STATION_PLUGINS.md)); editable tiles are described in [TILES.md](TILES.md).
 
-Graphics quality Low uses 0.67 bilinear scaling and turns off most post effects. Medium is the default. High uses more effects. FSR upscaling uses 0.77 FSR scaling when quality is not Low; with FSR off the scaling is native 1.0. The Low preset always uses the bilinear 0.67 scaling.
+General rows: Graphics quality (Low, Medium, High), FSR upscaling (On, Off), RCAS sharpening, Sharpen strength, Motion blur, Particles (smoke, spray, rain), Vignette & film grain, Light shafts & lamp beams, Sound volume, Mouse sensitivity, Speed units, Speed limit assist, AWS signal warning, Time of day, Weather, Use OSM in Open World, Map source (All, NWR only, OSM only), FPS limit, and the Open World controls: Time (Live / Fixed / Running), Fixed hour (24 hour clock), Running start hour, Running speed, Weather (Live or preset), Wind and Visibility.
+
+Graphics quality Low turns off most post effects (glow, SSR, SSAO, volumetric fog, planar reflection, motion blur and particles) and uses short hard shadows. Medium is the default. High raises shadow distance and softness, SSR steps, SSAO, fog detail and particle counts. Low never changes the 3D render scale. The 3D render scale is native 1.0 by default; FSR upscaling uses 0.77 when FSR is on.
 
 These environment variables switch off parts of the look at startup:
 
@@ -150,8 +158,8 @@ OW_REFL_OFF=1 OW_SHADOWS_LOW=1 OW_SURF_LITE=1 OW_AIR_OFF=1 OW_CACHE=/tmp/owcache
 
 ## Known limits
 
-- **NWR only.** Rail and the route come from NWR. Terrain is Copernicus DEM only, and OpenStreetMap rail, land cover and water are off. Stations, platforms, signals and lineside still come from OpenStreetMap.
-- **OSM only.** The proof in `godot/core/nwr_proof.gd` drives OSM only on the Stirling to Dunblane route only.
+- **NWR only.** Rail and the route come from NWR. Terrain is Copernicus DEM only. OpenStreetMap rail, land cover and water are off; OpenStreetMap buildings and roads stay. Stations, platforms, signals and lineside still come from OpenStreetMap.
+- **OSM only.** Rail comes from OpenStreetMap and NWR is not used. The OSM-only mode is checked by the proof in `godot/core/nwr_proof.gd` on the Stirling to Dunblane route.
 - **Switch blades.** The NWR data has no separate switch-blade records. NWR turnout geometry comes from the three links at a node; other turnouts use a Hermite curve. Open World has no switch branch data, so G only logs the reason.
 - **Windows.** The release zip contains the `.exe`, `.pck` and Windows DLLs of both native cores. It was started under Wine with software Vulkan only; it was not run on a real Windows machine.
 - **GPU cost.** Proof rendering used software Vulkan (Mesa llvmpipe) only. No GPU rendering was tested, and the GPU cost of shadows and effects is not measured.

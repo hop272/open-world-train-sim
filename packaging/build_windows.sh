@@ -127,8 +127,8 @@ To finish the package on Windows:
      game\trains\native\bin\.
   4. Install Godot 4.5 for Windows and start run-untested.bat. Put OSM + DEM
      cache files in %OW_CACHE% (default %LOCALAPPDATA%\open-world-train-sim\cache)
-     or set OW_CACHE; the start points expect cache names tuebingen and stirling.
-  5. Check the start menu, a real drive, a crossing, a station and the HUD.
+     or set OW_CACHE; the map screen downloads missing route data on demand.
+  5. Check the map screen, a real drive, a crossing, a station and the HUD.
 
 What is verified: nothing on Windows. The same project files and GDScript run
 on Linux from the Linux package (packaging/build_linux.sh).

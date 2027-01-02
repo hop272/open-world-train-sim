@@ -1,5 +1,5 @@
 extends RefCounted
-# Start points and track sources for the start menu and the driving session.
+# Start points and track sources for the map screen and the driving session.
 #
 # Open World mode only: every line is the real world, built from the cached
 # OpenStreetMap corridor and Copernicus DEM heights by the world core (OWWorld

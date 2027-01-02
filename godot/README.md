@@ -2,8 +2,8 @@
 
 One Godot 4.5 project that loads the real world from the Network Rail Track
 Model and OpenStreetMap rails with Copernicus DEM GLO-30 heights, draws tracks,
-level crossings and stations, and drives the five trains from the map screen
-into the driving session. No OpenRails code, no Rust, no Bevy.
+level crossings, stations and Open World scenery, and drives the five trains
+from the map screen into the driving session. No OpenRails code is used.
 
 ## What is in this folder
 
@@ -20,7 +20,10 @@ into the driving session. No OpenRails code, no Rust, no Bevy.
 
 ## Build, run, package
 
-See `../packaging/HOW_TO_RUN.md` for the full steps. Short form:
+See `../packaging/HOW_TO_RUN.md` for the full steps. To build both cores and
+start the game in one command from the repository root, run `./tools/run.sh`.
+
+Short form:
 
 ```sh
 bash godot/tools/build_native.sh                      # godot/bin/libow_native.so
@@ -69,42 +72,33 @@ bash packaging/build_windows.sh                       # zip, UNTESTED
 
 ## What is ready and what is not
 
-Ready and checked with frames from this machine (software Vulkan, Mesa llvmpipe):
-map screen in the Rust Open World look (real start points only) with the Options dialog
-(quality Low/Medium/High, master volume, camera, FPS counter, mouse sensitivity, speed
-limit enforce); real line load from the menu and from the scenario points; HST 43159
-chase, side and cab at Stirling with Rust painted dial faces, HUD and minimap, the cab
-at about 60 km/h and braking, cab mouse look (right mouse button drag, `V` back to
-forward), FPS counter (F3), and the Class 66, 158, 390 and 08 cabs with painted dials;
-cab sound levels and capture on the master bus at standstill, about 60 km/h under power,
-at speed, horn and braking; settings.ron, save.ron and last_area.txt written in the
-Rust folder layout and read back, and a resume from save; cab/chase along the cutting
-plus an outside view of the 1:2.5 cutting slope (the ground shell never shows through
-it and no rock colour on a 1:2.5 slope); station "Stirling" with 9 platforms (refs 2, 3,
-6, 7, 8, 9, 10 and the two unnamed bay platforms) at real height and length, safety
-lines, 2 footbridges (deck, parapets, solid stairs with sloped handrails) and 1 name
-board; level crossing "Ladysneuk Road" with the deck 0.03 m below the rail head (0.0300 m
-flush error, real rails stand proud through the deck), road joined on both sides and
-4.22 % ramps; Stirling yard (frames 21-24): 14 loose ends, 8 joins, 6 mapped buffer stops
-(5 bay platform ends and 1 siding dead end); Tuebingen yard turnouts that join with 7
-mapped buffer stops and no stop on a join; 28-frame proof run with 0 script errors;
-Linux package from `packaging/build_linux.sh` whose launcher produced the same proof
-frames.
+Ready and checked with proof runs on this machine (software Vulkan, Mesa llvmpipe):
+the map screen as the start screen with map click, station search, route preview,
+train choice, Options (General and Stations tabs) and Key Commands; real line load
+from the map screen; route tile streaming while driving (2.5 km route tiles from the
+start-area data); the five trains with cabs, HUD and minimap; stations, platforms,
+level crossings, footbridges, subways, signals, buildings, roads, bridges and tunnels
+from OSM; station plugins and editable tiles; weather and time; settings.ron,
+save.ron and last_area.txt; the Linux package from `packaging/build_linux.sh`.
 
-Not ready / not verified: Windows package (untested, no DLLs in the zip); the sound was
-checked with the Dummy audio driver and bus capture (no real sound card was heard); the
-cab panel is plain painted metal without the Rust painted panel texture; engine loops are
-2D players (horn and clack are 3D at the locomotive); the cab view stays in the leading cab
-when the train is reversed and readouts are on the HUD only; no GPU
-rendering was tested (software Vulkan only); bridges over the line, tunnel portals,
-signals and buildings are not drawn; the world streams in 500 m tiles around the train
-from the start point's cached OSM and DEM data (no new network fetch while driving);
-each tile is still built from one global route, track and height grid, so tiles ahead
-are queued when the train is about 1650 m away and tiles more than about 950 m behind
-are unloaded; footbridge stairs are straight solid flights with sloped handrails
-(no lifts, roofs or ramps); the turnout curve is a Hermite fit; the cutting slope is
-plain grass with patches of the ground texture (steep natural banks still get the pale
-rock material, which reads as a sand patch on a few hillsides); platform 2 at Stirling
-is 8 m wide as mapped in OSM; both stray OSM platform rings 2.8 km from Stirling are
-skipped; occasional Godot hang at software-Vulkan
-frame start was seen during proof runs (a retry finished) and was not diagnosed.
+Not ready / not verified:
+
+- Windows package: the release zip was started under Wine with software Vulkan only;
+it was not run on a real Windows machine. The older draft zip has no DLLs.
+- No GPU rendering was tested (software Vulkan only); the GPU cost of shadows and
+effects is not measured.
+- Sound was checked with the Dummy audio driver and bus capture; no real sound card
+was heard.
+- The cab panel is plain painted metal without the Rust painted panel texture; engine
+loops are 2D players (horn and clack are 3D at the locomotive); the cab view stays in
+the leading cab when the train is reversed and readouts are on the HUD only.
+- The world streams in 500 m tiles around the train. The start area's OSM and DEM data
+is downloaded before driving; remaining route tiles are fetched from Overpass while
+driving when missing and cached. A missing or offline route tile does not break the
+generated world.
+- Footbridge stairs are straight solid flights with sloped handrails (no lifts, roofs
+or ramps); the turnout curve is a Hermite fit; the cutting slope is plain grass with
+patches of the ground texture (steep natural banks still get the pale rock material);
+platform 2 at Stirling is 8 m wide as mapped in OSM; both stray OSM platform rings
+2.8 km from Stirling are skipped; an occasional Godot hang at software-Vulkan frame
+start was seen during older proof runs (a retry finished) and was not diagnosed.

@@ -63,16 +63,15 @@ PAUSE MENU
   F1 / F10 / Backspace .. Key Commands / report / restart
   F11 / F12 ............. Minimap off / small / large; hide / show HUD
 
-MAIN MENU
-  Left / Right .......... Route
-  Up / Down ............. Locomotive / consist
-  M / V ................. Activity / direction
-  [ / ] ................. Start point
-  Enter ................. Start
-  F9 .................... Resume / Replay...
-  F2 or Tab ............. Options (B: browse content folder)
-  F1 .................... Key Commands
-  Esc ................... Quit
+MAP SCREEN
+  Click map / search .... Set start and end points
+  Drag / wheel .......... Pan / zoom the map
+  Train buttons ......... Choose a train
+  START DRIVING ......... Start the drive
+  Options button ........ Options (General and Stations tabs)
+  Key Commands button ... This key list
+  Quit button ........... Quit
+  Esc ................... Close Options (F2 on General; Tab not bound)
 
 NOTES (this build; * = harmless hook)
   G: no switch branch data on Open World routes;
