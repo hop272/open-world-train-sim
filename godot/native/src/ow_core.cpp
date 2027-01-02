@@ -7405,12 +7405,24 @@ void World::set_tile_override(int k, int mask) {
     if (!impl_ || k < 0 || k >= impl_->tile_n) return;
     if (tile_override_masks.size() < (size_t)impl_->tile_n)
         tile_override_masks.assign((size_t)impl_->tile_n, 0);
+    const int prev = tile_override_masks[(size_t)k];
     tile_override_masks[(size_t)k] = mask;
+    if (prev != mask) {
+        // The mask changes which generated layers tile k holds: queue a rebuild
+        // so geometry that is already built is replaced, not kept under the tile.
+        std::lock_guard<std::mutex> jl(data_job_mu_);
+        dirty_tiles_.push_back(k);
+    }
 }
 
 void World::clear_tile_overrides() {
     std::unique_lock<std::shared_mutex> dk(data_mu_);
     if (!impl_ || tile_override_masks.empty()) return;
+    {
+        std::lock_guard<std::mutex> jl(data_job_mu_);
+        for (int k = 0; k < (int)tile_override_masks.size() && k < impl_->tile_n; ++k)
+            if (tile_override_masks[(size_t)k] != 0) dirty_tiles_.push_back(k);
+    }
     tile_override_masks.assign((size_t)impl_->tile_n, 0);
 }
 
@@ -7418,6 +7430,11 @@ int World::tile_override_mask(int k) const {
     std::shared_lock<std::shared_mutex> dk(data_mu_);
     if (k < 0 || (size_t)k >= tile_override_masks.size()) return 0;
     return tile_override_masks[(size_t)k];
+}
+
+std::vector<owx::StationInfo> World::stations_snapshot() const {
+    std::shared_lock<std::shared_mutex> dk(data_mu_);
+    return station_list;
 }
 
 double World::route_s_near(double x, double z, double max_dist) const {

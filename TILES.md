@@ -5,9 +5,9 @@ An editable tile is one 500 m chunk along a route, the same streaming tile unit 
 ## What the game does
 
 - When a route loads, the tile store reads `https://raw.githubusercontent.com/hop272/owts-stations/main/tiles/index.json` (override with `OW_TILE_INDEX_URL`).
-- It keeps only the catalog tiles whose `world_position` is within 600 m of the loaded route, maps each to its 500 m stream tile index, and downloads only the tile zip for the current route.
+- It keeps only the catalog tiles that belong to the loaded route: a tile that names a station is kept for a route that visits that station (station names come from the whole planned route, not from the route start), and a tile without stations is kept when its `world_position` is within 600 m of the route. Each tile is mapped to the 500 m stream tile index of its anchor, and only the tile zip for the current route is downloaded.
 - Zips are SHA-256 checked, unpacked under `<user data>/tiles/installed/<id>/`, and cached zips stay under `<user data>/tiles/cache/downloads/`. The index reply is cached under `<user data>/tiles/cache/indexes/` for offline repeat routes. Repeat routes reuse installed tiles without a download. `<user data>` is `$LINUX_TRAINSIM_OPENWORLD_DIR` when set, otherwise `$XDG_DATA_HOME/linux-trainsim/openworld` (`~/.local/share/linux-trainsim/openworld`).
-- Each tile is placed at its `world_position` (x east, y up, z south, game metres). A `station` entry keeps the existing station plugin placement rule from its own `station.json` (station name and platform from map data; no typed coordinates).
+- Each tile is placed at its anchor. A tile with a `station` entry is anchored where map data places that station: the station plugin placement rule from its own `station.json` (station name and platform from map data; no typed coordinates), so the tile stays in the 500 m chunk where that station is and never lands on the route start chunk when that is another station. On the route the tile was authored for this equals `world_position`; on another route the station placement can differ a little, because the platform stretch it uses depends on the route. The station map data may arrive with the route's start area or with a route map tile while driving; until it arrives the tile is not drawn and sets no override. Other tiles are placed at `world_position` (x east, y up, z south, game metres).
 - For every layer entry present in the tile, the world core skips the generated layer for that 500 m tile and draws the tile entry instead. Layers without an entry keep generated map content from map data. A missing, invalid or offline tile never breaks the generated world; the normal generated content is drawn.
 - `OW_TILES_OFF=1` switches editable tiles off for tests. `OW_TILE_CACHE_MB` bounds cached downloads (default 256 MB).
 
@@ -39,9 +39,9 @@ Limits: zip at most 128 MiB, unpacked at most 384 MiB, at most 512 files, safe r
 | `track_detail` | `file` (`.glb`) | Rails, sleepers, ballast, steelwork, buffer stops, platforms, safety lines, footbridges and subways. Station name boards stay. |
 | `ground` | `file` (`.glb`) | Ground surface and ground shell. |
 
-Non-station entry GLBs are placed with their origin at `world_position`; a station entry uses the map platform placement. If the player has an enabled station plugin covering the same station, the installed station plugin is used instead of the tile's station model.
+For a tile with a `station` entry, the non-station entry GLBs and the station entry share the map platform placement position as anchor (on the route the tile was authored for it equals `world_position`); a tile without a station entry places its GLBs with their origin at `world_position`. If the player has an enabled station plugin covering the same station, the installed station plugin is used instead of the tile's station model.
 
-The world core exposes `set_tile_override(k, mask)` / `tile_override_mask(k)` / `route_s_near(x, z, max_dist)`; masks are 1 ground, 2 buildings, 4 roads, 8 track detail. `godot/tiles/tile_store.gd`, `tile_plugin.gd` and `tile_world.gd` implement the download, validation and drawing.
+The world core exposes `set_tile_override(k, mask)` / `tile_override_mask(k)` / `route_s_near(x, z, max_dist)` / `stations_snapshot()`; masks are 1 ground, 2 buildings, 4 roads, 8 track detail. A changed override mask queues stream tile k for a rebuild, so a tile that anchors after its chunk was built replaces the generated layers there. `godot/tiles/tile_store.gd`, `tile_plugin.gd` and `tile_world.gd` implement the download, validation and drawing.
 
 ## Index file
 

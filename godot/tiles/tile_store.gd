@@ -8,9 +8,10 @@ extends RefCounted
 ##
 ## The tile index comes from ONE fixed URL (DEFAULT_INDEX_URL, override with
 ## OW_TILE_INDEX_URL). Tiles are fetched on demand: when a route loads, only the
-## tiles whose world position lies near that route are downloaded and applied.
-## Installed tiles are reused on repeat routes. OW_TILES_OFF=1 switches tiles off
-## for tests that isolate other systems.
+## tiles that belong to that route (its stations, or their world position near
+## the route) are downloaded and applied. Installed tiles are reused on repeat
+## routes. OW_TILES_OFF=1 switches tiles off for tests that isolate other
+## systems.
 
 const TilePlugin = preload("res://tiles/tile_plugin.gd")
 
@@ -54,6 +55,7 @@ var _results: Array = []
 var _mutex := Mutex.new()
 var _worker: Thread = null
 var _stop := false
+var _anchor_t := -1000.0
 
 
 static func is_off() -> bool:
@@ -410,16 +412,16 @@ func _run_job(job: Dictionary) -> Dictionary:
 
 
 func poll() -> void:
-	if _worker == null and _results.is_empty():
-		return
-	var res: Array = []
-	_mutex.lock()
-	if not _results.is_empty():
-		res = _results.duplicate()
-		_results.clear()
-	_mutex.unlock()
-	for r in res:
-		_apply_result(r)
+	if _worker != null or not _results.is_empty():
+		var res: Array = []
+		_mutex.lock()
+		if not _results.is_empty():
+			res = _results.duplicate()
+			_results.clear()
+		_mutex.unlock()
+		for r in res:
+			_apply_result(r)
+	_resolve_pending()
 
 
 func _apply_result(r: Dictionary) -> void:
@@ -575,6 +577,7 @@ func start_route(world, station_names: Array) -> void:
 		if norm != "" and not _route_names.has(norm):
 			_route_names.append(norm)
 	_attempted.clear()
+	_anchor_t = -1000.0
 	if is_off() or world == null or not world.has_method("route_s_near"):
 		active = []
 		_active_sig = ""
@@ -587,19 +590,90 @@ func start_route(world, station_names: Array) -> void:
 func stop_route() -> void:
 	_route_world = null
 	_route_names = []
+	_anchor_t = -1000.0
 	if not active.is_empty() or _active_sig != "":
 		active = []
 		_active_sig = ""
 		change_counter += 1
 
 
-func _tile_needed(e: Dictionary) -> Dictionary:
+# Station names a tile names: its manifest stations plus the stations of its
+# station entries, normalised.
+static func _tile_station_names(tile: Dictionary) -> Array:
+	var out: Array = []
+	for s in tile.get("stations", []):
+		var norm := TilePlugin.normalize_station_name(str(s))
+		if norm != "" and not out.has(norm):
+			out.append(norm)
+	for ent in tile.get("entries", []):
+		if not (ent is Dictionary) or str(ent.get("kind", "")) != "station":
+			continue
+		var plugin: Dictionary = ent.get("plugin", {})
+		for s in plugin.get("stations", []):
+			var norm2 := TilePlugin.normalize_station_name(str(s))
+			if norm2 != "" and not out.has(norm2):
+				out.append(norm2)
+	return out
+
+
+func _stations_now() -> Array:
+	if _route_world == null or not is_instance_valid(_route_world):
+		return []
+	if _route_world.has_method("stations_snapshot"):
+		return _route_world.stations_snapshot()
+	return _route_world.lineside_info().get("stations", [])
+
+
+# Geographic anchor of a tile in the current world frame. A tile with a
+# station entry belongs where the map data places that station: the station
+# plugin placement rule (platform and offsets from the map platform data)
+# instead of the route start frame. On the route the tile was authored for
+# this equals world_position; another route can place the station a little
+# differently (the platform stretch depends on the route). Returns {"ok":
+# true, "anchor": Vector3, "station": String}, {"pending": true} while the
+# station map data is not loaded yet, or {} when no station entry can anchor
+# the tile.
+static func _station_anchor(tile: Dictionary, stations_info: Array) -> Dictionary:
+	var saw_station := false
+	for ent in tile.get("entries", []):
+		if not (ent is Dictionary) or str(ent.get("kind", "")) != "station":
+			continue
+		var plugin: Dictionary = ent.get("plugin", {})
+		if plugin.is_empty() or not bool(plugin.get("game_compatible", false)):
+			continue
+		for sn in plugin.get("stations", []):
+			var want := TilePlugin.normalize_station_name(str(sn))
+			if want == "":
+				continue
+			saw_station = true
+			for st in stations_info:
+				if not (st is Dictionary):
+					continue
+				if TilePlugin.normalize_station_name(str(st.get("name", ""))) != want:
+					continue
+				var tr: Dictionary = TilePlugin.StationPlugin.placement_transform(plugin, st)
+				if bool(tr.get("ok", false)):
+					var xf: Transform3D = tr["transform"]
+					return {"ok": true, "anchor": xf.origin, "station": want}
+				break
+	if saw_station:
+		return {"pending": true}
+	return {}
+
+
+static func _world_pos_of(e: Dictionary) -> Variant:
 	var pos: Variant = e.get("world_position", null)
 	if not (pos is Dictionary):
+		return null
+	return Vector3(float(pos.get("x", 0.0)), float(pos.get("y", 0.0)), float(pos.get("z", 0.0)))
+
+
+func _tile_needed(e: Dictionary) -> Dictionary:
+	var w: Variant = _world_pos_of(e)
+	if w == null:
 		return {}
-	var x := float(pos.get("x", 0.0))
-	var z := float(pos.get("z", 0.0))
-	var s := float(_route_world.route_s_near(x, z, ROUTE_MATCH_M))
+	var wp: Vector3 = w
+	var s := float(_route_world.route_s_near(wp.x, wp.z, ROUTE_MATCH_M))
 	if s < 0.0:
 		return {}
 	var k := int(_route_world.tile_of_s(s))
@@ -608,25 +682,80 @@ func _tile_needed(e: Dictionary) -> Dictionary:
 	return {"k": k, "s": s}
 
 
+# True when the tile belongs to this route. A tile that names stations belongs
+# to a route that visits one of those stations (the names come from the whole
+# planned route, not from the route start point). Other tiles use their world
+# position near the route.
+func _tile_on_route(e: Dictionary, tile: Dictionary) -> bool:
+	var names: Array = []
+	if tile.is_empty():
+		for s in e.get("stations", []):
+			var norm := TilePlugin.normalize_station_name(str(s))
+			if norm != "" and not names.has(norm):
+				names.append(norm)
+	else:
+		names = _tile_station_names(tile)
+	if not names.is_empty() and not _route_names.is_empty():
+		for n in names:
+			if _route_names.has(n):
+				return true
+		return false
+	return not _tile_needed(e).is_empty()
+
+
 func _apply_route() -> void:
 	if is_off() or _route_world == null or not is_instance_valid(_route_world):
 		return
 	var want: Array = []
+	var stations_info: Array = []
+	var stations_loaded := false
 	for e in catalog:
 		if not bool(e.get("compatible", false)):
-			continue
-		var near := _tile_needed(e)
-		if near.is_empty():
 			continue
 		var id := str(e["id"])
 		var ver := str(e["version"])
 		var inst: Dictionary = installed.get(id, {})
-		if not inst.is_empty():
-			if bool(inst.get("game_compatible", false)):
-				want.append({"id": id, "version": str(inst["version"]), "index_k": int(near["k"]), "tile": inst, "entry": e})
-			if str(inst["version"]) != ver:
+		if inst.is_empty() or not bool(inst.get("game_compatible", false)):
+			if _tile_on_route(e, {}):
 				_start_download(e)
-		else:
+			continue
+		if not _tile_on_route(e, inst):
+			continue
+		var anchor: Variant = null
+		var pending := false
+		var station := ""
+		if not _tile_station_names(inst).is_empty():
+			if not stations_loaded:
+				stations_info = _stations_now()
+				stations_loaded = true
+			var anc := _station_anchor(inst, stations_info)
+			if bool(anc.get("ok", false)):
+				anchor = anc["anchor"]
+				station = str(anc.get("station", ""))
+			elif bool(anc.get("pending", false)):
+				pending = true
+		if not pending and anchor == null:
+			var wp: Variant = _world_pos_of(e)
+			if wp == null:
+				continue
+			anchor = wp
+		var k := -1
+		if not pending:
+			var av: Vector3 = anchor
+			var s := float(_route_world.route_s_near(av.x, av.z, ROUTE_MATCH_M))
+			if s < 0.0:
+				continue
+			k = int(_route_world.tile_of_s(s))
+			if k < 0 or k >= int(_route_world.tile_count()):
+				continue
+		var a := {
+			"id": id, "version": str(inst["version"]), "index_k": k, "tile": inst, "entry": e,
+			"anchor_pending": pending, "anchor_station": station,
+		}
+		if not pending:
+			a["anchor"] = anchor
+		want.append(a)
+		if str(inst["version"]) != ver:
 			_start_download(e)
 	want.sort_custom(func(a, b): return str(a["id"]) < str(b["id"]))
 	var parts: Array = []
@@ -644,7 +773,37 @@ func _apply_route() -> void:
 				var kinds: Array = []
 				for ent in a["tile"].get("entries", []):
 					kinds.append(str(ent["kind"]))
-				print("[tiles] active tile '%s' %s at stream tile %d (entries: %s)" % [str(a["id"]), str(a["version"]), int(a["index_k"]), ", ".join(kinds)])
+				if bool(a.get("anchor_pending", false)):
+					print("[tiles] tile '%s' %s is on this route; waiting for its station map data (entries: %s)" % [str(a["id"]), str(a["version"]), ", ".join(kinds)])
+				else:
+					var ap: Vector3 = a["anchor"]
+					print("[tiles] active tile '%s' %s at stream tile %d anchor=(%.2f, %.2f, %.2f) station=%s (entries: %s)" % [str(a["id"]), str(a["version"]), int(a["index_k"]), ap.x, ap.y, ap.z, str(a.get("anchor_station", "")), ", ".join(kinds)])
+
+
+# Called from poll(): a route map tile that arrives while driving can bring the
+# station map data that anchors a pending tile. Re-run the route matching then,
+# so the tile takes its own chunk and mask instead of the route start.
+func _resolve_pending() -> void:
+	if _route_world == null or not is_instance_valid(_route_world):
+		return
+	var any_pending := false
+	for a in active:
+		if bool(a.get("anchor_pending", false)):
+			any_pending = true
+			break
+	if not any_pending:
+		return
+	var now := Time.get_ticks_msec() / 1000.0
+	if now - _anchor_t < 0.25:
+		return
+	_anchor_t = now
+	var stations_info: Array = _stations_now()
+	for a in active:
+		if not bool(a.get("anchor_pending", false)):
+			continue
+		if bool(_station_anchor(a["tile"], stations_info).get("ok", false)):
+			_apply_route()
+			return
 
 
 func station_replace_names() -> Array:
