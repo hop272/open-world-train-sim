@@ -1336,6 +1336,7 @@ func _make_drive_point() -> Dictionary:
 			"ahead": float(_plan.get("route_length_m", _plan["length_m"])),
 			"route_trip_end_lat": float(_plan.get("end_lat", _plan.get("lat", 0.0))),
 			"route_trip_end_lon": float(_plan.get("end_lon", _plan.get("lon", 0.0))),
+			"route_stations": _plan.get("stations", []),
 			"route_lat": lats,
 			"route_lon": lons,
 			"stream_behind": 1150.0,

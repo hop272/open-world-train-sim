@@ -1,8 +1,12 @@
 extends Node
 ## Draws the edited tiles active for the loaded world and tells the world core
-## which generated layers to skip. Tile content sits at the tile's
-## world_position; a station entry uses the existing station plugin format and
-## placement rule (by station name and platform, no typed coordinates).
+## which generated layers to skip. A tile with a station entry sits where the
+## map data places that station (the anchor found for the route) and keeps the
+## station plugin's platform placement rule (by station name and platform, no
+## typed coordinates), so it lands in the chunk near that station and not at
+## the route start, whatever the route start and direction. Other tiles sit at
+## their world_position. A station entry uses the existing station plugin
+## format and placement rule.
 ##
 ## Layer bit masks in the world core:
 ##   1 ground:        generated ground and ground shell
@@ -124,10 +128,16 @@ static func _count_triangles(node: Node) -> int:
 
 
 func _find_station(name: String) -> Dictionary:
+	if world.has_method("stations_snapshot"):
+		var want := StationPlugin.normalize_station_name(name)
+		for st in world.stations_snapshot():
+			if st is Dictionary and StationPlugin.normalize_station_name(str(st.get("name", ""))) == want:
+				return st
+		return {}
 	var info: Dictionary = world.lineside_info()
-	var want := StationPlugin.normalize_station_name(name)
+	var want2 := StationPlugin.normalize_station_name(name)
 	for st in info.get("stations", []):
-		if st is Dictionary and StationPlugin.normalize_station_name(str(st.get("name", ""))) == want:
+		if st is Dictionary and StationPlugin.normalize_station_name(str(st.get("name", ""))) == want2:
 			return st
 	return {}
 
@@ -143,11 +153,18 @@ func _player_plugin_covers(norm: String) -> bool:
 
 
 func _spawn_tile(a: Dictionary) -> void:
+	# A pending tile has no anchor yet: draw nothing and set no mask until its
+	# station map data loads and the tile anchor is known.
+	if bool(a.get("anchor_pending", false)) or int(a.get("index_k", -1)) < 0:
+		return
 	var tile: Dictionary = a["tile"]
 	var id := str(tile.get("id", a.get("id", "")))
 	var tkey := _tile_key(a)
 	var wp: Dictionary = tile.get("world_position", {})
 	var pos := Vector3(float(wp.get("x", 0.0)), float(wp.get("y", 0.0)), float(wp.get("z", 0.0)))
+	var anchor: Variant = a.get("anchor", null)
+	if anchor is Vector3:
+		pos = anchor
 	var root := Node3D.new()
 	root.name = ("TileContent_%s" % id).validate_node_name()
 	root.position = pos
@@ -173,6 +190,8 @@ func _spawn_tile(a: Dictionary) -> void:
 			eroot.add_child(model)
 			var tris := _count_triangles(model)
 			eroot.set_meta("tile_id", id)
+			eroot.set_meta("tile_version", str(tile.get("version", "")))
+			eroot.set_meta("tile_index", int(a.get("index_k", -1)))
 			eroot.set_meta("tile_kind", kind)
 			eroot.set_meta("model_triangles", tris)
 			eroot.add_to_group("tile_content")

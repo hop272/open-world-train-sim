@@ -831,6 +831,45 @@ public:
         return d;
     }
 
+    static Dictionary station_info_dict(const owx::StationInfo &s) {
+        Dictionary o;
+        o["name"] = String::utf8(s.name.c_str());
+        o["x"] = s.x; o["y"] = s.y; o["z"] = s.z;
+        o["platforms"] = s.platforms;
+        Array pls;
+        for (const owx::StationInfo::Plat &pl : s.platform_list) {
+            Dictionary pd;
+            pd["osm_id"] = (int64_t)pl.osm_id;
+            pd["s0"] = pl.s0; pd["s1"] = pl.s1;
+            pd["side"] = pl.side; pd["carrier"] = pl.carrier;
+            pd["width"] = pl.width;
+            pd["edge"] = pl.edge; pd["length"] = pl.length;
+            pd["ax"] = pl.ax; pd["ay"] = pl.ay; pd["az"] = pl.az;
+            pd["tx"] = pl.tx; pd["tz"] = pl.tz;
+            pd["lx"] = pl.lx; pd["lz"] = pl.lz;
+            pls.append(pd);
+        }
+        o["platform_list"] = pls;
+        Array fb;
+        for (const owx::StationInfo::P3 &p : s.footbridges) {
+            Dictionary f;
+            f["x"] = p.x;
+            f["y"] = p.y;
+            f["z"] = p.z;
+            fb.append(f);
+        }
+        o["footbridges"] = fb;
+        return o;
+    }
+
+    // Thread-safe station list: copies the stations loaded so far under the
+    // world data lock, so polling while route map data tiles apply is safe.
+    Array stations_snapshot() const {
+        Array st;
+        for (const owx::StationInfo &s : world_.stations_snapshot()) st.append(station_info_dict(s));
+        return st;
+    }
+
     Dictionary lineside_info() const {
         Dictionary d;
         Array cr;
@@ -846,34 +885,7 @@ public:
         }
         d["crossings"] = cr;
         Array st;
-        for (const owx::StationInfo &s : world_.station_list) {
-            Dictionary o;
-            o["name"] = String::utf8(s.name.c_str());
-            o["x"] = s.x; o["y"] = s.y; o["z"] = s.z;
-            o["platforms"] = s.platforms;
-            Array pls;
-            for (const owx::StationInfo::Plat &pl : s.platform_list) {
-                Dictionary pd;
-                pd["osm_id"] = (int64_t)pl.osm_id;
-                pd["s0"] = pl.s0; pd["s1"] = pl.s1;
-                pd["side"] = pl.side; pd["carrier"] = pl.carrier;
-                pd["width"] = pl.width;
-                pd["edge"] = pl.edge; pd["length"] = pl.length;
-                pd["ax"] = pl.ax; pd["ay"] = pl.ay; pd["az"] = pl.az;
-                pd["tx"] = pl.tx; pd["tz"] = pl.tz;
-                pd["lx"] = pl.lx; pd["lz"] = pl.lz;
-                pls.append(pd);
-            }
-            o["platform_list"] = pls;
-            Array fb;
-            for (const owx::StationInfo::P3 &p : s.footbridges) {
-                Dictionary f;
-                f["x"] = p.x; f["y"] = p.y; f["z"] = p.z;
-                fb.append(f);
-            }
-            o["footbridges"] = fb;
-            st.append(o);
-        }
+        for (const owx::StationInfo &s : world_.station_list) st.append(station_info_dict(s));
         d["stations"] = st;
         Array bd;
         for (const owx::Board &b : world_.boards) {
@@ -1384,6 +1396,7 @@ protected:
         ClassDB::bind_method(D_METHOD("is_built"), &OWWorld::is_built);
         ClassDB::bind_method(D_METHOD("lineside_note"), &OWWorld::lineside_note);
         ClassDB::bind_method(D_METHOD("lineside_info"), &OWWorld::lineside_info);
+        ClassDB::bind_method(D_METHOD("stations_snapshot"), &OWWorld::stations_snapshot);
         ClassDB::bind_method(D_METHOD("start_platform"), &OWWorld::start_platform);
         ClassDB::bind_method(D_METHOD("scenery_info"), &OWWorld::scenery_info);
         ClassDB::bind_method(D_METHOD("stats"), &OWWorld::stats);

@@ -262,6 +262,9 @@ public:
     int tile_override_mask(int k) const;
     // Route s of the nearest route point within max_dist, or -1 when farther.
     double route_s_near(double x, double z, double max_dist) const;
+    // Stations loaded so far (start area plus applied route data tiles), as a
+    // copy under the data lock; safe to call while route data tiles apply.
+    std::vector<owx::StationInfo> stations_snapshot() const;
     void build_tile_geom(int k, TileGeom &out) const;
 
     // Lazy route data tiles: queue one OSM tile (Overpass JSON file on disk).

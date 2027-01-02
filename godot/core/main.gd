@@ -1169,11 +1169,20 @@ func _tile_route_started(w: Node3D) -> void:
 		return
 	tile_world.setup(w, tile_store, station_store)
 	var names: Array = []
+	# Stations of the whole planned route (from the map plan) decide which
+	# station tiles belong to the route, independent of the route start point.
+	if _active_point is Dictionary:
+		var opts = (_active_point as Dictionary).get("opts", {})
+		if opts is Dictionary:
+			for nm in (opts as Dictionary).get("route_stations", []):
+				var sn := str(nm).strip_edges()
+				if sn != "" and not names.has(sn):
+					names.append(sn)
 	for st in w.lineside_info().get("stations", []):
 		if st is Dictionary:
-			var nm := str(st.get("name", ""))
-			if nm != "" and not names.has(nm):
-				names.append(nm)
+			var nm2 := str(st.get("name", ""))
+			if nm2 != "" and not names.has(nm2):
+				names.append(nm2)
 	tile_store.start_route(w, names)
 
 
