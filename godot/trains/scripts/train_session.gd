@@ -139,12 +139,11 @@ func setup(core_obj, index: int, track_path, store_obj = null) -> void:
 	add_child(rig)
 	rig.setup(core, index)
 
-	# Cab look limits from the cab description (degrees).
+	# Cab look limits from the cab description (degrees). Every cab starts at
+	# its own start_direction, the same rule as the HST, so the view follows
+	# the track tangent at the eye for all trains.
 	look_base_yaw = deg_to_rad(float(rig.cab_info.get("start_yaw", 0.0)))
-	var start_pitch: float = float(rig.cab_info.get("start_pitch", 0.0))
-	if str(rig.cab_info.get("id", "")) != "hst":
-		start_pitch += 7.0
-	look_base_pitch = deg_to_rad(start_pitch)
+	look_base_pitch = deg_to_rad(float(rig.cab_info.get("start_pitch", 0.0)))
 	look_yaw_limit = deg_to_rad(maxf(5.0, float(rig.cab_info.get("limit_yaw", 70.0))))
 	look_pitch_limit = deg_to_rad(maxf(5.0, float(rig.cab_info.get("limit_pitch", 35.0))))
 
