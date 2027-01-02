@@ -12,6 +12,7 @@ extends RefCounted
 # The menu, HUD, cab and controls are not touched by this file.
 
 const SURFACE_SHADER := "res://core/shaders/surface.gdshader"
+const SOLID_SURFACE_SHADER := "res://core/shaders/surface_solid.gdshader"
 const GROUND_SHADER := "res://core/shaders/ground.gdshader"
 const BALLAST_SHADER := "res://core/shaders/ballast.gdshader"
 const RAIL_SHADER := "res://core/shaders/rail.gdshader"
@@ -396,7 +397,7 @@ static func _gen_maps(key: String, sp: Dictionary) -> Dictionary:
 # ------------------------------------------------------------ material build --
 static func _surf(mp: Dictionary, opts: Dictionary = {}) -> ShaderMaterial:
 	var sm := ShaderMaterial.new()
-	sm.shader = load(SURFACE_SHADER)
+	sm.shader = load(SOLID_SURFACE_SHADER if bool(opts.get("solid", false)) else SURFACE_SHADER)
 	sm.set_shader_parameter("surface_detail", detail_on())
 	_mats_registry.append(sm)
 	sm.set_shader_parameter("albedo_tex", mp["alb"])
@@ -424,7 +425,7 @@ static func _surf(mp: Dictionary, opts: Dictionary = {}) -> ShaderMaterial:
 		sm.set_shader_parameter("wall_c_nrm", wc["nrm"])
 		sm.set_shader_parameter("wall_c_rgh", wc["rgh"])
 	for k in opts.keys():
-		if k == "roof" or k == "wall_sets":
+		if k == "roof" or k == "wall_sets" or k == "solid":
 			continue
 		sm.set_shader_parameter(k, opts[k])
 	return sm
@@ -505,7 +506,7 @@ static func dress_world(w) -> Dictionary:
 		"board": ["concrete", {"tex_scale": 1.4, "use_vertex_color": true, "rough_scale": 0.7, "normal_strength": 0.4, "ao_strength": 0.4}],
 		"bridge": ["concrete", {"tex_scale": 0.45, "use_vertex_color": true, "normal_strength": 0.9}],
 		"subway": ["concrete", {"tex_scale": 0.45, "use_vertex_color": true, "normal_strength": 0.9}],
-		"sc_building": ["wall", {"roof": true, "wall_sets": true, "tex_scale": 0.8333, "tex_scale_b": 0.5556, "tex_scale_c": 0.5263,
+		"sc_building": ["wall", {"roof": true, "wall_sets": true, "solid": true, "tex_scale": 0.8333, "tex_scale_b": 0.5556, "tex_scale_c": 0.5263,
 			"roof_scale": 0.4167, "roof_scale_b": 0.3333, "use_vertex_color": true, "normal_strength": 0.9, "rough_scale": 1.0,
 			"ao_strength": 0.8, "puddle_amount": 0.0}],
 		"sc_signal": ["steel", {"tex_scale": 1.0, "use_vertex_color": true, "metallic": 0.55, "rough_scale": 0.9, "rough_min": 0.25, "normal_strength": 0.5, "ao_strength": 0.5, "specular": 0.5, "emissive_lights": 2.4}],
