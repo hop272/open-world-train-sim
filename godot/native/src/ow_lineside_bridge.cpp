@@ -452,6 +452,7 @@ void fill_scenery_output(const ow::SceneryScene &ss, Output &out) {
     const ow::SceneryCounts &k = ss.counts;
     out.road_surface_verts = k.road_surface_verts;
     out.road_off_ground = k.road_off_ground;
+    out.road_off_02 = k.road_off_02;
     out.road_ground_tol = k.road_ground_tol;
     out.road_worst_height_err = k.road_worst_height_err;
     out.road_worst_gap = k.road_worst_gap;

@@ -778,6 +778,7 @@ public:
         d["scenery_road_tris"] = world_.s_mesh_tris[6];
         d["road_surface_verts"] = world_.road_surface_verts;
         d["road_off_ground"] = world_.road_off_ground;
+        d["road_off_02"] = world_.road_off_02;
         d["road_ground_tol"] = world_.road_ground_tol;
         d["road_worst_height_err"] = world_.road_worst_height_err;
         d["road_worst_gap"] = world_.road_worst_gap;

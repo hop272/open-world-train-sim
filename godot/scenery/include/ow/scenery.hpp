@@ -190,7 +190,7 @@ struct SceneryCounts {
   // |vertex height - ground| > road_ground_tol (metres). Grade change is the
   // change of lengthwise grade between two adjacent segments (m/m); step is
   // the height jump at a sample shared by two adjacent segments (metres).
-  int road_surface_verts = 0, road_off_ground = 0;
+  int road_surface_verts = 0, road_off_ground = 0, road_off_02 = 0;
   double road_ground_tol = 0.35;
   double road_worst_height_err = 0.0, road_worst_gap = 0.0;
   double road_worst_height_x = 0.0, road_worst_height_z = 0.0, road_worst_height_s = 0.0;

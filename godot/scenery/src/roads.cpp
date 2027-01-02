@@ -344,7 +344,7 @@ void build_roads(Ctx& c) {
     const int prio = std::max(0, road_priority(hw_class));
     // Height lift above the ground: major roads sit on top at junctions, a
     // deterministic per-way jitter keeps two overlapping ribbons apart.
-    const double lift = 0.07 + 0.018 * (8 - prio) +
+    const double lift = 0.07 + 0.012 * (8 - prio) +
                         0.005 * (double)(mix32((std::uint32_t)(lf.id & 0xffffffffu)) % 3u);
     const double w_out = hw + (look.kerbed ? 0.16 + (look.has_pavement ? pav_w : 0.0) : 0.32);
     const Col rc = mul(look.surface, 0.97 + 0.06 * hash01(lf.id, 7, 31));
@@ -440,6 +440,11 @@ void build_roads(Ctx& c) {
     bool prev_seg = false;
     V2 prev_b_p{0, 0};
     double prev_slope = 0.0, prev_end_y = 0.0;
+    // A ribbon follows real ground of any continuous grade, but a terrain
+    // seam (folded cell or hole) makes a short, near-vertical step. Do not
+    // build a road piece up such a step.
+    const double kMaxRoadGrade = 0.35;
+    const double kMaxGroundSeam = 1.0;
     for (size_t i = 0; i + 1 < samples.size(); ++i) {
       Sample& a = samples[i];
       Sample& b = samples[i + 1];
@@ -453,6 +458,21 @@ void build_roads(Ctx& c) {
       for (int j = 0; j < 5; ++j) {
         ya[j] = lat_yv[i][(size_t)j];
         yb[j] = lat_yv[i + 1][(size_t)j];
+      }
+      const double slope = (yb[2] - ya[2]) / seg;
+      if (std::fabs(slope) > kMaxRoadGrade) {
+        const V2 dir = (b.p - a.p) * (1.0 / seg);
+        double prev_h = ya[2] - lift;
+        double worst_step = 0.0;
+        for (int k = 1; k <= 4; ++k) {
+          const double h = k == 4 ? (yb[2] - lift) : c.ground(a.p + dir * (seg * (double)k / 4.0));
+          worst_step = std::max(worst_step, std::fabs(h - prev_h) / (seg / 4.0));
+          prev_h = h;
+        }
+        if (worst_step > kMaxGroundSeam) {
+          prev_seg = false;
+          continue;
+        }
       }
 
       // Surface self-check (measurement only, geometry is unchanged): each
@@ -469,6 +489,7 @@ void build_roads(Ctx& c) {
           const double err = std::fabs(gap);
           cnt.road_surface_verts++;
           if (err > cnt.road_ground_tol) cnt.road_off_ground++;
+          if (err > 0.20) cnt.road_off_02++;
           if (err > cnt.road_worst_height_err) {
             cnt.road_worst_height_err = err;
             cnt.road_worst_gap = gap;
@@ -478,8 +499,12 @@ void build_roads(Ctx& c) {
           }
         }
       }
-      const double slope = (yb[2] - ya[2]) / seg;
-      if (std::fabs(slope) > cnt.road_worst_grade) cnt.road_worst_grade = std::fabs(slope);
+      if (std::fabs(slope) > cnt.road_worst_grade) {
+        cnt.road_worst_grade = std::fabs(slope);
+        cnt.road_worst_grade_x = a.p.x;
+        cnt.road_worst_grade_z = -a.p.y;
+        cnt.road_worst_grade_s = a.s;
+      }
       if (prev_seg && len(a.p - prev_b_p) < 0.05) {
         const double change = std::fabs(slope - prev_slope);
         if (change > cnt.road_worst_grade_change) {
