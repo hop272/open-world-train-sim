@@ -40,3 +40,13 @@ godot/lineside/build/
 
 # Local caches and temporary files
 *.tmp
+
+# Patch and editor leftovers
+*.orig
+*.rej
+*.bak
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db

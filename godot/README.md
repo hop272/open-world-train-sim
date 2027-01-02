@@ -1,21 +1,21 @@
 # Open World Train Sim - Godot 4 project (branch `main-rc-cpp`)
 
-One Godot 4.5 project that loads the real world from OpenStreetMap rails and
-Copernicus DEM GLO-30 heights, draws tracks, level crossings and stations, and
-drives the five trains through the start menu and driving session. No OpenRails
-code, no Rust, no Bevy.
+One Godot 4.5 project that loads the real world from the Network Rail Track
+Model and OpenStreetMap rails with Copernicus DEM GLO-30 heights, draws tracks,
+level crossings and stations, and drives the five trains from the map screen
+into the driving session. No OpenRails code, no Rust, no Bevy.
 
 ## What is in this folder
 
 | Path | Where it comes from | What it is |
 | --- | --- | --- |
-| `project.godot`, `main.tscn`, `core/` | world core (this branch) | Game entry: start menu, `TrackSource.build()` -> `OWWorld` real world, driving session, scene sky/lighting, ground shader, proof-frame mode (`OW_GAME_SHOTS=<dir>`). |
+| `project.godot`, `main.tscn`, `core/` | world core (this branch) | Game entry: map screen (the start screen), `TrackSource.build()` -> `OWWorld` real world, driving session, scene sky/lighting, ground shader, proof-frame mode (`OW_GAME_SHOTS=<dir>`). |
 | `native/` | world core (this branch) | C++ core `ow::World` and GDExtension class `OWWorld`: tracks, turnout joins, buffer stops, ground, and the lineside builder link (crossings, platforms, one name board per station, footbridges). The world is built as 500 m tiles; `OWWorld` builds tiles on worker threads and adds them under a per-frame time budget. |
 | `scenarios/*.json` | data | Start points and corridor sizes (`tuebingen`, `stirling`). Place data lives here, not in code. |
 | `stream/` | world core (this branch) | Streaming proof run (`OW_STREAM_PROOF=<dir>`): drives the HST 43159 through tile boundaries at Stirling, saves cab/outside/seam frames and prints tile, frame-time, memory and seam-check numbers. |
 | `tools/` | world core | `ow_fetch.py` (OSM + DEM cache), `build_native.sh`, `get_godot_cpp.sh`, `proof_linux.sh` (Xvfb + llvmpipe), `make_textures.py`. |
 | `data/`, `lineside/` | branch `godot-lineside` (copied, not merged) | C++ OSM/DEM readers and crossing/station mesh builders. Linked into `libow_native.so` through `native/src/ow_lineside_bridge.cpp`. |
-| `trains/`, `ui/` | branch `godot-trains` (copied, not merged) | Five trains in C++ (`trains/native/`), cabs with Rust painted dial faces, cab sound (Rust WAVs), driving physics, mouse look in the cab, HUD, track minimap, start menu with Options dialog and resume, settings.ron / save.ron, train env. |
+| `trains/`, `ui/` | branch `godot-trains` (copied, not merged) | Five trains in C++ (`trains/native/`), cabs with Rust painted dial faces, cab sound (Rust WAVs), driving physics, mouse look in the cab, HUD, track minimap, map screen with Options dialog and resume, settings.ron / save.ron, train env. |
 | `../packaging/` | lineside, updated here | `build_linux.sh` (working Linux folder with `libow_native.so` + train core), `build_windows.sh` (zip marked untested), `HOW_TO_RUN.md`. |
 
 ## Build, run, package
@@ -26,7 +26,7 @@ See `../packaging/HOW_TO_RUN.md` for the full steps. Short form:
 bash godot/tools/build_native.sh                      # godot/bin/libow_native.so
 # train core: godot/trains/native/build.sh (TARGET=template_release, GODOT_CPP=... see HOW_TO_RUN.md)
 godot --headless --path godot --import                # register both GDExtensions
-OW_CACHE=/tmp/owcache godot --path godot              # start menu -> Start
+OW_CACHE=/tmp/owcache godot --path godot              # map screen -> START DRIVING
 GODOT_BIN=/path/to/godot bash packaging/build_linux.sh
 bash packaging/build_windows.sh                       # zip, UNTESTED
 ```
@@ -60,7 +60,7 @@ bash packaging/build_windows.sh                       # zip, UNTESTED
   platform; footbridge ways at stations become a deck with parapets and solid stairs
   with sloped handrails and posts down to the platform (or the ground); subway ways
   become a floor, walls and ceiling below rail.
-- **Game entry** (`core/main.gd`): the start menu lists real-world start points only.
+- **Game entry** (`core/main.gd`): the map screen is the start screen and lists real-world start points only.
   The chosen point goes to `TrackSource.build()`, which builds `OWWorld` from the cache
   and drives the selected train on the real line (`OW_CACHE`, area files
   `osm_<area>.json` + `*.owdem`). There is no demo route and no fallback line. The
@@ -70,7 +70,7 @@ bash packaging/build_windows.sh                       # zip, UNTESTED
 ## What is ready and what is not
 
 Ready and checked with frames from this machine (software Vulkan, Mesa llvmpipe):
-start menu in the Rust Open World look (real start points only) with the Options dialog
+map screen in the Rust Open World look (real start points only) with the Options dialog
 (quality Low/Medium/High, master volume, camera, FPS counter, mouse sensitivity, speed
 limit enforce); real line load from the menu and from the scenario points; HST 43159
 chase, side and cab at Stirling with Rust painted dial faces, HUD and minimap, the cab

@@ -12,20 +12,19 @@ buildings, roads, walls and fences, street lamps, platforms, signals,
 catenary and water. A chunk stays in memory for a while after the train
 passes it.
 
-In Britain, the Network Rail Track Model provides the route first. OS
-Open Zoomstack adds nearby stations, roads and contours. OS reads use the
-GeoPackage spatial index and a local cache. The game reads only the start
-area before driving; it reads later areas in the background ahead of the
-train. OpenStreetMap requests run after the OS read for each area and fill
-gaps. A missing or empty Overpass reply does not prevent the drive from
-starting. The full NWR graph is released after route planning. NWR line
-features are then read in nearby windows, and map features and chunks well
-behind the train are dropped.
+In Britain, the Network Rail Track Model provides the route first.
+OpenStreetMap railway data fills gaps. The OS Open Zoomstack layer is not
+read in this build. The loading screen downloads the data for the route
+before driving; later areas are read in the background ahead of the train.
+A missing or empty Overpass reply does not prevent the drive from starting.
+The full NWR graph is released after route planning. NWR line features are
+then read in nearby windows, and map features and chunks well behind the
+train are dropped.
 
 ## Start a drive
 
-1. In the main menu choose **Open World Mode**. The map opens on the area of
-   the last route you started (or on Scotland on the very first run).
+1. The map screen is the start screen. The map opens on the area of the last
+   route you started (or on Scotland on the very first run).
 2. Find a place: type in the search box and press Enter, or drag the map
    (mouse) and use the wheel to zoom.
 3. Choose **Set start**, then click the map or a station. Choose **Set end**
@@ -37,11 +36,11 @@ behind the train are dropped.
    can be used on any route.
 6. Choose **Start Driving**. The game fetches the map and elevation data it
    needs (saved in a local cache), builds the first chunks and starts the
-   session. The loading screen shows completed NWR records, OS layers, route
-   ground samples and initial chunks. Its spinner keeps moving while work
-   runs.
+   session. The loading screen shows download progress, completed NWR
+   records, route ground samples and initial chunks. Its spinner keeps moving
+   while work runs.
 
-Data sources: Network Rail Track Model and OS Open Zoomstack in Britain;
+Data sources: Network Rail Track Model in Britain;
 OpenStreetMap (Overpass API) for other railway data and remaining gaps;
 OpenStreetMap Nominatim for the search; Natural Earth for the map background;
 Copernicus DEM GLO-30 for ground heights; Open-Meteo for live weather.
