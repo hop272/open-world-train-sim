@@ -1,10 +1,12 @@
 shader_type spatial;
-render_mode diffuse_burley, specular_schlick_ggx, cull_front;
+render_mode diffuse_burley, specular_schlick_ggx, cull_back;
 // Solid building shell variant of surface.gdshader (same look and parameters).
-// Building meshes wind their outward faces so Godot sees them as back faces;
-// cull_front keeps those outward faces and drops the inside/back faces. This
-// stops the back wall of a neighbouring building z-fighting through a shared
-// wall plane (hard stair-stepped bright/dark seam). No blur or softening.
+// The lineside bridge swaps each triangle's last two indices when it copies a
+// mesh into Godot (Godot front faces are clockwise), so every building face
+// whose stored vertex normal points outward is a Godot front face. cull_back
+// keeps those outward faces and drops the inward/back side of a neighbouring
+// wall. This stops that back wall z-fighting through a shared wall plane (hard
+// stair-stepped bright/dark seam). No blur or softening.
 // Albedo texture is a modulation map; the mesh vertex colour gives the base hue.
 // Adds filmic surface detail and optional emissive signal lenses.
 global uniform float refl_plane_y;
