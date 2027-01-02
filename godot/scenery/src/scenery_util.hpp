@@ -104,9 +104,11 @@ inline void quad2a(Mesh& m, Vec3 a, Vec3 b, Vec3 c, Vec3 d, Col cc, float al) {
   m.add_tri(ia, ib, ic);
   m.add_tri(ia, ic, id);
 }
-// Quad with the winding of quad2a but an explicit vertex normal (used when the
-// face must be visible from one side and lit with the wall's outward normal).
+// Quad with an explicit vertex normal. The winding is aligned with that normal
+// so the face is a front face when seen from the normal's side, like quad2a.
 inline void quad_na(Mesh& m, Vec3 a, Vec3 b, Vec3 c, Vec3 d, Col cc, float al, Vec3 n) {
+  Vec3 fn = face_normal(a, b, c);
+  if (fn.x * n.x + fn.y * n.y + fn.z * n.z < 0.0) std::swap(b, d);
   std::uint32_t ia = m.add_vertex(a, n, cc.r, cc.g, cc.b, al);
   std::uint32_t ib = m.add_vertex(b, n, cc.r, cc.g, cc.b, al);
   std::uint32_t ic = m.add_vertex(c, n, cc.r, cc.g, cc.b, al);

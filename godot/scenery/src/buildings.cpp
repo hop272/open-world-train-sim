@@ -765,7 +765,11 @@ void build_buildings(Ctx& c) {
         std::vector<Tri> tris = triangulate(poly, {}, &flat_pts);
         for (const Tri& t : tris) tri_a(m, W(flat_pts[t.a], eaves), W(flat_pts[t.b], eaves), W(flat_pts[t.c], eaves), flat_roof_c, 0.0f);
       }
-      auto qw = [&](Vec3 a, Vec3 b, Vec3 c, Vec3 d, Col cc) { quad2a(m, a, b, c, d, cc, wall_class); };
+      auto qw = [&](Vec3 a, Vec3 b, Vec3 c, Vec3 d, Col cc, Vec3 n) {
+        Vec3 fn = face_normal(a, b, c);
+        if (fn.x * n.x + fn.y * n.y + fn.z * n.z < 0.0) std::swap(b, d);
+        quad2a(m, a, b, c, d, cc, wall_class);
+      };
       // Parapet lip around the outline.
       for (int i = 0; i < n; ++i) {
         V2 a = poly[i], e = poly[(i + 1) % n];
@@ -775,14 +779,15 @@ void build_buildings(Ctx& c) {
         V2 dir = ed / L;
         double sgn = wind > 0 ? -1.0 : 1.0;
         V2 in = perp_left(dir) * sgn * -1.0;
+        Vec3 n_out = Wdir(perp_left(dir) * sgn);
         const double ph = 0.26, pt = 0.16;
         Vec3 o0 = W(a, eaves), o1 = W(e, eaves), t0 = W(a, eaves + ph), t1 = W(e, eaves + ph);
         Vec3 i0 = W(a + in * pt, eaves + ph), i1 = W(e + in * pt, eaves + ph);
         Vec3 k0 = W(a + in * pt, eaves), k1 = W(e + in * pt, eaves);
         Col pc = mul(wall_tint, 1.06);
-        qw(o0, o1, t1, t0, pc);
-        qw(t0, t1, i1, i0, mul(pc, 0.92));
-        qw(k0, k1, i1, i0, mul(pc, 0.8));
+        qw(o0, o1, t1, t0, pc, n_out);
+        qw(t0, t1, i1, i0, mul(pc, 0.92), Vec3{0, 1, 0});
+        qw(k0, k1, i1, i0, mul(pc, 0.8), n_out * -1.0);
       }
       // Cornice band under the parapet: full-detail walls only.
       if (detail == 0) {
@@ -799,9 +804,9 @@ void build_buildings(Ctx& c) {
           Col cor = mul(wall_tint, 1.10);
           Vec3 c0 = W(a, eaves - ch) + nrm * cp, c1 = W(e, eaves - ch) + nrm * cp;
           Vec3 c2 = W(e, eaves) + nrm * cp, c3 = W(a, eaves) + nrm * cp;
-          qw(c0, c1, c2, c3, cor);
-          qw(c3, c2, W(e, eaves), W(a, eaves), mul(cor, 1.04));
-          qw(c0, c1, W(e, eaves - ch), W(a, eaves - ch), mul(cor, 0.72));
+          qw(c0, c1, c2, c3, cor, nrm);
+          qw(c3, c2, W(e, eaves), W(a, eaves), mul(cor, 1.04), Vec3{0, 1, 0});
+          qw(c0, c1, W(e, eaves - ch), W(a, eaves - ch), mul(cor, 0.72), nrm * -1.0);
         }
       }
       // Older flat-roofed houses keep chimney stacks; large retail, industrial
