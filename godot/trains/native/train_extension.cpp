@@ -290,7 +290,9 @@ public:
             float radius = def.vehicles[i].wheel_radius_m;
             for (const auto& ax : vm.axles) {
                 Node3D* pivot = memnew(Node3D);
-                pivot->set_name("Axle");
+                // Unique names: Godot otherwise renames duplicates to
+                // @Node3D@N and name-based lookups miss all but the first.
+                pivot->set_name("Axle_" + String::num_int64((int64_t)wheels_.size()));
                 pivot->set_position(Vector3(0.0, radius, ax.z));
                 pivot->add_child(mesh_instance(ax.mesh, "Wheels"));
                 vnode->add_child(pivot);
@@ -317,9 +319,13 @@ public:
         return a;
     }
     // Spin the wheels for a distance run along the rail, metres (signed).
+    // Positive distance rolls forward (+Z) so the wheel top moves +Z.
     void set_wheel_distance(double metres) {
+        const double two_pi = 6.28318530717958647692;
         for (auto& w : wheels_) {
-            if (w.pivot) w.pivot->set_rotation(Vector3((float)(metres / w.radius), 0.0, 0.0));
+            if (!w.pivot || w.radius <= 0.0f) continue;
+            double angle = std::fmod(metres / (double)w.radius, two_pi);
+            w.pivot->set_rotation(Vector3((float)angle, 0.0, 0.0));
         }
     }
 

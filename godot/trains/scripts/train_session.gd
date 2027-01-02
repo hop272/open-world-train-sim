@@ -1000,7 +1000,17 @@ func _update_camera(dt: float = 0.016) -> void:
 		# itself is not moved.
 		var yaw: float = look_base_yaw - look_yaw
 		var pitch: float = look_base_pitch - look_pitch
-		var b: Basis = rig.lead_vehicle.global_transform.basis * Basis.from_euler(Vector3(-pitch, PI + yaw, 0.0))
+		# The eye stays on the cab body, but the view follows the track tangent
+		# at the eye point, not the vehicle chord across its two bogies. On a
+		# bend or switch this keeps the rails ahead centred in the cab view;
+		# look yaw/pitch are then added on top.
+		var eye_basis: Basis = rig.lead_vehicle.global_transform.basis
+		if path != null:
+			var guess_s: float = sim.car_s(0) if sim != null else 0.0
+			if _render_car_s.size() > 0:
+				guess_s = float(_render_car_s[0])
+			eye_basis = path.track_basis_near(eye, guess_s)
+		var b: Basis = eye_basis * Basis.from_euler(Vector3(-pitch, PI + yaw, 0.0))
 		cam.global_transform = Transform3D(b, eye)
 		cam.fov = 64.0
 		cam.near = 0.06
